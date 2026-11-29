@@ -38,7 +38,7 @@ def test_active_runtime_templates_have_documented_owners() -> None:
     compose = ROOT / "compose.yaml"
     assert compose.exists()
     body = compose.read_text(encoding="utf-8")
-    assert "name: my-wfc-phase31" in body
+    assert "name: agent-workflow" in body
     for service in ("mcp:", "webhook:", "router:", "ngrok:"):
         assert service in body
     assert not (ROOT / "compose.controller.yaml").exists()
