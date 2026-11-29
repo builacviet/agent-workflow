@@ -35,8 +35,14 @@ Codex dispatch worker path, with a different credential and additional options.
 A file name has the form `<stack>-<service>.<format>` for Controller-stack
 components; `controller-ci.json` and `controller.json` distinguish the two
 Controller execution modes. The legacy standalone MCP POC Compose stack has been retired. The V1 Controller
-stack is the only supported root `compose.yaml` entrypoint. Keep the unchanged
-`name: my-wfc-phase31` so existing Docker resources are reused.
+stack is the only supported root `compose.yaml` entrypoint. The root Compose project now uses
+`name: agent-workflow`. Before the first start under the new name, stop and
+remove the old project's containers and network with
+`docker compose -p my-wfc-phase31 --profile tunnel -f compose.yaml down`
+from the repository root. Do not use `-v` or delete bind-mounted data.
+Check the old project is stopped before starting the new one to avoid port
+and subnet conflicts. The separate `agent-workflow-pg-dev` project and
+its PostgreSQL volume are unchanged.
 
 Existing Python and Compose code uses a `WFC_` prefix as a **legacy environment
 namespace**, not a security or protocol requirement. It avoids collisions in

@@ -1,5 +1,5 @@
 # MCP + opt-in live local webhook. No automatic Controller/worker dispatch.
-name: my-wfc-phase31
+name: agent-workflow
 services:
   mcp:
     build:
