@@ -20,6 +20,8 @@ from agent_workflow.application.review.use_cases.get_review_result import (
 )
 from agent_workflow.application.review.use_cases.write_contracts import ClaimReviewInput
 from agent_workflow.application.techlead.ports import (
+    DEFAULT_GITHUB_REPOSITORY,
+    GitHubRepository,
     ITechLeadGitHub,
     ITechLeadNotion,
     ReviewEvent,
@@ -67,7 +69,7 @@ def register_tools(
     review_queue_provider,
     review_reads_provider,
     review_writes_provider,
-    techlead_github_provider: Callable[[], ITechLeadGitHub],
+    techlead_github_provider: Callable[[GitHubRepository], ITechLeadGitHub],
     techlead_notion_provider: Callable[[], ITechLeadNotion],
 ):
     """Resolve fresh dependencies only for authorized tool calls."""
@@ -189,38 +191,49 @@ def register_tools(
         return None
 
     @mcp.tool(meta=techlead_meta)
-    async def tl_github_identity() -> dict:
+    async def tl_github_identity(
+        repository: GitHubRepository = DEFAULT_GITHUB_REPOSITORY,
+    ) -> dict:
         """Verify the dedicated Tech Lead GitHub App, installation and bot."""
         if challenge := techlead_challenge():
             return challenge
-        return await techlead_github_provider().identity()
+        return await techlead_github_provider(repository).identity()
 
     @mcp.tool(meta=techlead_meta)
-    async def tl_github_get_pr(pr_number: StrictInt) -> dict:
-        """Read minimal metadata and the exact HEAD of an agent-workflow PR."""
+    async def tl_github_get_pr(
+        pr_number: StrictInt, repository: GitHubRepository = DEFAULT_GITHUB_REPOSITORY
+    ) -> dict:
+        """Read minimal metadata and the exact HEAD of a selected repository PR."""
         if challenge := techlead_challenge():
             return challenge
-        return await techlead_github_provider().get_pr(pr_number)
+        return await techlead_github_provider(repository).get_pr(pr_number)
 
     @mcp.tool(meta=techlead_meta)
     async def tl_github_comment_review(
-        pr_number: StrictInt, expected_head_sha: str, body: str
+        pr_number: StrictInt,
+        expected_head_sha: str,
+        body: str,
+        repository: GitHubRepository = DEFAULT_GITHUB_REPOSITORY,
     ) -> dict:
         """Submit a COMMENT review pinned to the current HEAD of an allowlisted test PR."""
         if challenge := techlead_challenge():
             return challenge
-        return await techlead_github_provider().comment_review(
+        return await techlead_github_provider(repository).comment_review(
             pr_number, expected_head_sha, body
         )
 
     @mcp.tool(meta=techlead_meta)
     async def tl_github_submit_review(
-        pr_number: StrictInt, expected_head_sha: str, event: ReviewEvent, body: str
+        pr_number: StrictInt,
+        expected_head_sha: str,
+        event: ReviewEvent,
+        body: str,
+        repository: GitHubRepository = DEFAULT_GITHUB_REPOSITORY,
     ) -> dict:
         """Submit a native review pinned to the current HEAD of a repository PR."""
         if challenge := techlead_challenge():
             return challenge
-        return await techlead_github_provider().submit_review(
+        return await techlead_github_provider(repository).submit_review(
             pr_number, expected_head_sha, event, body
         )
 

@@ -17,10 +17,13 @@ import httpx
 import jwt
 
 from agent_workflow.app_config import TechLeadGitHubConfig
-from agent_workflow.application.techlead.ports import ReviewEvent
+from agent_workflow.application.techlead.ports import (
+    DEFAULT_GITHUB_REPOSITORY,
+    GitHubRepository,
+    ReviewEvent,
+    validate_github_repository,
+)
 
-_REPOSITORY = "builacviet/agent-workflow"
-_REPO_PATH = f"/repos/{_REPOSITORY}"
 _PERMISSIONS = {"metadata": "read", "pull_requests": "write"}
 MUTATION_UNVERIFIED = "BLOCKED: mutation outcome unverified; reconcile before retrying"
 
@@ -140,11 +143,14 @@ class TechLeadGitHub:
     def __init__(
         self,
         config: TechLeadGitHubConfig,
+        repository: GitHubRepository = DEFAULT_GITHUB_REPOSITORY,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         signer=jwt.encode,
         clock=time.time,
     ) -> None:
+        self.repository = validate_github_repository(repository)
+        self.repo_path = f"/repos/{self.repository}"
         self.config = config
         self.transport = transport
         self.signer = signer
@@ -184,7 +190,7 @@ class TechLeadGitHub:
         ):
             raise TechLeadError("Tech Lead GitHub App identity or permissions mismatch")
         installation = await request_json(
-            client, "GET", f"{_REPO_PATH}/installation", assertion
+            client, "GET", f"{self.repo_path}/installation", assertion
         )
         if (
             not positive_id(installation.get("id"))
@@ -204,7 +210,10 @@ class TechLeadGitHub:
             f"/app/installations/{config.installation_id}/access_tokens",
             assertion,
             expected_status=201,
-            payload={"repositories": ["agent-workflow"], "permissions": _PERMISSIONS},
+            payload={
+                "repositories": [self.repository.split("/", 1)[1]],
+                "permissions": _PERMISSIONS,
+            },
             mutation=True,
         )
         repositories = issued.get("repositories")
@@ -212,7 +221,7 @@ class TechLeadGitHub:
             issued.get("permissions") != _PERMISSIONS
             or not isinstance(repositories, list)
             or len(repositories) != 1
-            or object_field(repositories[0]).get("full_name") != _REPOSITORY
+            or object_field(repositories[0]).get("full_name") != self.repository
         ):
             raise TechLeadError("Tech Lead GitHub installation token scope mismatch")
         token = bearer_token(issued.get("token"))
@@ -237,7 +246,7 @@ class TechLeadGitHub:
             or accessible["total_count"] != 1
             or not isinstance(repos, list)
             or len(repos) != 1
-            or object_field(repos[0]).get("full_name") != _REPOSITORY
+            or object_field(repos[0]).get("full_name") != self.repository
         ):
             raise TechLeadError("Tech Lead GitHub installation repository mismatch")
         bot = await request_json(client, "GET", f"/users/{config.bot_login}", token)
@@ -268,26 +277,28 @@ class TechLeadGitHub:
     async def _get_pr(
         self, client: httpx.AsyncClient, token: str, pr_number: int
     ) -> dict:
-        pr = await request_json(client, "GET", f"{_REPO_PATH}/pulls/{pr_number}", token)
+        pr = await request_json(
+            client, "GET", f"{self.repo_path}/pulls/{pr_number}", token
+        )
         repo = object_field(object_field(pr.get("base")).get("repo"))
         sha = object_field(pr.get("head")).get("sha")
         state = pr.get("state")
         if (
             not positive_id(pr.get("number"))
             or pr["number"] != pr_number
-            or repo.get("full_name") != _REPOSITORY
+            or repo.get("full_name") != self.repository
             or not _valid_sha(sha)
             or state not in ("open", "closed")
             or type(pr.get("draft")) is not bool
         ):
             raise TechLeadError("Unexpected GitHub pull request metadata")
         return {
-            "repository": _REPOSITORY,
+            "repository": self.repository,
             "number": pr_number,
             "head_sha": sha,
             "state": state,
             "draft": pr["draft"],
-            "url": f"https://github.com/{_REPOSITORY}/pull/{pr_number}",
+            "url": f"https://github.com/{self.repository}/pull/{pr_number}",
         }
 
     async def get_pr(self, pr_number: int) -> dict:
@@ -326,7 +337,7 @@ class TechLeadGitHub:
             review = await request_json(
                 client,
                 "POST",
-                f"{_REPO_PATH}/pulls/{pr_number}/reviews",
+                f"{self.repo_path}/pulls/{pr_number}/reviews",
                 token,
                 payload={
                     "event": event,

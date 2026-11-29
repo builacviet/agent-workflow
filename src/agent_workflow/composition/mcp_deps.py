@@ -4,7 +4,12 @@ Dependencies: AppConfig, Application ports and feature composition.
 """
 
 from agent_workflow.app_config import AppConfig
-from agent_workflow.application.techlead.ports import ITechLeadGitHub, ITechLeadNotion
+from agent_workflow.application.techlead.ports import (
+    GitHubRepository,
+    ITechLeadGitHub,
+    ITechLeadNotion,
+    validate_github_repository,
+)
 from agent_workflow.composition.techlead_deps import (
     create_techlead_github,
     create_techlead_notion,
@@ -53,9 +58,10 @@ def review_writes_provider():
     return postgres_mcp.postgres_mcp_review_writes(config)
 
 
-def techlead_github_provider() -> ITechLeadGitHub:
+def techlead_github_provider(repository: GitHubRepository) -> ITechLeadGitHub:
     """Load settings and assemble a client only for an authorized invocation."""
-    return create_techlead_github(AppConfig.techlead_github())
+    repository = validate_github_repository(repository)
+    return create_techlead_github(AppConfig.techlead_github(), repository)
 
 
 def techlead_notion_provider() -> ITechLeadNotion:
