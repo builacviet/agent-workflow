@@ -11,14 +11,6 @@ GitHubRepository = Literal[
 DEFAULT_GITHUB_REPOSITORY: GitHubRepository = "builacviet/agent-workflow"
 
 
-def validate_github_repository(repository: str) -> GitHubRepository:
-    if repository == "builacviet/agent-workflow":
-        return "builacviet/agent-workflow"
-    if repository == "builacviet/agent-dev-commander":
-        return "builacviet/agent-dev-commander"
-    raise ValueError("Invalid Tech Lead GitHub repository")
-
-
 ReviewEvent = Literal["COMMENT", "APPROVE", "REQUEST_CHANGES"]
 
 

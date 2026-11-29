@@ -1,6 +1,6 @@
 """Layer: Composition
 Responsibility: Resolve MCP invocation settings and assemble scoped dependencies.
-Dependencies: AppConfig, Application ports and feature composition.
+Dependencies: AppConfig, Application contracts and validators, feature composition.
 """
 
 from agent_workflow.app_config import AppConfig
@@ -8,8 +8,8 @@ from agent_workflow.application.techlead.ports import (
     GitHubRepository,
     ITechLeadGitHub,
     ITechLeadNotion,
-    validate_github_repository,
 )
+from agent_workflow.application.techlead.validators import validate_github_repository
 from agent_workflow.composition.techlead_deps import (
     create_techlead_github,
     create_techlead_notion,

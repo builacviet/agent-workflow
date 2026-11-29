@@ -1,6 +1,6 @@
 """Layer: Infrastructure
 Responsibility: Review-only GitHub App client and bounded HTTP helpers for TL tools.
-Dependencies: AppConfig, HTTPX and JWT.
+Dependencies: AppConfig, Application contracts and validators, HTTPX and JWT.
 """
 
 from __future__ import annotations
@@ -21,8 +21,8 @@ from agent_workflow.application.techlead.ports import (
     DEFAULT_GITHUB_REPOSITORY,
     GitHubRepository,
     ReviewEvent,
-    validate_github_repository,
 )
+from agent_workflow.application.techlead.validators import validate_github_repository
 
 _PERMISSIONS = {"metadata": "read", "pull_requests": "write"}
 MUTATION_UNVERIFIED = "BLOCKED: mutation outcome unverified; reconcile before retrying"

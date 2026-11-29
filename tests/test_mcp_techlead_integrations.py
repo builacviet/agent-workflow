@@ -19,6 +19,7 @@ from agent_workflow.app_config import (
     TechLeadNotionConfig,
 )
 from agent_workflow.application.review.dtos import ReviewQueueItem
+from agent_workflow.application.techlead.validators import validate_github_repository
 from agent_workflow.composition.mcp_deps import (
     review_queue_provider,
     review_reads_provider,
@@ -1009,15 +1010,28 @@ def test_selected_repository_end_to_end(github, monkeypatch, repository):
     ) == {"repositories": [repository.split("/")[1]], "permissions": PERMISSIONS}
 
 
-def test_invalid_repository_fails_before_configuration_or_provider(monkeypatch):
+@pytest.mark.parametrize("repository", [REPO, "builacviet/agent-dev-commander"])
+def test_repository_validator_accepts_only_exact_allowed_names(repository):
+    assert validate_github_repository(repository) == repository
+
+
+@pytest.mark.parametrize(
+    "repository",
+    ["unapproved/repo", "", " ", REPO.upper(), REPO + " ", " " + REPO, REPO + "/"],
+)
+def test_invalid_repository_fails_before_configuration_or_provider(
+    monkeypatch, repository
+):
     def forbidden(*args, **kwargs):
         pytest.fail("credential configuration accessed")
 
     monkeypatch.setattr(AppConfig, "techlead_github", forbidden)
     with pytest.raises(ValueError, match="Invalid Tech Lead GitHub repository"):
-        techlead_github_provider("unapproved/repo")
+        validate_github_repository(repository)
     with pytest.raises(ValueError, match="Invalid Tech Lead GitHub repository"):
-        TechLeadGitHub(None, "unapproved/repo")
+        techlead_github_provider(repository)
+    with pytest.raises(ValueError, match="Invalid Tech Lead GitHub repository"):
+        TechLeadGitHub(None, repository)
 
 
 @pytest.mark.parametrize("endpoint", ["issued", "accessible", "pr"])
