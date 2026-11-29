@@ -45,6 +45,14 @@ after the HEAD read can make the review outdated. The review remains pinned to
 the requested commit. GitHub repository access and the App's existing
 repository-scoped permissions remain the authorization boundary.
 
+`tl_github_submit_review(pr_number, expected_head_sha, event, body)` uses the
+same checks and accepts only `COMMENT`, `APPROVE`, or `REQUEST_CHANGES`.
+It returns the verified review ID, commit, author, URL and native state
+(`COMMENTED`, `APPROVED`, or `CHANGES_REQUESTED`, respectively). All events,
+including `APPROVE`, require a nonblank body of 1–2,000 characters under the
+existing comment body validation contract. An unverified mutation requires
+reconciliation before retrying; the tool does not retry automatically.
+
 ## Notion integration
 
 Use a dedicated internal workspace integration. Grant **Read content** and

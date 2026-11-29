@@ -66,6 +66,12 @@ NEW = {
         "expected_head_sha": HEAD,
         "body": "x",
     },
+    "tl_github_submit_review": {
+        "pr_number": 42,
+        "expected_head_sha": HEAD,
+        "event": "APPROVE",
+        "body": "x",
+    },
     "tl_notion_identity": {},
     "tl_notion_get_task": {"page_id": PAGE},
     "tl_notion_comment": {"page_id": PAGE, "body": "x"},
@@ -339,8 +345,102 @@ def test_github_review_only_comment_pinned_to_fresh_head(github):
         "commit_id": HEAD,
         "body": "fixture comment",
     }
-    assert result["author"] == "fixture-techlead[bot]"
-    assert result["url"] == f"https://github.com/{REPO}/pull/42#pullrequestreview-50"
+    assert result == {
+        "id": 50,
+        "commit_id": HEAD,
+        "author": "fixture-techlead[bot]",
+        "url": f"https://github.com/{REPO}/pull/42#pullrequestreview-50",
+    }
+
+
+@pytest.mark.parametrize(
+    "event,state",
+    [
+        ("COMMENT", "COMMENTED"),
+        ("APPROVE", "APPROVED"),
+        ("REQUEST_CHANGES", "CHANGES_REQUESTED"),
+    ],
+)
+def test_submit_review_verifies_native_state(github, event, state):
+    client, paths, calls = github
+    response = paths[f"{PULL}/reviews"].json() | {"state": state}
+    paths[f"{PULL}/reviews"] = httpx.Response(200, json=response)
+    result = asyncio.run(client.submit_review(42, HEAD, event, "fixture"))
+    assert result == {
+        "id": 50,
+        "commit_id": HEAD,
+        "author": "fixture-techlead[bot]",
+        "url": f"https://github.com/{REPO}/pull/42#pullrequestreview-50",
+        "state": state,
+    }
+    assert json.loads(calls[-1].content) == {
+        "event": event,
+        "commit_id": HEAD,
+        "body": "fixture",
+    }
+
+
+@pytest.mark.parametrize("event", ["approve", "DISMISS", "", None, 1, []])
+def test_submit_review_rejects_invalid_event_before_provider(github, event):
+    client, _, calls = github
+    with pytest.raises(TechLeadError):
+        asyncio.run(client.submit_review(42, HEAD, event, "fixture"))
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"state": "COMMENTED"},
+        {"id": True},
+        {"commit_id": "b" * 40},
+        {"user": {"login": "other", "id": 33, "type": "Bot"}},
+    ],
+)
+def test_submit_review_rejects_unverified_mutation(github, patch):
+    client, paths, calls = github
+    response = paths[f"{PULL}/reviews"].json() | {"state": "APPROVED"} | patch
+    paths[f"{PULL}/reviews"] = httpx.Response(200, json=response)
+    with pytest.raises(TechLeadError, match="BLOCKED.*reconcile"):
+        asyncio.run(client.submit_review(42, HEAD, "APPROVE", "fixture"))
+    assert sum(request.url.path.endswith("/reviews") for request in calls) == 1
+
+
+@pytest.mark.parametrize("status", [403, 422, 502])
+def test_submit_review_provider_error_no_retry(github, status):
+    client, paths, calls = github
+    paths[f"{PULL}/reviews"] = httpx.Response(status, text=GH_TOKEN)
+    with pytest.raises(TechLeadError) as failure:
+        asyncio.run(client.submit_review(42, HEAD, "REQUEST_CHANGES", "fixture"))
+    assert GH_TOKEN not in str(failure.value)
+    assert ("reconcile" in str(failure.value)) == (status == 502)
+    assert sum(request.url.path.endswith("/reviews") for request in calls) == 1
+
+
+@pytest.mark.parametrize("patch", [{"state": "closed"}, {"head": {"sha": "b" * 40}}])
+def test_submit_review_stale_or_closed_pr(github, patch):
+    client, paths, calls = github
+    paths[PULL] = httpx.Response(200, json=paths[PULL].json() | patch)
+    with pytest.raises(TechLeadError, match="HEAD changed"):
+        asyncio.run(client.submit_review(42, HEAD, "APPROVE", "fixture"))
+    assert all(not request.url.path.endswith("/reviews") for request in calls)
+
+
+@pytest.mark.parametrize(
+    "number,sha,body",
+    [
+        (0, HEAD, "x"),
+        (42, "bad", "x"),
+        (42, HEAD, " "),
+        (42, HEAD, "x" * 2001),
+        (42, HEAD, "\0"),
+    ],
+)
+def test_submit_review_invalid_arguments(github, number, sha, body):
+    client, _, calls = github
+    with pytest.raises(TechLeadError):
+        asyncio.run(client.submit_review(number, sha, "APPROVE", body))
+    assert calls == []
 
 
 def test_github_review_accepts_any_pr_in_fixed_repository(github):
