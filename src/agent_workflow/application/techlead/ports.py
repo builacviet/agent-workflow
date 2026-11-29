@@ -3,7 +3,9 @@ Responsibility: Define the Tech Lead outbound capability contracts.
 Dependencies: Standard library typing only.
 """
 
-from typing import Protocol
+from typing import Literal, Protocol
+
+ReviewEvent = Literal["COMMENT", "APPROVE", "REQUEST_CHANGES"]
 
 
 class ITechLeadGitHub(Protocol):
@@ -13,6 +15,10 @@ class ITechLeadGitHub(Protocol):
 
     async def comment_review(
         self, pr_number: int, expected_head_sha: str, body: str
+    ) -> dict: ...
+
+    async def submit_review(
+        self, pr_number: int, expected_head_sha: str, event: ReviewEvent, body: str
     ) -> dict: ...
 
 

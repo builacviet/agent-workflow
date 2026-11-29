@@ -19,7 +19,11 @@ from agent_workflow.application.review.use_cases.get_review_result import (
     GetReviewResultOutput,
 )
 from agent_workflow.application.review.use_cases.write_contracts import ClaimReviewInput
-from agent_workflow.application.techlead.ports import ITechLeadGitHub, ITechLeadNotion
+from agent_workflow.application.techlead.ports import (
+    ITechLeadGitHub,
+    ITechLeadNotion,
+    ReviewEvent,
+)
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.handoff import HandoffRequest
 from agent_workflow.interfaces.mcp.review_request import Submission
@@ -207,6 +211,17 @@ def register_tools(
             return challenge
         return await techlead_github_provider().comment_review(
             pr_number, expected_head_sha, body
+        )
+
+    @mcp.tool(meta=techlead_meta)
+    async def tl_github_submit_review(
+        pr_number: StrictInt, expected_head_sha: str, event: ReviewEvent, body: str
+    ) -> dict:
+        """Submit a native review pinned to the current HEAD of a repository PR."""
+        if challenge := techlead_challenge():
+            return challenge
+        return await techlead_github_provider().submit_review(
+            pr_number, expected_head_sha, event, body
         )
 
     @mcp.tool(meta=techlead_meta)

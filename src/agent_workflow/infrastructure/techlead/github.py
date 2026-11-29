@@ -17,6 +17,7 @@ import httpx
 import jwt
 
 from agent_workflow.app_config import TechLeadGitHubConfig
+from agent_workflow.application.techlead.ports import ReviewEvent
 
 _REPOSITORY = "builacviet/agent-workflow"
 _REPO_PATH = f"/repos/{_REPOSITORY}"
@@ -299,6 +300,19 @@ class TechLeadGitHub:
     async def comment_review(
         self, pr_number: int, expected_head_sha: str, body: str
     ) -> dict:
+        result = await self.submit_review(pr_number, expected_head_sha, "COMMENT", body)
+        return {key: value for key, value in result.items() if key != "state"}
+
+    async def submit_review(
+        self, pr_number: int, expected_head_sha: str, event: ReviewEvent, body: str
+    ) -> dict:
+        states = {
+            "COMMENT": "COMMENTED",
+            "APPROVE": "APPROVED",
+            "REQUEST_CHANGES": "CHANGES_REQUESTED",
+        }
+        if not isinstance(event, str) or event not in states:
+            raise TechLeadError("Invalid GitHub review event")
         if not positive_id(pr_number):
             raise TechLeadError("Invalid GitHub pull request number")
         if not _valid_sha(expected_head_sha):
@@ -315,7 +329,7 @@ class TechLeadGitHub:
                 f"{_REPO_PATH}/pulls/{pr_number}/reviews",
                 token,
                 payload={
-                    "event": "COMMENT",
+                    "event": event,
                     "commit_id": expected_head_sha,
                     "body": body,
                 },
@@ -324,7 +338,7 @@ class TechLeadGitHub:
         if (
             not positive_id(review.get("id"))
             or review.get("commit_id") != expected_head_sha
-            or review.get("state") != "COMMENTED"
+            or review.get("state") != states[event]
             or not isinstance(review.get("user"), dict)
             or not self._is_bot(review["user"])
         ):
@@ -334,6 +348,7 @@ class TechLeadGitHub:
             "commit_id": expected_head_sha,
             "author": self.config.bot_login,
             "url": f"{pr['url']}#pullrequestreview-{review['id']}",
+            "state": states[event],
         }
 
 
