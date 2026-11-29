@@ -24,22 +24,28 @@ filesystem access to the MCP service account.
 ## GitHub App
 
 Use a new dedicated Tech Lead App and installation for
-`builacviet/agent-workflow`. Grant repository **Metadata: read** and **Pull
-requests: write** only. Install it only on this repository. Keep the App and its
+`builacviet/agent-workflow` and `builacviet/agent-dev-commander`. Grant repository **Metadata: read** and **Pull
+requests: write** only. Install it only on the approved repositories. Keep the App and its
 key separate from the Controller, Coder Worker, and Owner connections.
 
 | Setting | Value |
 | --- | --- |
 | `TECHLEAD_GITHUB_APP_ID` | Numeric GitHub App ID |
-| `TECHLEAD_GITHUB_INSTALLATION_ID` | Numeric installation ID for this repository |
+| `TECHLEAD_GITHUB_INSTALLATION_ID` | Numeric installation ID shared by the approved repositories |
 | `TECHLEAD_GITHUB_APP_SLUG` | App slug without the `[bot]` suffix |
 | `TECHLEAD_GITHUB_BOT_ID` | Numeric ID of the App's bot user |
 | `TECHLEAD_GITHUB_KEY_FILE` | Absolute path to the mounted App PEM |
 
+All four GitHub tools accept `repository`, restricted to the two names above;
+its default is `builacviet/agent-workflow` for existing callers. Automation must
+explicitly supply the repository, PR number and exact HEAD when reading and
+reviewing. Each invocation requests and verifies a token scoped to that one
+repository; it never requests a broad installation token.
+
 `tl_github_identity` checks the App, installation, scoped token and associated
 bot account. `tl_github_get_pr(pr_number)` returns minimal PR metadata and
 HEAD. `tl_github_comment_review(pr_number, expected_head_sha, body)` accepts
-any open PR in the fixed repository, re-reads it, and submits only a `COMMENT`
+any open PR in the selected repository, re-reads it, and submits only a `COMMENT`
 review if its current HEAD exactly matches the expected SHA. A concurrent push
 after the HEAD read can make the review outdated. The review remains pinned to
 the requested commit. GitHub repository access and the App's existing

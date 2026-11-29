@@ -19,6 +19,7 @@ from agent_workflow.app_config import (
     TechLeadNotionConfig,
 )
 from agent_workflow.application.review.dtos import ReviewQueueItem
+from agent_workflow.application.techlead.validators import validate_github_repository
 from agent_workflow.composition.mcp_deps import (
     review_queue_provider,
     review_reads_provider,
@@ -127,7 +128,9 @@ def test_optional_tools_preserve_nine_legacy_schemas(auth_env, monkeypatch):
     }
     for tool in oauth:
         if tool.name in NEW:
-            assert set(tool.inputSchema["properties"]) == set(NEW[tool.name])
+            assert set(tool.inputSchema["properties"]) == set(NEW[tool.name]) | (
+                {"repository"} if tool.name.startswith("tl_github_") else set()
+            )
             assert tool.meta == {
                 "securitySchemes": [
                     {"type": "oauth2", "scopes": ["wfc:workflow", "wfc:techlead"]}
@@ -975,3 +978,145 @@ def test_workflow_scope_setting_still_requires_one_value(auth_env, monkeypatch):
     monkeypatch.setenv("WFC_AUTH0_SCOPE", "wfc:workflow wfc:techlead")
     with pytest.raises(ValueError, match="must be a single OAuth permission"):
         _server()
+
+
+@pytest.mark.parametrize("repository", [REPO, "builacviet/agent-dev-commander"])
+def test_selected_repository_end_to_end(github, monkeypatch, repository):
+    client, paths, calls = github
+    monkeypatch.setattr(
+        "agent_workflow.infrastructure.techlead.github.read_secret",
+        lambda *_: b"synthetic PEM fixture",
+    )
+    client = TechLeadGitHub(
+        client.config,
+        repository,
+        transport=client.transport,
+        signer=client.signer,
+        clock=client.clock,
+    )
+    for path in list(paths):
+        response = paths.pop(path)
+        payload = json.loads(response.content.decode().replace(REPO, repository))
+        paths[path.replace(REPO, repository)] = httpx.Response(
+            response.status_code, json=payload
+        )
+    assert asyncio.run(client.identity())["type"] == "Bot"
+    assert asyncio.run(client.get_pr(42))["repository"] == repository
+    assert asyncio.run(client.comment_review(42, HEAD, "fixture"))["url"].startswith(
+        f"https://github.com/{repository}/pull/42"
+    )
+    assert json.loads(
+        next(c.content for c in calls if c.url.path.endswith("access_tokens"))
+    ) == {"repositories": [repository.split("/")[1]], "permissions": PERMISSIONS}
+
+
+@pytest.mark.parametrize("repository", [REPO, "builacviet/agent-dev-commander"])
+def test_repository_validator_accepts_only_exact_allowed_names(repository):
+    assert validate_github_repository(repository) == repository
+
+
+@pytest.mark.parametrize(
+    "repository",
+    ["unapproved/repo", "", " ", REPO.upper(), REPO + " ", " " + REPO, REPO + "/"],
+)
+def test_invalid_repository_fails_before_configuration_or_provider(
+    monkeypatch, repository
+):
+    def forbidden(*args, **kwargs):
+        pytest.fail("credential configuration accessed")
+
+    monkeypatch.setattr(AppConfig, "techlead_github", forbidden)
+    with pytest.raises(ValueError, match="Invalid Tech Lead GitHub repository"):
+        validate_github_repository(repository)
+    with pytest.raises(ValueError, match="Invalid Tech Lead GitHub repository"):
+        techlead_github_provider(repository)
+    with pytest.raises(ValueError, match="Invalid Tech Lead GitHub repository"):
+        TechLeadGitHub(None, repository)
+
+
+@pytest.mark.parametrize("endpoint", ["issued", "accessible", "pr"])
+def test_commander_rejects_cross_repository_metadata(github, monkeypatch, endpoint):
+    client, paths, calls = github
+    monkeypatch.setattr(
+        "agent_workflow.infrastructure.techlead.github.read_secret",
+        lambda *_: b"synthetic PEM fixture",
+    )
+    repository = "builacviet/agent-dev-commander"
+    client = TechLeadGitHub(
+        client.config,
+        repository,
+        transport=client.transport,
+        signer=client.signer,
+        clock=client.clock,
+    )
+    for path in list(paths):
+        response = paths.pop(path)
+        payload = json.loads(response.content.decode().replace(REPO, repository))
+        paths[path.replace(REPO, repository)] = httpx.Response(
+            response.status_code, json=payload
+        )
+    path = {
+        "issued": "/app/installations/22/access_tokens",
+        "accessible": "/installation/repositories",
+        "pr": f"/repos/{repository}/pulls/42",
+    }[endpoint]
+    response = paths[path]
+    paths[path] = httpx.Response(
+        response.status_code,
+        content=response.content.replace(repository.encode(), REPO.encode()),
+    )
+    with pytest.raises(TechLeadError):
+        asyncio.run(client.comment_review(42, HEAD, "fixture"))
+    assert all(not call.url.path.endswith("/reviews") for call in calls)
+
+
+@pytest.mark.parametrize(
+    "tool", [name for name in NEW if name.startswith("tl_github_")]
+)
+def test_github_tools_select_repository_and_reject_invalid(auth_env, tool):
+    from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+
+    seen = []
+
+    class FakeGitHub:
+        async def identity(self):
+            return {}
+
+        async def get_pr(self, *args):
+            return {}
+
+        async def comment_review(self, *args):
+            return {}
+
+        async def submit_review(self, *args):
+            return {}
+
+    def provider(repository):
+        seen.append(repository)
+        return FakeGitHub()
+
+    server = _server(github_provider=provider)
+    token = AccessToken(
+        token="synthetic",
+        client_id="test",
+        scopes=["wfc:workflow", "wfc:techlead"],
+        subject="auth0|test",
+    )
+
+    async def exercise():
+        reset = auth_context_var.set(AuthenticatedUser(token))
+        try:
+            for repository in (None, REPO, "builacviet/agent-dev-commander"):
+                args = dict(NEW[tool])
+                if repository is not None:
+                    args["repository"] = repository
+                await server.call_tool(tool, args)
+            with pytest.raises(ToolError):
+                await server.call_tool(
+                    tool, dict(NEW[tool], repository="unapproved/repo")
+                )
+        finally:
+            auth_context_var.reset(reset)
+
+    asyncio.run(exercise())
+    assert seen == [REPO, REPO, "builacviet/agent-dev-commander"]

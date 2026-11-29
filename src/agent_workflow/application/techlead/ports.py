@@ -5,6 +5,12 @@ Dependencies: Standard library typing only.
 
 from typing import Literal, Protocol
 
+GitHubRepository = Literal[
+    "builacviet/agent-workflow", "builacviet/agent-dev-commander"
+]
+DEFAULT_GITHUB_REPOSITORY: GitHubRepository = "builacviet/agent-workflow"
+
+
 ReviewEvent = Literal["COMMENT", "APPROVE", "REQUEST_CHANGES"]
 
 
