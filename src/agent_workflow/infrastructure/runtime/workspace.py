@@ -111,6 +111,8 @@ class RuntimeWorkspace:
             "handoff_path": task["handoff_path"],
             "app_id": self.config["app_id"],
             "installation_id": self.config["installation_id"],
+            "app_slug": self.config["app_slug"],
+            "bot_id": self.config["bot_id"],
         }
         return stage, envelope
 

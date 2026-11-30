@@ -12,12 +12,13 @@ from agent_workflow.application.exceptions import (
     RuntimeExecutionError,
 )
 from agent_workflow.workers.trusted_git.app_auth import (
-    BOT,
     REPOSITORY,
     AppVerifier,
     GitHubApp,
 )
 
+BOT = "fixture-app[bot]"
+SLUG = "fixture-app"
 BASE = "a" * 40
 HEAD = "b" * 40
 
@@ -26,7 +27,7 @@ class Transport:
     def __init__(self, now):
         self.calls = []
         self.now = now
-        self.slug = "builacviet-wfc-coder"
+        self.slug = SLUG
         self.head = HEAD
         self.compare_status = "ahead"
         self.bot_login = BOT
@@ -67,6 +68,8 @@ def app(tmp_path):
         1,
         2,
         pem,
+        SLUG,
+        123,
         transport=transport,
         signer=lambda *args: b"signature",
         clock=lambda: now[0],
@@ -85,10 +88,7 @@ def test_jwt_cache_refresh_scope_and_identity(app):
         "repositories": ["agent-workflow"],
         "permissions": {"contents": "write", "pull_requests": "write"},
     }
-    assert client.identity() == (
-        BOT,
-        "123+" + BOT + "@users.noreply.github.com",
-    )
+    assert client.identity() == (BOT, "123+" + BOT + "@users.noreply.github.com")
     now[0] += 3500
     client.token()
     assert (
@@ -104,7 +104,7 @@ def test_app_identity_and_stale_sha_fail_closed(app):
     transport.slug = "wrong-app"
     with pytest.raises(RuntimeContractError):
         client.token()
-    transport.slug = "builacviet-wfc-coder"
+    transport.slug = SLUG
     verifier = AppVerifier(client)
     verifier(REPOSITORY, "codex/test", BASE, HEAD)
     assert (
@@ -126,14 +126,14 @@ def test_app_identity_and_stale_sha_fail_closed(app):
 @pytest.mark.parametrize("ids", [(True, 2), (0, 2), (1, -2), ("1", 2)])
 def test_invalid_app_ids(app, ids):
     with pytest.raises(RuntimeAdmissionError):
-        GitHubApp(*ids, app[0].pem)
+        GitHubApp(*ids, app[0].pem, SLUG, 123)
 
 
 def test_app_requires_secret_pem_file(app, tmp_path):
     outside = tmp_path / "outside.pem"
     outside.write_text("synthetic key")
     with pytest.raises(RuntimeAdmissionError, match="PEM must be a file in .secret"):
-        GitHubApp(1, 2, outside)
+        GitHubApp(1, 2, outside, SLUG, 123)
 
 
 def test_app_bot_identity_mismatch_is_contract_error(app):
@@ -250,3 +250,49 @@ def test_signing_failure_is_runtime_execution_error(monkeypatch, app):
         module.sign_rs256(b"synthetic data", app[0].pem)
     assert error.value.__suppress_context__
     assert "private" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "slug,bot_id",
+    [
+        (None, 123),
+        ("", 123),
+        ("Bad Slug", 123),
+        ("-bad", 123),
+        ("ok", 0),
+        ("ok", True),
+        ("ok", "123"),
+    ],
+)
+def test_invalid_expected_identity_rejected_before_authentication(app, slug, bot_id):
+    client, transport, _ = app
+    with pytest.raises(RuntimeAdmissionError):
+        GitHubApp(1, 2, client.pem, slug, bot_id, transport=transport)
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize(
+    "endpoint,response",
+    [
+        ("/app", {"id": True, "slug": SLUG}),
+        ("/app", {"id": 1, "slug": "other"}),
+        ("installation", {"id": 3, "app_id": 1, "suspended_at": None}),
+        ("installation", {"id": 2, "app_id": 2, "suspended_at": None}),
+        ("installation", {"id": 2, "app_id": 1}),
+        ("installation", {"id": 2, "app_id": 1, "suspended_at": "now"}),
+        ("/users/" + BOT, {"id": 124, "login": BOT, "type": "Bot"}),
+        ("/users/" + BOT, {"id": True, "login": BOT, "type": "Bot"}),
+        ("/users/" + BOT, {"id": 123, "login": BOT, "type": "User"}),
+    ],
+)
+def test_remote_identity_mismatch_rejected(app, endpoint, response):
+    client, transport, _ = app
+
+    def altered(method, path, token, payload=None):
+        if path.endswith(endpoint):
+            return response
+        return transport(method, path, token, payload)
+
+    client.transport = altered
+    with pytest.raises(RuntimeContractError):
+        client.identity()

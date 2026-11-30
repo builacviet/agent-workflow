@@ -103,6 +103,8 @@ class WorkerEnvelope(TypedDict):
     handoff_path: str
     app_id: int
     installation_id: int
+    app_slug: str
+    bot_id: int
     test_summary: NotRequired[str]
 
 

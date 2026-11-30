@@ -17,7 +17,6 @@ from agent_workflow.application.exceptions import (
 from agent_workflow.budget import check_deadline, dispatch_budget, operation_timeout
 from agent_workflow.domain.workflow_identity import validate_sha
 from agent_workflow.workers.trusted_git.app_auth import (
-    BOT,
     REPOSITORY,
     AppVerifier,
     GitHubApp,
@@ -176,8 +175,12 @@ def publish(data: dict, app: GitHubApp) -> None:
     if existing:
         if (
             len(existing) != 1
-            or not existing[0]["draft"]
-            or existing[0]["user"]["login"] != BOT
+            or not isinstance(existing[0], dict)
+            or existing[0].get("draft") is not True
+            or not isinstance(existing[0].get("user"), dict)
+            or existing[0].get("user", {}).get("login") != app.bot_login
+            or type(existing[0].get("user", {}).get("id")) is not int
+            or existing[0]["user"]["id"] != app.bot_id
         ):
             raise RuntimeContractError("unexpected existing PR")
         pr = app.api("PATCH", prefix + "/" + str(existing[0]["number"]), {"body": body})
@@ -193,7 +196,14 @@ def publish(data: dict, app: GitHubApp) -> None:
                 "body": body,
             },
         )
-    if not pr["draft"] or pr["user"]["login"] != BOT:
+    if (
+        not isinstance(pr, dict)
+        or pr.get("draft") is not True
+        or not isinstance(pr.get("user"), dict)
+        or pr.get("user", {}).get("login") != app.bot_login
+        or type(pr.get("user", {}).get("id")) is not int
+        or pr["user"]["id"] != app.bot_id
+    ):
         raise RuntimeContractError("PR attribution mismatch")
     result = {
         key: context[key] for key in ("task_id", "repository", "branch", "base_sha")
@@ -215,6 +225,8 @@ def main() -> None:
         data["app_id"],
         data["installation_id"],
         Path("/run/.secret/coder-app.pem"),
+        data["app_slug"],
+        data["bot_id"],
     )
     try:
         with dispatch_budget(data["deadline"]):
