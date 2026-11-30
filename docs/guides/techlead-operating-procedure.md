@@ -33,6 +33,20 @@ This document is the Tech Lead's **starting point**, not a substitute for the ap
 
 **Cold-start result to report:** main SHA; active task ID/Notion URL; PR number/HEAD/CI if any; unresolved blockers and required Owner actions; next concrete step. No previous-chat context is required.
 
+## 2A. Select the task delivery route (manual DEVELOPMENT)
+
+The Tech Lead must identify the actual delivery route before assigning, resuming or checking a Coder task. Route-specific operational checks do not change the common approval, scope, identity, verification, review or Owner-only merge rules.
+
+| Route | Procedure |
+| --- | --- |
+| `COMMANDER_REMOTE` | Tech Lead invokes Codex CLI through Desktop Commander Remote. Read and follow the [Commander dispatch and resume runbook](https://github.com/builacviet/agent-dev-commander/blob/main/docs/guides/commander-dispatch.md) before dispatch, resume or status checks. Closed stdin and verified session startup are mandatory; a live PID is not evidence of execution. |
+| `MANUAL_CODEX_DESKTOP` | Owner receives the approved assignment prompt and submits it in Codex Desktop. Reconcile the existing Desktop task and its reported evidence; do not apply Commander CLI-specific startup checks or claim a Remote session exists. |
+| Other approved manual routes | Follow the actual route's procedure and authorization. Do not infer a Commander session or silently switch routes. |
+
+The target product's Controller/Worker/Agent Runtime dispatch is **not** one of these manual DEVELOPMENT routes. Never apply the Commander runbook to product execution or import product gates into manual development.
+
+The Agent Workflow SOP owns route selection and shared governance; the Commander repository owns the route-specific CLI procedure; the approved Notion task owns task authorization. If the selected route's required procedure is unavailable, report the blocker instead of guessing. Record the chosen route in the task's existing Execution field; no new database field or gate is needed.
+
 ## 3. Required task definition
 
 Write the approved contract **once in Notion**. The following are the **10 core fields** of the agreed task brief, with the extra authorization fields required by repository policy.
