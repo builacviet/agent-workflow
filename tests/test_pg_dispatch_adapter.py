@@ -23,7 +23,10 @@ from agent_workflow.application.dispatch.ports import DispatchClaim
 from agent_workflow.application.dispatch.run_dispatch_pass import RunDispatchPassUseCase
 from agent_workflow.application.exceptions import (
     CorruptedPersistenceDataError,
+    InvalidApplicationRequestError,
     PersistenceUnavailableError,
+    RuntimeAdmissionError,
+    RuntimeContractError,
 )
 from agent_workflow.application.review.use_cases.get_review_context import (
     GetReviewContextInput,
@@ -317,9 +320,13 @@ def test_evidence_identity_and_finish(setup):
         "d" * 64,
         HEAD,
     )
-    with pytest.raises(BusinessRuleError):
+    with pytest.raises(
+        RuntimeContractError, match="^runtime evidence has no active matching dispatch$"
+    ):
         ledger.record_runtime_evidence(claim.dispatch_id, task_id, NEXT, *evidence[3:])
-    with pytest.raises(BusinessRuleError):
+    with pytest.raises(
+        RuntimeContractError, match="^runtime evidence has no active matching dispatch$"
+    ):
         ledger.record_runtime_evidence(claim.dispatch_id, "wrong", *evidence[2:])
     ledger.record_runtime_evidence(*evidence)
     with pytest.raises(
@@ -330,7 +337,7 @@ def test_evidence_identity_and_finish(setup):
     cause = error.value.__context__
     assert isinstance(cause, IntegrityError)
     assert getattr(cause.orig, "sqlstate", None) == "23505"
-    with pytest.raises(BusinessRuleError, match="HEAD mismatch"):
+    with pytest.raises(RuntimeContractError, match="^runtime evidence HEAD mismatch$"):
         ledger.finish(claim.dispatch_id, NEXT)
     assert ledger.claim({task_id}, 60) is None
     # Finishing commits; replays and terminal no-op operations roll back.
@@ -360,12 +367,66 @@ def test_evidence_identity_and_finish(setup):
 def test_unsupported_role_and_invalid_timeout(setup):
     ledger, factory, task_id = setup
     for role, phase in [("reviewer", "code"), ("dev", "test"), ("", "")]:
-        with pytest.raises(BusinessRuleError):
+        with pytest.raises(
+            RuntimeAdmissionError, match="^unsupported dispatch role or phase$"
+        ):
             PostgresDispatchLedger(factory, role=role, phase=phase)
     for timeout in (0, 59, 3601, True, 1.5):
-        with pytest.raises(BusinessRuleError):
+        with pytest.raises(
+            InvalidApplicationRequestError,
+            match=r"^runtime timeout must be 60\.\.3600 seconds$",
+        ):
             ledger.claim({task_id}, timeout)
     assert ledger.claim({task_id}, 60) is not None
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid"),
+    [
+        ("dispatch_id", "invalid"),
+        ("runtime_name", "Codex"),
+        ("declared_version", " "),
+        ("image_id", "sha256:invalid"),
+        ("telemetry", "VERIFIED"),
+        ("tested_digest", "invalid"),
+    ],
+)
+def test_invalid_runtime_evidence_has_no_effects(setup, field, invalid):
+    ledger, factory, task_id = setup
+    claim = ledger.claim({task_id}, 60)
+    evidence = {
+        "dispatch_id": claim.dispatch_id,
+        "task_id": task_id,
+        "input_sha": claim.input_sha,
+        "runtime_name": "codex",
+        "declared_version": "1",
+        "image_id": None,
+        "telemetry": "UNVERIFIED",
+        "tested_digest": "d" * 64,
+        "published_head_sha": HEAD,
+    }
+    with pytest.raises(RuntimeContractError, match="^invalid runtime evidence$"):
+        ledger.record_runtime_evidence(**(evidence | {field: invalid}))
+    with factory.transaction() as conn:
+        assert (
+            conn.execute(
+                text(
+                    "SELECT count(*) FROM agent_execution_evidence WHERE dispatch_id=:id"
+                ),
+                {"id": claim.dispatch_id},
+            ).scalar_one()
+            == 0
+        )
+        row = conn.execute(
+            text(
+                "SELECT status,slot,result_sha FROM agent_dispatches WHERE dispatch_id=:id"
+            ),
+            {"id": claim.dispatch_id},
+        ).one()
+        assert tuple(row) == ("ACTIVE", 1, None)
+    assert ledger.claim({task_id}, 60) is None
+    ledger.record_runtime_evidence(**evidence)
+    ledger.finish(claim.dispatch_id, HEAD)
 
 
 def test_claim_rejects_ineligible_status_round_and_task(setup):
@@ -457,14 +518,18 @@ def test_wrong_dispatch_and_role_cannot_record_evidence(setup):
         "d" * 64,
         HEAD,
     )
-    with pytest.raises(BusinessRuleError, match="no active matching dispatch"):
+    with pytest.raises(
+        RuntimeContractError, match="^runtime evidence has no active matching dispatch$"
+    ):
         ledger.record_runtime_evidence("f" * 32, *evidence)
     with factory.transaction() as conn:
         conn.execute(
             text("UPDATE agent_dispatches SET role='other' WHERE dispatch_id=:id"),
             {"id": claim.dispatch_id},
         )
-    with pytest.raises(BusinessRuleError, match="no active matching dispatch"):
+    with pytest.raises(
+        RuntimeContractError, match="^runtime evidence has no active matching dispatch$"
+    ):
         ledger.record_runtime_evidence(claim.dispatch_id, *evidence)
     with pytest.raises(BusinessRuleError, match="lease lost"):
         ledger.finish(claim.dispatch_id, HEAD)
@@ -627,7 +692,9 @@ def test_tampered_evidence_identity_keeps_slot(setup):
             ),
             {"sha": NEXT, "id": claim.dispatch_id},
         )
-    with pytest.raises(BusinessRuleError, match="identity mismatch"):
+    with pytest.raises(
+        CorruptedPersistenceDataError, match="^runtime evidence identity mismatch$"
+    ):
         ledger.finish(claim.dispatch_id, HEAD)
     assert ledger.claim({task_id}, 60) is None
 

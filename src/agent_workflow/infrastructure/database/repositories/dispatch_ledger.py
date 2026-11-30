@@ -12,7 +12,12 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from agent_workflow.application.dispatch.ports import DispatchClaim
-from agent_workflow.application.exceptions import CorruptedPersistenceDataError
+from agent_workflow.application.exceptions import (
+    CorruptedPersistenceDataError,
+    InvalidApplicationRequestError,
+    RuntimeAdmissionError,
+    RuntimeContractError,
+)
 from agent_workflow.budget import check_deadline
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import DispatchStatus, WorkflowStatus
@@ -68,7 +73,7 @@ class PostgresDispatchLedger:
         clock: Callable = time.time,
     ):
         if (role, phase) != ("dev", "code"):
-            raise BusinessRuleError("unsupported dispatch role or phase")
+            raise RuntimeAdmissionError("unsupported dispatch role or phase")
         self.factory, self.role, self.phase, self.clock = factory, role, phase, clock
 
     def _locked(self, session: Session, dispatch_id: str):
@@ -86,7 +91,9 @@ class PostgresDispatchLedger:
         self, task_ids: set[str], timeout: int, *, track_pre_launch: bool = False
     ) -> DispatchClaim | None:
         if type(timeout) is not int or not 60 <= timeout <= 3600:
-            raise BusinessRuleError("runtime timeout must be 60..3600 seconds")
+            raise InvalidApplicationRequestError(
+                "runtime timeout must be 60..3600 seconds"
+            )
         with (
             self.factory.get_scoped_session() as session,
             SqlAlchemyUnitOfWork(session) as unit,
@@ -227,7 +234,7 @@ class PostgresDispatchLedger:
             or telemetry != "UNVERIFIED"
             or not re.fullmatch(r"[a-f0-9]{64}", tested_digest)
         ):
-            raise BusinessRuleError("invalid runtime evidence")
+            raise RuntimeContractError("invalid runtime evidence")
         with (
             self.factory.get_scoped_session() as session,
             SqlAlchemyUnitOfWork(session) as unit,
@@ -240,7 +247,7 @@ class PostgresDispatchLedger:
                 or row.task_id != task_id
                 or row.input_sha != input_sha
             ):
-                raise BusinessRuleError(
+                raise RuntimeContractError(
                     "runtime evidence has no active matching dispatch"
                 )
             session.add(
@@ -286,9 +293,11 @@ class PostgresDispatchLedger:
                 evidence.task_id,
                 evidence.input_sha,
             ) != ("dev_runtime", "host", row.task_id, row.input_sha):
-                raise BusinessRuleError("runtime evidence identity mismatch")
+                raise CorruptedPersistenceDataError(
+                    "runtime evidence identity mismatch"
+                )
             if evidence.published_head_sha != sha:
-                raise BusinessRuleError("runtime evidence HEAD mismatch")
+                raise RuntimeContractError("runtime evidence HEAD mismatch")
             row.status, row.slot, row.result_sha = DispatchStatus.DONE.value, None, sha
             session.flush()
             unit.commit()
