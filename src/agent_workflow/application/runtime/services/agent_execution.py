@@ -166,7 +166,7 @@ class AgentExecutionService:
         stage, envelope = workspace.prepare_stage(claim, context)
         prepare_input = json.dumps(envelope)
         with _phase(engine, dispatch_id):
-            engine.docker(claim, stage, "prepare", prepare_input)
+            engine.run_stage(claim, stage, "prepare", prepare_input)
         source = workspace.source(stage)
         prompt = (
             "Implement only this authorized task; do not commit/push/approve.\n"
@@ -183,13 +183,13 @@ class AgentExecutionService:
             )
         tested_digest = workspace.source_digest(source)
         with _phase(engine, dispatch_id):
-            engine.docker(claim, source, "test")
+            engine.run_stage(claim, source, "test")
         workspace.check_source_digest(source, tested_digest)
         test_summary = "python -m pytest -q: exit 0 in credential-free network-disabled test container"
         envelope["test_summary"] = test_summary
         publish_input = json.dumps(envelope)
         with _phase(engine, dispatch_id):
-            engine.docker(claim, stage, "publish", publish_input)
+            engine.run_stage(claim, stage, "publish", publish_input)
         result = workspace.validated_result(stage, claim, context)
         check_deadline()
         engine.require_leadership()

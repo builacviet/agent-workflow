@@ -459,7 +459,7 @@ def test_callback_cannot_authorize_without_the_borrowed_lock(
     with pytest.raises(PermissionError):
         execution.execute(claim, context, lambda: None)
     with pytest.raises(PermissionError):
-        runtime.docker(claim, None, "prepare")
+        runtime.run_stage(claim, None, "prepare")
     with pytest.raises(PermissionError):
         runtime.reconcile(DISPATCH)
     with pytest.raises(PermissionError):

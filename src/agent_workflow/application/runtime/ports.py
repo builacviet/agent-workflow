@@ -77,7 +77,7 @@ class IRuntimeEngine(Protocol):
 
     def assert_engine(self, dispatch_id: str) -> None: ...
 
-    def docker(
+    def run_stage(
         self, claim: DispatchClaim, stage: Path, mode: str, prompt: str = ""
     ) -> bytes: ...
 

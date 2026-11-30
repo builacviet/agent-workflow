@@ -74,7 +74,7 @@ def test_only_code_gets_device_auth_mount(tmp_path, monkeypatch, mode):
         )
         runtime.run_code(claim, tmp_path, registry.plan(request), "", None)
     else:
-        runtime.docker(claim, tmp_path, mode)
+        runtime.run_stage(claim, tmp_path, mode)
     text = " ".join(calls[0])
     assert ("src=techlead-review-poc_codex_auth" in text) == (mode == "code")
     assert bool(commands) == (mode == "code")

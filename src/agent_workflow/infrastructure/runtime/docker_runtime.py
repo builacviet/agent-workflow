@@ -98,7 +98,7 @@ class DockerRuntime:
         if approved_image_id is None:
             # Only the built-in Codex device-login profile is exempt from
             # strict sandbox image approval.
-            output = self.docker(claim, source, "code", prompt, code_plan=plan)
+            output = self.run_stage(claim, source, "code", prompt, code_plan=plan)
             return output, None
 
         policy = SandboxPolicy(timeout_seconds=self._remaining_seconds(claim))
@@ -175,7 +175,7 @@ class DockerRuntime:
                     raise RuntimeContractError("runtime termination not confirmed")
             _assert_daemon(daemon_id)
 
-    def docker(
+    def run_stage(
         self,
         claim: DispatchClaim,
         stage: Path,
