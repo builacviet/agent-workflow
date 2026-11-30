@@ -14,14 +14,14 @@ from agent_workflow.application.techlead.validators import (
 
 
 class SubmitGitHubReviewUseCase:
-    def __init__(self, port: ITechLeadGitHub) -> None:
-        self.port = port
+    def __init__(self, github: ITechLeadGitHub) -> None:
+        self._github = github
 
     async def execute(self, command: ReviewCommand) -> GitHubReview:
         validate_event(command.event)
         validate_pr_number(command.pr_number)
         validate_sha(command.expected_head_sha)
         validate_body(command.body)
-        return await self.port.submit_review(
+        return await self._github.submit_review(
             command.pr_number, command.expected_head_sha, command.event, command.body
         )

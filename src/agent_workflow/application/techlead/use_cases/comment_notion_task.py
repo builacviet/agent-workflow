@@ -12,10 +12,10 @@ from agent_workflow.application.techlead.validators import (
 
 
 class CommentNotionTaskUseCase:
-    def __init__(self, port: ITechLeadNotion) -> None:
-        self.port = port
+    def __init__(self, notion: ITechLeadNotion) -> None:
+        self._notion = notion
 
     async def execute(self, command: NotionCommentCommand) -> NotionComment:
         page_id = validate_page_id(command.page_id)
         validate_body(command.body)
-        return await self.port.comment(page_id, command.body)
+        return await self._notion.comment(page_id, command.body)

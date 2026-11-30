@@ -8,8 +8,8 @@ from agent_workflow.application.techlead.ports import ITechLeadGitHub
 
 
 class VerifyGitHubIdentityUseCase:
-    def __init__(self, port: ITechLeadGitHub) -> None:
-        self.port = port
+    def __init__(self, github: ITechLeadGitHub) -> None:
+        self._github = github
 
     async def execute(self) -> GitHubIdentity:
-        return await self.port.identity()
+        return await self._github.identity()

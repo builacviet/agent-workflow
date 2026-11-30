@@ -8,8 +8,8 @@ from agent_workflow.application.techlead.ports import ITechLeadNotion
 
 
 class VerifyNotionIdentityUseCase:
-    def __init__(self, port: ITechLeadNotion) -> None:
-        self.port = port
+    def __init__(self, notion: ITechLeadNotion) -> None:
+        self._notion = notion
 
     async def execute(self) -> NotionIdentity:
-        return await self.port.identity()
+        return await self._notion.identity()

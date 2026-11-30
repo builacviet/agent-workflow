@@ -9,9 +9,9 @@ from agent_workflow.application.techlead.validators import validate_pr_number
 
 
 class GetGitHubPRUseCase:
-    def __init__(self, port: ITechLeadGitHub) -> None:
-        self.port = port
+    def __init__(self, github: ITechLeadGitHub) -> None:
+        self._github = github
 
     async def execute(self, pr_number: int) -> GitHubPullRequest:
         validate_pr_number(pr_number)
-        return await self.port.get_pr(pr_number)
+        return await self._github.get_pr(pr_number)

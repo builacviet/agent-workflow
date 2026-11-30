@@ -77,11 +77,11 @@ def techlead_github_provider(
 ) -> tuple[VerifyGitHubIdentityUseCase, GetGitHubPRUseCase, SubmitGitHubReviewUseCase]:
     """Load settings and assemble a client only for an authorized invocation."""
     repository = validate_github_repository(repository)
-    port = create_techlead_github(AppConfig.techlead_github(), repository)
+    github = create_techlead_github(AppConfig.techlead_github(), repository)
     return (
-        VerifyGitHubIdentityUseCase(port),
-        GetGitHubPRUseCase(port),
-        SubmitGitHubReviewUseCase(port),
+        VerifyGitHubIdentityUseCase(github=github),
+        GetGitHubPRUseCase(github=github),
+        SubmitGitHubReviewUseCase(github=github),
     )
 
 
@@ -89,9 +89,9 @@ def techlead_notion_provider() -> tuple[
     VerifyNotionIdentityUseCase, GetNotionTaskUseCase, CommentNotionTaskUseCase
 ]:
     """Load settings and assemble a client only for an authorized invocation."""
-    port = create_techlead_notion(AppConfig.techlead_notion())
+    notion = create_techlead_notion(AppConfig.techlead_notion())
     return (
-        VerifyNotionIdentityUseCase(port),
-        GetNotionTaskUseCase(port),
-        CommentNotionTaskUseCase(port),
+        VerifyNotionIdentityUseCase(notion=notion),
+        GetNotionTaskUseCase(notion=notion),
+        CommentNotionTaskUseCase(notion=notion),
     )
