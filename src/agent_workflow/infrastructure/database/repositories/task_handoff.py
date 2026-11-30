@@ -9,7 +9,11 @@ from sqlalchemy import exists, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from agent_workflow.application.exceptions import CorruptedPersistenceDataError
+from agent_workflow.application.exceptions import (
+    CorruptedPersistenceDataError,
+    PersistenceError,
+    PersistenceUnavailableError,
+)
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import CiVerdict, WorkflowStatus
 from agent_workflow.domain.task.handoff import (
@@ -122,7 +126,9 @@ class PostgresHandoffRepository:
         except DBAPIError as exc:
             if getattr(exc.orig, "sqlstate", None) not in {"42P01", "42703"}:
                 raise
-            raise BusinessRuleError("CI repair evidence is unavailable") from None
+            raise PersistenceUnavailableError(
+                "CI repair evidence is unavailable"
+            ) from None
         if pr_number is None:
             raise BusinessRuleError("CI repair HEAD not authorized")
         changed = self._session.execute(
@@ -136,7 +142,7 @@ class PostgresHandoffRepository:
             .returning(CITask.task_id)
         ).scalar_one_or_none()
         if changed is None:
-            raise BusinessRuleError("CI repair update failed")
+            raise PersistenceError("CI repair update failed")
         return pr_number
 
     def record(

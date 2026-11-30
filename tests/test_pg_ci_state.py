@@ -36,6 +36,7 @@ from agent_workflow.application.exceptions import (
     ApplicationError,
     CorruptedPersistenceDataError,
     InvalidApplicationRequestError,
+    PersistenceError,
     PersistenceUnavailableError,
 )
 from agent_workflow.application.review.use_cases.write_contracts import ClaimReviewInput
@@ -747,6 +748,7 @@ def test_conflicting_repairs_commit_only_one_head(failed_handoff, monkeypatch):
     ("failure_point", "error_type", "message"),
     [
         ("writes", RuntimeError, "synthetic repair write failure"),
+        ("missing_update", PersistenceError, "^CI repair update failed$"),
         ("before_commit", TimeoutError, "dispatch deadline exceeded"),
         ("after_commit", TimeoutError, "dispatch deadline exceeded"),
     ],
@@ -757,6 +759,7 @@ def test_failed_repair_rolls_back_head_event_and_ci_binding(
     config, provider, request = failed_handoff
     provide_handoff = replace(provider, clock=lambda: 1001.0)
     original_record = PostgresHandoffRepository.record
+    original_execute = Session.execute
     original_commit = Session.commit
     now = 0.0
     commits = []
@@ -768,6 +771,15 @@ def test_failed_repair_rolls_back_head_event_and_ci_binding(
             raise RuntimeError("synthetic repair write failure")
         if failure_point == "before_commit":
             now = 2.0
+
+    def execute(self, statement, *args, **kwargs):
+        if (
+            failure_point == "missing_update"
+            and getattr(statement, "is_update", False)
+            and statement.table.name == CITask.__tablename__
+        ):
+            statement = statement.where(False)
+        return original_execute(self, statement, *args, **kwargs)
 
     def commit(self):
         nonlocal now
@@ -783,6 +795,7 @@ def test_failed_repair_rolls_back_head_event_and_ci_binding(
         )
         patch.setattr(PostgresHandoffRepository, "record", record)
         patch.setattr(Session, "commit", commit)
+        patch.setattr(Session, "execute", execute)
         with budget.dispatch_budget(1.0), pytest.raises(error_type, match=message):
             with provide_handoff() as operation:
                 operation.execute(correction)
@@ -841,7 +854,9 @@ def test_repair_with_unavailable_evidence_is_fail_closed_and_retryable(failed_ha
     try:
         with (
             provider() as operation,
-            pytest.raises(BusinessRuleError, match="CI repair evidence is unavailable"),
+            pytest.raises(
+                PersistenceUnavailableError, match="^CI repair evidence is unavailable$"
+            ),
         ):
             operation.execute(correction)
     finally:
