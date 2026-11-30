@@ -7,16 +7,26 @@ from __future__ import annotations
 
 import httpx
 
-from agent_workflow.app_config import TechLeadNotionConfig, notion_uuid
+from agent_workflow.app_config import TechLeadNotionConfig
+from agent_workflow.application.techlead.dtos import (
+    NotionBlock,
+    NotionComment,
+    NotionIdentity,
+    NotionTask,
+)
+from agent_workflow.application.techlead.exceptions import TechLeadError
+from agent_workflow.application.techlead.validators import (
+    notion_uuid,
+    validate_body,
+    validate_page_id,
+)
 from agent_workflow.infrastructure.techlead.github import (
     MUTATION_UNVERIFIED,
-    TechLeadError,
     bearer_token,
     object_field,
     provider_client,
     read_secret,
     request_json,
-    validate_body,
 )
 
 _TEXT_BLOCKS = {
@@ -83,19 +93,13 @@ class TechLeadNotion:
             raise TechLeadError("Tech Lead Notion internal bot identity mismatch")
         return token
 
-    async def identity(self) -> dict:
+    async def identity(self) -> NotionIdentity:
         async with self._client() as client:
             await self._authenticate(client)
-        return {"id": self.config.bot_id, "type": "bot"}
+        return NotionIdentity(self.config.bot_id, "bot")
 
-    def _page_id(self, page_id: str) -> str:
-        normalized = notion_uuid(page_id)
-        if normalized is None:
-            raise TechLeadError("Invalid Notion page ID")
-        return normalized
-
-    async def get_task(self, page_id: str) -> dict:
-        page_id = self._page_id(page_id)
+    async def get_task(self, page_id: str) -> NotionTask:
+        page_id = validate_page_id(page_id)
         async with self._client() as client:
             token = await self._authenticate(client)
             page = await request_json(client, "GET", f"/v1/pages/{page_id}", token)
@@ -131,18 +135,13 @@ class TechLeadNotion:
                 truncated = True
                 continue
             text = _plain_text(object_field(block.get(kind)).get("rich_text"), token)
-            preview.append({"type": kind, "text": text[:400]})
+            preview.append(NotionBlock(kind, text[:400]))
             if len(text) > 400 or block.get("has_children"):
                 truncated = True
-        return {
-            "id": page_id,
-            "title": title[:300],
-            "blocks": preview,
-            "truncated": truncated,
-        }
+        return NotionTask(page_id, title[:300], tuple(preview), truncated)
 
-    async def comment(self, page_id: str, body: str) -> dict:
-        page_id = self._page_id(page_id)
+    async def comment(self, page_id: str, body: str) -> NotionComment:
+        page_id = validate_page_id(page_id)
         validate_body(body)
         async with self._client() as client:
             token = await self._authenticate(client)
@@ -173,4 +172,4 @@ class TechLeadNotion:
             or notion_uuid(parent.get(parent["type"])) != page_id
         ):
             raise TechLeadError(MUTATION_UNVERIFIED)
-        return {"id": comment_id, "page_id": page_id, "author_id": self.config.bot_id}
+        return NotionComment(comment_id, page_id, self.config.bot_id)

@@ -19,6 +19,8 @@ from agent_workflow.app_config import (
     TechLeadNotionConfig,
 )
 from agent_workflow.application.review.dtos import ReviewQueueItem
+from agent_workflow.application.techlead.dtos import NotionIdentity
+from agent_workflow.application.techlead.exceptions import TechLeadError
 from agent_workflow.application.techlead.validators import validate_github_repository
 from agent_workflow.composition.mcp_deps import (
     review_queue_provider,
@@ -28,7 +30,7 @@ from agent_workflow.composition.mcp_deps import (
     techlead_github_provider,
     techlead_notion_provider,
 )
-from agent_workflow.infrastructure.techlead.github import TechLeadError, TechLeadGitHub
+from agent_workflow.infrastructure.techlead.github import TechLeadGitHub
 from agent_workflow.infrastructure.techlead.notion import TechLeadNotion
 from agent_workflow.interfaces.mcp.server import (
     create_mcp_server,
@@ -36,6 +38,13 @@ from agent_workflow.interfaces.mcp.server import (
     ping,
 )
 from agent_workflow.interfaces.mcp.tools import register_tools
+
+
+async def _comment_review(client, number, sha, body):
+    result = asdict(await client.submit_review(number, sha, "COMMENT", body))
+    del result["state"]
+    return result
+
 
 REPO = "builacviet/agent-workflow"
 PULL = f"/repos/{REPO}/pulls/42"
@@ -313,7 +322,7 @@ def github(tmp_path):
 
 def test_github_identity_and_minimal_pr_projection(github):
     client, _, calls = github
-    actor = asyncio.run(client.identity())
+    actor = asdict(asyncio.run(client.identity()))
     assert actor == {
         "app_id": 11,
         "app_slug": "fixture-techlead",
@@ -327,7 +336,7 @@ def test_github_identity_and_minimal_pr_projection(github):
         "permissions": PERMISSIONS,
     }
     calls.clear()
-    assert asyncio.run(client.get_pr(42)) == {
+    assert asdict(asyncio.run(client.get_pr(42))) == {
         "repository": REPO,
         "number": 42,
         "head_sha": HEAD,
@@ -340,7 +349,7 @@ def test_github_identity_and_minimal_pr_projection(github):
 
 def test_github_review_only_comment_pinned_to_fresh_head(github):
     client, _, calls = github
-    result = asyncio.run(client.comment_review(42, HEAD, "fixture comment"))
+    result = asyncio.run(_comment_review(client, 42, HEAD, "fixture comment"))
     assert [request.method for request in calls[-2:]] == ["GET", "POST"]
     assert [request.url.path for request in calls[-2:]] == [PULL, f"{PULL}/reviews"]
     assert json.loads(calls[-1].content) == {
@@ -368,7 +377,7 @@ def test_submit_review_verifies_native_state(github, event, state):
     client, paths, calls = github
     response = paths[f"{PULL}/reviews"].json() | {"state": state}
     paths[f"{PULL}/reviews"] = httpx.Response(200, json=response)
-    result = asyncio.run(client.submit_review(42, HEAD, event, "fixture"))
+    result = asdict(asyncio.run(client.submit_review(42, HEAD, event, "fixture")))
     assert result == {
         "id": 50,
         "commit_id": HEAD,
@@ -453,7 +462,7 @@ def test_github_review_accepts_any_pr_in_fixed_repository(github):
     paths[pull] = httpx.Response(200, json=paths[PULL].json() | {"number": pr_number})
     paths[f"{pull}/reviews"] = paths[f"{PULL}/reviews"]
 
-    asyncio.run(client.comment_review(pr_number, HEAD, "fixture comment"))
+    asyncio.run(_comment_review(client, pr_number, HEAD, "fixture comment"))
 
     assert calls[-2].url.path == pull
     assert calls[-1].url.path == f"{pull}/reviews"
@@ -501,7 +510,7 @@ def test_github_fails_closed_before_review(github, path, patch, error):
     original = paths[path]
     paths[path] = httpx.Response(original.status_code, json=original.json() | patch)
     with pytest.raises(TechLeadError, match=error):
-        asyncio.run(client.comment_review(42, HEAD, "fixture comment"))
+        asyncio.run(_comment_review(client, 42, HEAD, "fixture comment"))
     assert all(not request.url.path.endswith("/reviews") for request in calls)
 
 
@@ -517,7 +526,7 @@ def test_invalid_or_stale_pr_prevents_write(github, patch, error):
     client, paths, calls = github
     paths[PULL] = httpx.Response(200, json=paths[PULL].json() | patch)
     with pytest.raises(TechLeadError, match=error):
-        asyncio.run(client.comment_review(42, HEAD, "fixture comment"))
+        asyncio.run(_comment_review(client, 42, HEAD, "fixture comment"))
     assert calls[-1].url.path == PULL
 
 
@@ -538,7 +547,7 @@ def test_invalid_or_stale_pr_prevents_write(github, patch, error):
 def test_invalid_review_arguments_never_contact_provider(github, number, sha, body):
     client, _, calls = github
     with pytest.raises(TechLeadError):
-        asyncio.run(client.comment_review(number, sha, body))
+        asyncio.run(_comment_review(client, number, sha, body))
     assert calls == []
 
 
@@ -608,8 +617,9 @@ def notion(tmp_path):
 
 def test_notion_identity_and_task_projection(notion):
     client, _, calls = notion
-    assert asyncio.run(client.identity()) == {"id": BOT_ID, "type": "bot"}
-    task = asyncio.run(client.get_task(PAGE.replace("-", "").upper()))
+    assert asdict(asyncio.run(client.identity())) == {"id": BOT_ID, "type": "bot"}
+    task = asdict(asyncio.run(client.get_task(PAGE.replace("-", "").upper())))
+    task["blocks"] = list(task["blocks"])
     assert task == {
         "id": PAGE,
         "title": "Example task",
@@ -622,7 +632,7 @@ def test_notion_identity_and_task_projection(notion):
 
 def test_notion_comment_returns_bound_author_and_parent(notion):
     client, _, calls = notion
-    assert asyncio.run(client.comment(PAGE, "test comment")) == {
+    assert asdict(asyncio.run(client.comment(PAGE, "test comment"))) == {
         "id": COMMENT,
         "page_id": PAGE,
         "author_id": BOT_ID,
@@ -657,8 +667,8 @@ def test_notion_access_uses_native_connection_permissions(notion):
         },
     )
 
-    assert asyncio.run(client.get_task(OTHER))["id"] == OTHER
-    assert asyncio.run(client.comment(OTHER, "test comment"))["page_id"] == OTHER
+    assert asyncio.run(client.get_task(OTHER)).id == OTHER
+    assert asyncio.run(client.comment(OTHER, "test comment")).page_id == OTHER
     assert calls[-1].url.path == "/v1/comments"
 
 
@@ -765,7 +775,7 @@ def test_uncertain_github_review_requires_reconciliation_without_retry(github):
     client, paths, calls = github
     paths[f"{PULL}/reviews"] = httpx.Response(502, text=GH_TOKEN)
     with pytest.raises(TechLeadError, match="BLOCKED.*reconcile") as failure:
-        asyncio.run(client.comment_review(42, HEAD, "fixture"))
+        asyncio.run(_comment_review(client, 42, HEAD, "fixture"))
     assert GH_TOKEN not in str(failure.value)
     assert [request.url.path for request in calls].count(f"{PULL}/reviews") == 1
 
@@ -833,7 +843,7 @@ def test_auth0_scope_discovery_and_authentication(auth_env, monkeypatch, tmp_pat
             upstream_calls.append(config.bot_id)
 
         async def identity(self):
-            return {"id": BOT_ID, "type": "bot"}
+            return NotionIdentity(BOT_ID, "bot")
 
     monkeypatch.setattr(Auth0TokenVerifier, "_fetch_jwks", fake_jwks)
     monkeypatch.setattr(
@@ -1000,9 +1010,9 @@ def test_selected_repository_end_to_end(github, monkeypatch, repository):
         paths[path.replace(REPO, repository)] = httpx.Response(
             response.status_code, json=payload
         )
-    assert asyncio.run(client.identity())["type"] == "Bot"
-    assert asyncio.run(client.get_pr(42))["repository"] == repository
-    assert asyncio.run(client.comment_review(42, HEAD, "fixture"))["url"].startswith(
+    assert asyncio.run(client.identity()).type == "Bot"
+    assert asyncio.run(client.get_pr(42)).repository == repository
+    assert asyncio.run(_comment_review(client, 42, HEAD, "fixture"))["url"].startswith(
         f"https://github.com/{repository}/pull/42"
     )
     assert json.loads(
@@ -1066,7 +1076,7 @@ def test_commander_rejects_cross_repository_metadata(github, monkeypatch, endpoi
         content=response.content.replace(repository.encode(), REPO.encode()),
     )
     with pytest.raises(TechLeadError):
-        asyncio.run(client.comment_review(42, HEAD, "fixture"))
+        asyncio.run(_comment_review(client, 42, HEAD, "fixture"))
     assert all(not call.url.path.endswith("/reviews") for call in calls)
 
 
@@ -1078,22 +1088,39 @@ def test_github_tools_select_repository_and_reject_invalid(auth_env, tool):
 
     seen = []
 
+    from agent_workflow.application.techlead.dtos import (
+        GitHubIdentity,
+        GitHubPullRequest,
+        GitHubReview,
+    )
+    from agent_workflow.application.techlead.use_cases.get_github_pr import (
+        GetGitHubPRUseCase,
+    )
+    from agent_workflow.application.techlead.use_cases.submit_github_review import (
+        SubmitGitHubReviewUseCase,
+    )
+    from agent_workflow.application.techlead.use_cases.verify_github_identity import (
+        VerifyGitHubIdentityUseCase,
+    )
+
     class FakeGitHub:
         async def identity(self):
-            return {}
+            return GitHubIdentity(1, "bot", 2, "bot", 3, "Bot")
 
-        async def get_pr(self, *args):
-            return {}
+        async def get_pr(self, number):
+            return GitHubPullRequest(REPO, number, HEAD, "open", False, "url")
 
-        async def comment_review(self, *args):
-            return {}
-
-        async def submit_review(self, *args):
-            return {}
+        async def submit_review(self, number, sha, event, body):
+            return GitHubReview(1, sha, "bot", "url", "COMMENTED")
 
     def provider(repository):
         seen.append(repository)
-        return FakeGitHub()
+        port = FakeGitHub()
+        return (
+            VerifyGitHubIdentityUseCase(port),
+            GetGitHubPRUseCase(port),
+            SubmitGitHubReviewUseCase(port),
+        )
 
     server = _server(github_provider=provider)
     token = AccessToken(
@@ -1120,3 +1147,184 @@ def test_github_tools_select_repository_and_reject_invalid(auth_env, tool):
 
     asyncio.run(exercise())
     assert seen == [REPO, REPO, "builacviet/agent-dev-commander"]
+
+
+def test_review_tools_share_use_case_and_preserve_wire_shape(auth_env):
+    from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+
+    from agent_workflow.application.techlead.dtos import GitHubReview
+    from agent_workflow.application.techlead.use_cases.submit_github_review import (
+        SubmitGitHubReviewUseCase,
+    )
+
+    calls = []
+
+    class FakeGitHub:
+        async def submit_review(self, number, sha, event, body):
+            calls.append((number, sha, event, body))
+            return GitHubReview(50, sha, "bot", "url", "COMMENTED")
+
+    def provider(repository):
+        return (None, None, SubmitGitHubReviewUseCase(FakeGitHub()))
+
+    server = _server(github_provider=provider)
+    token = AccessToken(
+        token="synthetic",
+        client_id="test",
+        scopes=["wfc:workflow", "wfc:techlead"],
+        subject="auth0|test",
+    )
+
+    async def exercise():
+        reset = auth_context_var.set(AuthenticatedUser(token))
+        try:
+            args = {"pr_number": 42, "expected_head_sha": HEAD, "body": "fixture"}
+            legacy = await server.call_tool("tl_github_comment_review", args)
+            native = await server.call_tool(
+                "tl_github_submit_review", dict(args, event="COMMENT")
+            )
+            return json.loads(legacy[0].text), json.loads(native[0].text)
+        finally:
+            auth_context_var.reset(reset)
+
+    legacy, native = asyncio.run(exercise())
+    assert legacy == {"id": 50, "commit_id": HEAD, "author": "bot", "url": "url"}
+    assert native == {**legacy, "state": "COMMENTED"}
+    assert calls == [(42, HEAD, "COMMENT", "fixture")] * 2
+
+
+@pytest.mark.parametrize("repository", [REPO, "builacviet/agent-dev-commander"])
+def test_all_techlead_tool_success_wire_projections(auth_env, repository):
+    from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+
+    from agent_workflow.application.techlead.dtos import (
+        GitHubIdentity,
+        GitHubPullRequest,
+        GitHubReview,
+        NotionBlock,
+        NotionComment,
+        NotionTask,
+    )
+    from agent_workflow.application.techlead.use_cases.comment_notion_task import (
+        CommentNotionTaskUseCase,
+    )
+    from agent_workflow.application.techlead.use_cases.get_github_pr import (
+        GetGitHubPRUseCase,
+    )
+    from agent_workflow.application.techlead.use_cases.get_notion_task import (
+        GetNotionTaskUseCase,
+    )
+    from agent_workflow.application.techlead.use_cases.submit_github_review import (
+        SubmitGitHubReviewUseCase,
+    )
+    from agent_workflow.application.techlead.use_cases.verify_github_identity import (
+        VerifyGitHubIdentityUseCase,
+    )
+    from agent_workflow.application.techlead.use_cases.verify_notion_identity import (
+        VerifyNotionIdentityUseCase,
+    )
+
+    class GitHubPort:
+        def __init__(self, repo):
+            self.repo = repo
+
+        async def identity(self):
+            return GitHubIdentity(11, "app", 22, "bot", 33, "Bot")
+
+        async def get_pr(self, number):
+            return GitHubPullRequest(
+                self.repo,
+                number,
+                HEAD,
+                "open",
+                True,
+                f"https://github.com/{self.repo}/pull/{number}",
+            )
+
+        async def submit_review(self, number, sha, event, body):
+            assert (number, sha, body) == (42, HEAD, "x")
+            state = {"COMMENT": "COMMENTED", "APPROVE": "APPROVED"}[event]
+            return GitHubReview(50, sha, "bot", "review-url", state)
+
+    class NotionPort:
+        async def identity(self):
+            return NotionIdentity(BOT_ID, "bot")
+
+        async def get_task(self, page_id):
+            assert page_id == PAGE
+            return NotionTask(PAGE, "Task", (NotionBlock("paragraph", "Text"),), True)
+
+        async def comment(self, page_id, body):
+            assert (page_id, body) == (PAGE, "x")
+            return NotionComment(COMMENT, PAGE, BOT_ID)
+
+    def github_provider(repo):
+        port = GitHubPort(repo)
+        return (
+            VerifyGitHubIdentityUseCase(port),
+            GetGitHubPRUseCase(port),
+            SubmitGitHubReviewUseCase(port),
+        )
+
+    def notion_provider():
+        port = NotionPort()
+        return (
+            VerifyNotionIdentityUseCase(port),
+            GetNotionTaskUseCase(port),
+            CommentNotionTaskUseCase(port),
+        )
+
+    server = _server(github_provider=github_provider, notion_provider=notion_provider)
+    token = AccessToken(
+        token="synthetic",
+        client_id="test",
+        scopes=["wfc:workflow", "wfc:techlead"],
+        subject="auth0|test",
+    )
+
+    async def exercise():
+        reset = auth_context_var.set(AuthenticatedUser(token))
+        try:
+            outputs = {}
+            for name, arguments in NEW.items():
+                args = dict(arguments)
+                if name.startswith("tl_github_"):
+                    args["repository"] = repository
+                result = await server.call_tool(name, args)
+                outputs[name] = json.loads(result[0].text)
+            return outputs
+        finally:
+            auth_context_var.reset(reset)
+
+    outputs = asyncio.run(exercise())
+    assert outputs["tl_github_identity"] == {
+        "app_id": 11,
+        "app_slug": "app",
+        "installation_id": 22,
+        "login": "bot",
+        "id": 33,
+        "type": "Bot",
+    }
+    assert outputs["tl_github_get_pr"] == {
+        "repository": repository,
+        "number": 42,
+        "head_sha": HEAD,
+        "state": "open",
+        "draft": True,
+        "url": f"https://github.com/{repository}/pull/42",
+    }
+    review = {"id": 50, "commit_id": HEAD, "author": "bot", "url": "review-url"}
+    assert outputs["tl_github_comment_review"] == review
+    assert outputs["tl_github_submit_review"] == {**review, "state": "APPROVED"}
+    assert outputs["tl_notion_identity"] == {"id": BOT_ID, "type": "bot"}
+    assert outputs["tl_notion_get_task"] == {
+        "id": PAGE,
+        "title": "Task",
+        "blocks": [{"type": "paragraph", "text": "Text"}],
+        "truncated": True,
+    }
+    assert outputs["tl_notion_comment"] == {
+        "id": COMMENT,
+        "page_id": PAGE,
+        "author_id": BOT_ID,
+    }

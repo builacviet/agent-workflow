@@ -13,10 +13,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
-from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
+from agent_workflow.application.techlead.validators import notion_uuid
 from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
 
 
@@ -169,16 +169,6 @@ def _github_id(raw: str) -> int:
     if not re.fullmatch(r"[1-9][0-9]{0,18}", raw) or int(raw) > 2**63 - 1:
         raise ValueError
     return int(raw)
-
-
-def notion_uuid(value: object) -> str | None:
-    if not isinstance(value, str) or not re.fullmatch(
-        r"(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})",
-        value,
-    ):
-        return None
-    parsed = UUID(value)
-    return str(parsed) if parsed.int else None
 
 
 def _notion_id(raw: str) -> str:

@@ -19,12 +19,26 @@ from agent_workflow.application.review.use_cases.get_review_result import (
     GetReviewResultOutput,
 )
 from agent_workflow.application.review.use_cases.write_contracts import ClaimReviewInput
-from agent_workflow.application.techlead.ports import (
-    DEFAULT_GITHUB_REPOSITORY,
-    GitHubRepository,
-    ITechLeadGitHub,
-    ITechLeadNotion,
-    ReviewEvent,
+from agent_workflow.application.techlead.constants import DEFAULT_GITHUB_REPOSITORY
+from agent_workflow.application.techlead.dtos import NotionCommentCommand, ReviewCommand
+from agent_workflow.application.techlead.types import GitHubRepository, ReviewEvent
+from agent_workflow.application.techlead.use_cases.comment_notion_task import (
+    CommentNotionTaskUseCase,
+)
+from agent_workflow.application.techlead.use_cases.get_github_pr import (
+    GetGitHubPRUseCase,
+)
+from agent_workflow.application.techlead.use_cases.get_notion_task import (
+    GetNotionTaskUseCase,
+)
+from agent_workflow.application.techlead.use_cases.submit_github_review import (
+    SubmitGitHubReviewUseCase,
+)
+from agent_workflow.application.techlead.use_cases.verify_github_identity import (
+    VerifyGitHubIdentityUseCase,
+)
+from agent_workflow.application.techlead.use_cases.verify_notion_identity import (
+    VerifyNotionIdentityUseCase,
 )
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.handoff import HandoffRequest
@@ -69,8 +83,18 @@ def register_tools(
     review_queue_provider,
     review_reads_provider,
     review_writes_provider,
-    techlead_github_provider: Callable[[GitHubRepository], ITechLeadGitHub],
-    techlead_notion_provider: Callable[[], ITechLeadNotion],
+    techlead_github_provider: Callable[
+        [GitHubRepository],
+        tuple[
+            VerifyGitHubIdentityUseCase, GetGitHubPRUseCase, SubmitGitHubReviewUseCase
+        ],
+    ],
+    techlead_notion_provider: Callable[
+        [],
+        tuple[
+            VerifyNotionIdentityUseCase, GetNotionTaskUseCase, CommentNotionTaskUseCase
+        ],
+    ],
 ):
     """Resolve fresh dependencies only for authorized tool calls."""
 
@@ -197,7 +221,7 @@ def register_tools(
         """Verify the dedicated Tech Lead GitHub App, installation and bot."""
         if challenge := techlead_challenge():
             return challenge
-        return await techlead_github_provider(repository).identity()
+        return asdict(await techlead_github_provider(repository)[0].execute())
 
     @mcp.tool(meta=techlead_meta)
     async def tl_github_get_pr(
@@ -206,7 +230,7 @@ def register_tools(
         """Read minimal metadata and the exact HEAD of a selected repository PR."""
         if challenge := techlead_challenge():
             return challenge
-        return await techlead_github_provider(repository).get_pr(pr_number)
+        return asdict(await techlead_github_provider(repository)[1].execute(pr_number))
 
     @mcp.tool(meta=techlead_meta)
     async def tl_github_comment_review(
@@ -218,9 +242,13 @@ def register_tools(
         """Submit a COMMENT review pinned to the current HEAD of an allowlisted test PR."""
         if challenge := techlead_challenge():
             return challenge
-        return await techlead_github_provider(repository).comment_review(
-            pr_number, expected_head_sha, body
+        result = asdict(
+            await techlead_github_provider(repository)[2].execute(
+                ReviewCommand(pr_number, expected_head_sha, "COMMENT", body)
+            )
         )
+        del result["state"]
+        return result
 
     @mcp.tool(meta=techlead_meta)
     async def tl_github_submit_review(
@@ -233,8 +261,10 @@ def register_tools(
         """Submit a native review pinned to the current HEAD of a repository PR."""
         if challenge := techlead_challenge():
             return challenge
-        return await techlead_github_provider(repository).submit_review(
-            pr_number, expected_head_sha, event, body
+        return asdict(
+            await techlead_github_provider(repository)[2].execute(
+                ReviewCommand(pr_number, expected_head_sha, event, body)
+            )
         )
 
     @mcp.tool(meta=techlead_meta)
@@ -242,18 +272,24 @@ def register_tools(
         """Verify the dedicated Tech Lead Notion integration bot."""
         if challenge := techlead_challenge():
             return challenge
-        return await techlead_notion_provider().identity()
+        return asdict(await techlead_notion_provider()[0].execute())
 
     @mcp.tool(meta=techlead_meta)
     async def tl_notion_get_task(page_id: str) -> dict:
         """Read a bounded text preview of an allowlisted Notion task page."""
         if challenge := techlead_challenge():
             return challenge
-        return await techlead_notion_provider().get_task(page_id)
+        result = asdict(await techlead_notion_provider()[1].execute(page_id))
+        result["blocks"] = list(result["blocks"])
+        return result
 
     @mcp.tool(meta=techlead_meta)
     async def tl_notion_comment(page_id: str, body: str) -> dict:
         """Add a comment to an allowlisted Notion test page."""
         if challenge := techlead_challenge():
             return challenge
-        return await techlead_notion_provider().comment(page_id, body)
+        return asdict(
+            await techlead_notion_provider()[2].execute(
+                NotionCommentCommand(page_id, body)
+            )
+        )

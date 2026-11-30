@@ -17,19 +17,25 @@ import httpx
 import jwt
 
 from agent_workflow.app_config import TechLeadGitHubConfig
-from agent_workflow.application.techlead.ports import (
-    DEFAULT_GITHUB_REPOSITORY,
-    GitHubRepository,
-    ReviewEvent,
+from agent_workflow.application.techlead.constants import DEFAULT_GITHUB_REPOSITORY
+from agent_workflow.application.techlead.dtos import (
+    GitHubIdentity,
+    GitHubPullRequest,
+    GitHubReview,
 )
-from agent_workflow.application.techlead.validators import validate_github_repository
+from agent_workflow.application.techlead.exceptions import TechLeadError
+from agent_workflow.application.techlead.types import GitHubRepository, ReviewEvent
+from agent_workflow.application.techlead.validators import (
+    valid_sha,
+    validate_body,
+    validate_event,
+    validate_github_repository,
+    validate_pr_number,
+    validate_sha,
+)
 
 _PERMISSIONS = {"metadata": "read", "pull_requests": "write"}
 MUTATION_UNVERIFIED = "BLOCKED: mutation outcome unverified; reconcile before retrying"
-
-
-class TechLeadError(RuntimeError):
-    """Fixed messages safe to surface through MCP."""
 
 
 def read_secret(path: Path, limit: int) -> bytes:
@@ -55,17 +61,6 @@ def bearer_token(value: object) -> str:
     if not isinstance(value, str) or not re.fullmatch(r"[!-~]{1,4096}", value):
         raise TechLeadError("Invalid Tech Lead token")
     return value
-
-
-def validate_body(body: str) -> None:
-    if not isinstance(body, str) or not 1 <= len(body) <= 2000 or not body.strip():
-        raise TechLeadError("Comment body must contain 1–2000 characters")
-    try:
-        body.encode("utf-8")
-    except UnicodeError:
-        raise TechLeadError("Invalid comment body encoding") from None
-    if any(ord(char) < 32 and char not in "\r\n\t" for char in body):
-        raise TechLeadError("Invalid comment body characters")
 
 
 def object_field(value: object) -> dict:
@@ -269,14 +264,14 @@ class TechLeadGitHub:
             and bot["id"] == self.config.bot_id
         )
 
-    async def identity(self) -> dict:
+    async def identity(self) -> GitHubIdentity:
         async with self._client() as client:
             _, identity = await self._authenticate(client)
-        return identity
+        return GitHubIdentity(**identity)
 
     async def _get_pr(
         self, client: httpx.AsyncClient, token: str, pr_number: int
-    ) -> dict:
+    ) -> GitHubPullRequest:
         pr = await request_json(
             client, "GET", f"{self.repo_path}/pulls/{pr_number}", token
         )
@@ -287,52 +282,42 @@ class TechLeadGitHub:
             not positive_id(pr.get("number"))
             or pr["number"] != pr_number
             or repo.get("full_name") != self.repository
-            or not _valid_sha(sha)
+            or not valid_sha(sha)
             or state not in ("open", "closed")
             or type(pr.get("draft")) is not bool
         ):
             raise TechLeadError("Unexpected GitHub pull request metadata")
-        return {
-            "repository": self.repository,
-            "number": pr_number,
-            "head_sha": sha,
-            "state": state,
-            "draft": pr["draft"],
-            "url": f"https://github.com/{self.repository}/pull/{pr_number}",
-        }
+        return GitHubPullRequest(
+            self.repository,
+            pr_number,
+            sha,
+            state,
+            pr["draft"],
+            f"https://github.com/{self.repository}/pull/{pr_number}",
+        )
 
-    async def get_pr(self, pr_number: int) -> dict:
-        if not positive_id(pr_number):
-            raise TechLeadError("Invalid GitHub pull request number")
+    async def get_pr(self, pr_number: int) -> GitHubPullRequest:
+        validate_pr_number(pr_number)
         async with self._client() as client:
             token, _ = await self._authenticate(client)
             return await self._get_pr(client, token, pr_number)
 
-    async def comment_review(
-        self, pr_number: int, expected_head_sha: str, body: str
-    ) -> dict:
-        result = await self.submit_review(pr_number, expected_head_sha, "COMMENT", body)
-        return {key: value for key, value in result.items() if key != "state"}
-
     async def submit_review(
         self, pr_number: int, expected_head_sha: str, event: ReviewEvent, body: str
-    ) -> dict:
+    ) -> GitHubReview:
         states = {
             "COMMENT": "COMMENTED",
             "APPROVE": "APPROVED",
             "REQUEST_CHANGES": "CHANGES_REQUESTED",
         }
-        if not isinstance(event, str) or event not in states:
-            raise TechLeadError("Invalid GitHub review event")
-        if not positive_id(pr_number):
-            raise TechLeadError("Invalid GitHub pull request number")
-        if not _valid_sha(expected_head_sha):
-            raise TechLeadError("Invalid GitHub HEAD SHA")
+        validate_event(event)
+        validate_pr_number(pr_number)
+        validate_sha(expected_head_sha)
         validate_body(body)
         async with self._client() as client:
             token, _ = await self._authenticate(client)
             pr = await self._get_pr(client, token, pr_number)
-            if pr["state"] != "open" or pr["head_sha"] != expected_head_sha:
+            if pr.state != "open" or pr.head_sha != expected_head_sha:
                 raise TechLeadError("GitHub pull request is closed or its HEAD changed")
             review = await request_json(
                 client,
@@ -354,14 +339,10 @@ class TechLeadGitHub:
             or not self._is_bot(review["user"])
         ):
             raise TechLeadError(MUTATION_UNVERIFIED)
-        return {
-            "id": review["id"],
-            "commit_id": expected_head_sha,
-            "author": self.config.bot_login,
-            "url": f"{pr['url']}#pullrequestreview-{review['id']}",
-            "state": states[event],
-        }
-
-
-def _valid_sha(value: object) -> bool:
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None
+        return GitHubReview(
+            review["id"],
+            expected_head_sha,
+            self.config.bot_login,
+            f"{pr.url}#pullrequestreview-{review['id']}",
+            states[event],
+        )
