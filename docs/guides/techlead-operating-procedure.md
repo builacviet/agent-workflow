@@ -66,7 +66,7 @@ Write the approved contract **once in Notion**. The following are the **10 core 
 
 **Additional mandatory authorizations:** identify the **actual authenticated actor**, whether Coder may commit/push/open Draft PR, any protected-path or external-effect Owner decision, and current Notion Owner Gate. Code-write, publish and merge are **separate** rights. A task's missing fields or conflicting rules do not give Coder implied permission.
 
-A short assignment prompt should contain the **Notion task link + ID**, base/branch, `AGENTS.md` reminder and critical guardrails. Let Coder read the authoritative task; do not duplicate its whole AC, evidence template or historical documentation in the prompt.
+Use the [Coder assignment template](../templates/coder-assignment.md) for every manual Coder handoff, regardless of delivery route. Keep it short: explicit Coder role, Notion task link + ID, base/branch/worktree, `AGENTS.md` reminder and critical guardrails. Delivery route and model selection are Tech Lead execution metadata, not Coder instructions. Let Coder read the authoritative task; do not duplicate its whole AC, evidence template or historical documentation in the prompt.
 
 ## 4. Scope and risk governance
 
