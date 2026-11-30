@@ -111,7 +111,7 @@ class FakeRuntime:
             "handoff_path": "docs/handoff.md",
         }
 
-    def docker(self, claim, stage, mode, prompt="", *, code_plan=None):
+    def run_stage(self, claim, stage, mode, prompt="", *, code_plan=None):
         self._call(mode)
         return b""
 

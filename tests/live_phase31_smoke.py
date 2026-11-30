@@ -75,9 +75,9 @@ def main() -> None:
     )
     claim = DispatchClaim(uuid.uuid4().hex, "SMOKE", "0" * 40, time.time() + 120, 0)
     try:
-        print(runtime.docker(claim, stage, "probe").decode(), flush=True)
+        print(runtime.run_stage(claim, stage, "probe").decode(), flush=True)
         runtime.stop(claim.dispatch_id)
-        print(runtime.docker(claim, stage, "test").decode(), flush=True)
+        print(runtime.run_stage(claim, stage, "test").decode(), flush=True)
     finally:
         runtime.stop(claim.dispatch_id)
     timeout_stage = scratch / "timeout"
@@ -90,7 +90,7 @@ def main() -> None:
     started = time.monotonic()
     try:
         try:
-            runtime.docker(claim, timeout_stage, "test")
+            runtime.run_stage(claim, timeout_stage, "test")
         except (BusinessRuleError, TimeoutError, RuntimeExecutionError):
             pass
         else:

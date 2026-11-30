@@ -220,7 +220,7 @@ def test_dispatch_pass_only_launches_phases_and_receives_result(
     monkeypatch.setattr(docker_runtime, "_require_engine", lambda: "fixture-daemon-a")
     monkeypatch.setattr(runtime, "stop", lambda *args: calls.append("stop"))
 
-    def docker(claim, stage, mode, prompt="", *, code_plan=None):
+    def run_stage(claim, stage, mode, prompt="", *, code_plan=None):
         if mode == "code":
             assert runtime_name == "codex"
             assert code_plan.command == ("code",)
@@ -262,7 +262,7 @@ def test_dispatch_pass_only_launches_phases_and_receives_result(
         calls.append("code")
         return SandboxRunResult(output=b"fixture", image_id=FAKE_IMAGE_ID)
 
-    monkeypatch.setattr(runtime, "docker", docker)
+    monkeypatch.setattr(runtime, "run_stage", run_stage)
     monkeypatch.setattr(runtime.sandbox, "run", sandbox_run)
     dispatch = _dispatch_pass(service, ledger, execution)
     if failure and failure.startswith("unsupported"):
@@ -738,7 +738,7 @@ def test_network_disabled_test_launch_overrides_proxy_defaults(
 
     monkeypatch.setattr(sandbox, "run_container", run)
     assert (
-        runtime.docker(
+        runtime.run_stage(
             DispatchClaim(
                 dispatch, "TEST", "a" * 40, docker_runtime.time.time() + 30, 0
             ),
