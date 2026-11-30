@@ -18,6 +18,11 @@ Worktree: <assigned path>
 
 Read AGENTS.md and the approved Notion task. Verify the actual
 repository, base, branch/worktree and configured Coder identities.
+If publication is authorized, check that the assigned repository,
+branch and resolved worktree satisfy the configured Coder skill's
+publication prerequisites before editing. Confirm the supported
+publication route and report any mismatch to the Tech Lead; do not
+attempt a mutation to test permissions.
 Use native coding tools and terminal for local repository inspection,
 edits and authorized tests. Use the configured Coder GitHub and Notion
 skills for their respective authorized operations.
@@ -41,6 +46,7 @@ Critical task-specific guardrails: <only what is necessary>
 ## Tech Lead use
 
 - Keep delivery route, model and reasoning selection in the Tech Lead's execution record and applicable launch settings, not in the Coder prompt. If encountered in the Notion task, these fields describe assignment logistics, not Coder tool instructions.
+- Before dispatch, verify the assigned worktree and branch against the actual configured Coder skill and the selected route's publication requirements. An identity check alone does not establish publication readiness. Do not widen permissions or use a write as a preflight probe.
 - Do not duplicate the full task, historical notes, acceptance criteria or handoff template. Read the current approved task for authority; use the [PR handoff template](handoff.md) for evidence.
 - For a resumed task, reaffirm the Coder role, existing task/worktree and the focused approved follow-up; preserve the same session where supported. No new scope, permission or publication grant is implied by a resume.
 - Follow the [Tech Lead operating procedure](../guides/techlead-operating-procedure.md) for route selection and execution checks.
