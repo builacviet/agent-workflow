@@ -5,10 +5,10 @@ Dependencies: Application ports, configuration and Infrastructure adapters.
 
 from agent_workflow.app_config import TechLeadGitHubConfig, TechLeadNotionConfig
 from agent_workflow.application.techlead.ports import (
-    GitHubRepository,
     ITechLeadGitHub,
     ITechLeadNotion,
 )
+from agent_workflow.application.techlead.types import GitHubRepository
 from agent_workflow.infrastructure.techlead.github import TechLeadGitHub
 from agent_workflow.infrastructure.techlead.notion import TechLeadNotion
 

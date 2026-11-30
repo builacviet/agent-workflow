@@ -4,10 +4,24 @@ Dependencies: AppConfig, Application contracts and validators, feature compositi
 """
 
 from agent_workflow.app_config import AppConfig
-from agent_workflow.application.techlead.ports import (
-    GitHubRepository,
-    ITechLeadGitHub,
-    ITechLeadNotion,
+from agent_workflow.application.techlead.types import GitHubRepository
+from agent_workflow.application.techlead.use_cases.comment_notion_task import (
+    CommentNotionTaskUseCase,
+)
+from agent_workflow.application.techlead.use_cases.get_github_pr import (
+    GetGitHubPRUseCase,
+)
+from agent_workflow.application.techlead.use_cases.get_notion_task import (
+    GetNotionTaskUseCase,
+)
+from agent_workflow.application.techlead.use_cases.submit_github_review import (
+    SubmitGitHubReviewUseCase,
+)
+from agent_workflow.application.techlead.use_cases.verify_github_identity import (
+    VerifyGitHubIdentityUseCase,
+)
+from agent_workflow.application.techlead.use_cases.verify_notion_identity import (
+    VerifyNotionIdentityUseCase,
 )
 from agent_workflow.application.techlead.validators import validate_github_repository
 from agent_workflow.composition.techlead_deps import (
@@ -58,12 +72,26 @@ def review_writes_provider():
     return postgres_mcp.postgres_mcp_review_writes(config)
 
 
-def techlead_github_provider(repository: GitHubRepository) -> ITechLeadGitHub:
+def techlead_github_provider(
+    repository: GitHubRepository,
+) -> tuple[VerifyGitHubIdentityUseCase, GetGitHubPRUseCase, SubmitGitHubReviewUseCase]:
     """Load settings and assemble a client only for an authorized invocation."""
     repository = validate_github_repository(repository)
-    return create_techlead_github(AppConfig.techlead_github(), repository)
+    github = create_techlead_github(AppConfig.techlead_github(), repository)
+    return (
+        VerifyGitHubIdentityUseCase(github=github),
+        GetGitHubPRUseCase(github=github),
+        SubmitGitHubReviewUseCase(github=github),
+    )
 
 
-def techlead_notion_provider() -> ITechLeadNotion:
+def techlead_notion_provider() -> tuple[
+    VerifyNotionIdentityUseCase, GetNotionTaskUseCase, CommentNotionTaskUseCase
+]:
     """Load settings and assemble a client only for an authorized invocation."""
-    return create_techlead_notion(AppConfig.techlead_notion())
+    notion = create_techlead_notion(AppConfig.techlead_notion())
+    return (
+        VerifyNotionIdentityUseCase(notion=notion),
+        GetNotionTaskUseCase(notion=notion),
+        CommentNotionTaskUseCase(notion=notion),
+    )
