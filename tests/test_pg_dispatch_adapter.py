@@ -761,8 +761,8 @@ def test_controller_entrypoint_fake_worker_pg_lifecycle(
         opened.append(factory)
         return factory
 
-    def compose_controller(factory):
-        dependencies = original_controller(factory)
+    def compose_controller(factory, *, identity):
+        dependencies = original_controller(factory, identity=identity)
         if fault == "finish":
             monkeypatch.setattr(
                 dependencies.dispatch,
@@ -792,7 +792,8 @@ def test_controller_entrypoint_fake_worker_pg_lifecycle(
                 persisted = (
                     conn.execute(
                         text(
-                            "SELECT dispatch_id,task_id,input_sha,deadline,round_number "
+                            "SELECT dispatch_id,task_id,input_sha,deadline,round_number, "
+                            "github_app_id,github_installation_id,github_app_slug,github_bot_id "
                             "FROM agent_dispatches WHERE dispatch_id=:id"
                         ),
                         {"id": claim.dispatch_id},
@@ -800,7 +801,14 @@ def test_controller_entrypoint_fake_worker_pg_lifecycle(
                     .mappings()
                     .one()
                 )
-            assert asdict(claim) == dict(persisted)
+            persisted = dict(persisted)
+            identity = {
+                "app_id": persisted.pop("github_app_id"),
+                "installation_id": persisted.pop("github_installation_id"),
+                "app_slug": persisted.pop("github_app_slug"),
+                "bot_id": persisted.pop("github_bot_id"),
+            }
+            assert asdict(claim) == {**persisted, "identity": identity}
             dispatch_ids.append(claim.dispatch_id)
             assert claim.task_id == task_id
             assert deps.dispatch.is_pre_launch(claim.dispatch_id)
@@ -851,6 +859,10 @@ def test_controller_entrypoint_fake_worker_pg_lifecycle(
     )
     config = {
         "model": "gpt-6-luna",
+        "app_id": 1,
+        "installation_id": 2,
+        "app_slug": "fixture-app",
+        "bot_id": 123,
         "tasks": {task_id: {"handoff_path": "docs/handoff.md"}},
     }
 
