@@ -94,6 +94,39 @@ def prepare(data: dict, app: GitHubApp) -> None:
     snapshot(repo, data["input_sha"], source)
 
 
+def select_pr(app: GitHubApp, branch: str) -> int | None:
+    prefix = f"/repos/{REPOSITORY}/pulls"
+    existing = app.api(
+        "GET",
+        prefix + "?" + urlencode({"state": "open", "head": "builacviet:" + branch}),
+    )
+    if not isinstance(existing, list) or len(existing) > 1:
+        raise RuntimeContractError("unexpected existing PR")
+    if not existing:
+        return None
+    pr = existing[0]
+    if (
+        not isinstance(pr, dict)
+        or type(pr.get("number")) is not int
+        or pr["number"] <= 0
+        or pr.get("draft") is not True
+        or not isinstance(pr.get("user"), dict)
+        or pr["user"].get("login") != app.bot_login
+        or type(pr["user"].get("id")) is not int
+        or pr["user"]["id"] != app.bot_id
+        or not isinstance(pr.get("head"), dict)
+        or pr["head"].get("ref") != branch
+        or not isinstance(pr["head"].get("repo"), dict)
+        or pr["head"]["repo"].get("full_name") != REPOSITORY
+        or not isinstance(pr.get("base"), dict)
+        or pr["base"].get("ref") != "main"
+        or not isinstance(pr["base"].get("repo"), dict)
+        or pr["base"]["repo"].get("full_name") != REPOSITORY
+    ):
+        raise RuntimeContractError("unexpected existing PR")
+    return pr["number"]
+
+
 def publish(data: dict, app: GitHubApp) -> None:
     context = data["context"]
     repo, source = ROOT / "repo", ROOT / "source"
@@ -146,6 +179,9 @@ def publish(data: dict, app: GitHubApp) -> None:
             raise RuntimeContractError(
                 "staged content differs from tested source/handoff"
             )
+    selected = select_pr(app, context["branch"])
+    if selected is None and data["input_sha"] != context["base_sha"]:
+        raise RuntimeContractError("missing corrective PR")
     git(
         repo,
         "-c",
@@ -159,32 +195,14 @@ def publish(data: dict, app: GitHubApp) -> None:
     verify(REPOSITORY, context["branch"], context["base_sha"], data["input_sha"])
     git_auth(app, repo, "push", "origin", "HEAD:refs/heads/" + context["branch"])
     verify(REPOSITORY, context["branch"], context["base_sha"], sha)
+    if select_pr(app, context["branch"]) != selected:
+        raise RuntimeContractError(
+            "PR selection changed; operator reconciliation required"
+        )
     prefix = f"/repos/{REPOSITORY}/pulls"
-    existing = app.api(
-        "GET",
-        prefix
-        + "?"
-        + urlencode(
-            {
-                "state": "open",
-                "head": "builacviet:" + context["branch"],
-                "base": "main",
-            }
-        ),
-    )
     body = f"Worker handoff SHA: {sha}\n{data['test_summary']}\nAwaiting Tech Lead; no merge authorization."
-    if existing:
-        if (
-            len(existing) != 1
-            or not isinstance(existing[0], dict)
-            or existing[0].get("draft") is not True
-            or not isinstance(existing[0].get("user"), dict)
-            or existing[0].get("user", {}).get("login") != app.bot_login
-            or type(existing[0].get("user", {}).get("id")) is not int
-            or existing[0]["user"]["id"] != app.bot_id
-        ):
-            raise RuntimeContractError("unexpected existing PR")
-        pr = app.api("PATCH", prefix + "/" + str(existing[0]["number"]), {"body": body})
+    if selected is not None:
+        pr = app.api("PATCH", prefix + "/" + str(selected), {"body": body})
     else:
         pr = app.api(
             "POST",
@@ -199,6 +217,10 @@ def publish(data: dict, app: GitHubApp) -> None:
         )
     if (
         not isinstance(pr, dict)
+        or (
+            selected is not None
+            and (type(pr.get("number")) is not int or pr["number"] != selected)
+        )
         or pr.get("draft") is not True
         or not isinstance(pr.get("user"), dict)
         or pr.get("user", {}).get("login") != app.bot_login

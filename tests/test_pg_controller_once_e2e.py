@@ -524,6 +524,9 @@ def test_single_factory_lazy_worker_and_terminal_order(
 
 
 @pytest.mark.parametrize(
+    "dev_identity", [(1, 2, "fixture-app", 123), (11, 12, "second-app", 456)]
+)
+@pytest.mark.parametrize(
     ("fault", "error", "expected_stages"),
     [
         (None, None, ["prepare", "code", "test", "publish"]),
@@ -546,8 +549,21 @@ def test_single_factory_lazy_worker_and_terminal_order(
     ],
 )
 def test_pg_once_runs_native_dev_stages(
-    config, tmp_path, monkeypatch, fault, error, expected_stages, offline_factory
+    config,
+    tmp_path,
+    monkeypatch,
+    fault,
+    error,
+    expected_stages,
+    offline_factory,
+    dev_identity,
 ):
+    app_id, installation_id, app_slug, bot_id = dev_identity
+    config.update(
+        app_id=app_id, installation_id=installation_id, app_slug=app_slug, bot_id=bot_id
+    )
+    task_id = "T" if app_id == 1 else "U"
+    config["tasks"][task_id] = config["tasks"].pop("T")
     # Only local Git runs. PostgreSQL I/O, Docker transport, Codex and GitHub
     # are synthetic while the Controller, Worker and phase coordinator run intact.
     for name in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
@@ -576,24 +592,27 @@ def test_pg_once_runs_native_dev_stages(
     )
     base_sha = git(upstream, "rev-parse", "HEAD").decode().strip()
     handoff_path = "src/handoff.md"
-    config["tasks"]["T"]["handoff_path"] = handoff_path
+    config["tasks"][task_id]["handoff_path"] = handoff_path
     dispatch_id = "a" * 32
     engine_pin = tmp_path / "fences" / f"{dispatch_id}.engine"
     stage = (
-        Path(config["tasks"]["T"]["worktree"]) / ".runtime" / "dispatch" / dispatch_id
+        Path(config["tasks"][task_id]["worktree"])
+        / ".runtime"
+        / "dispatch"
+        / dispatch_id
     )
     claim = DispatchClaim(
         dispatch_id=dispatch_id,
-        task_id="T",
+        task_id=task_id,
         input_sha=base_sha,
         round_number=0,
         deadline=docker_runtime.time.time() + 120,
-        identity=DispatchIdentity(1, 2, "fixture-app", 123),
+        identity=DispatchIdentity(*dev_identity),
     )
     context_paths = (handoff_path, "src/value.txt")
     snapshot = GetReviewContextOutput(
         task=ReviewTask(
-            task_id="T",
+            task_id=task_id,
             repository=REPOSITORY,
             branch=branch,
             base_sha=base_sha,
@@ -617,13 +636,13 @@ def test_pg_once_runs_native_dev_stages(
     )
     reader = Mock()
     reader.execute.return_value = snapshot
-    projection = GetCoderAssignmentUseCase(reader).get_coder_assignment("T")
+    projection = GetCoderAssignmentUseCase(reader).get_coder_assignment(task_id)
     assignment = coder_assignment_response(projection["details"])
     assert worker_assignment_payload(projection["details"]) == assignment
 
     factory = offline_factory
     deps = compose_postgres_controller(
-        factory, identity=DispatchIdentity(1, 2, "fixture-app", 123)
+        factory, identity=DispatchIdentity(*dev_identity)
     )
     monkeypatch.setattr(PostgresFactory, "open", Mock(return_value=factory))
     monkeypatch.setattr(
@@ -673,8 +692,8 @@ def test_pg_once_runs_native_dev_stages(
     session.in_transaction.return_value = False
     session.add.side_effect = events.track
 
-    def get_row(model, task_id, *, with_for_update):
-        assert task_id == "T" and with_for_update
+    def get_row(model, row_task_id, *, with_for_update):
+        assert row_task_id == task_id and with_for_update
         if model is Task:
             return SimpleNamespace(
                 repository=REPOSITORY,
@@ -714,8 +733,8 @@ def test_pg_once_runs_native_dev_stages(
     verifier = Mock()
     monkeypatch.setattr(trusted_worker, "AppVerifier", Mock(return_value=verifier))
     github = Mock(spec=["api", "identity", "bot_login", "bot_id"])
-    github.bot_login = "fixture-app[bot]"
-    github.bot_id = 123
+    github.bot_login = app_slug + "[bot]"
+    github.bot_id = bot_id
     github.identity.return_value = ("fixture", "fixture@example.invalid")
     pr_url = f"https://github.com/{REPOSITORY}/pull/7"
 
@@ -730,12 +749,12 @@ def test_pg_once_runs_native_dev_stages(
             payload["base"],
             payload["head"],
             payload["draft"],
-        ) == ("T", "main", branch, True)
+        ) == (task_id, "main", branch, True)
         assert pushed_sha in payload["body"]
         events.draft()
         return {
             "draft": True,
-            "user": {"login": github.bot_login, "id": 123},
+            "user": {"login": github.bot_login, "id": bot_id},
             "html_url": pr_url,
         }
 
@@ -785,8 +804,8 @@ def test_pg_once_runs_native_dev_stages(
             ]
             envelope = json.loads(prompt)
             assert envelope["context"] == assignment
-            assert envelope["app_slug"] == "fixture-app"
-            assert envelope["bot_id"] == 123
+            assert envelope["app_slug"] == app_slug
+            assert envelope["bot_id"] == bot_id
             assert "pem" not in envelope
             assert envelope["input_sha"] == base_sha
             assert envelope["write_paths"] == ["src"]
@@ -877,7 +896,7 @@ def test_pg_once_runs_native_dev_stages(
         ]
         assert events.evidence.call_args.args[:4] == (
             dispatch_id,
-            "T",
+            task_id,
             base_sha,
             "codex",
         )
@@ -896,7 +915,7 @@ def test_pg_once_runs_native_dev_stages(
             request.new_head_sha,
             request.handoff_file_path,
         ) == (
-            "T",
+            task_id,
             REPOSITORY,
             branch,
             base_sha,
@@ -909,7 +928,7 @@ def test_pg_once_runs_native_dev_stages(
             binding.pr_number,
             binding.head_sha,
             binding.verdict,
-        ) == ("T", 7, pushed_sha, "BLOCKED")
+        ) == (task_id, 7, pushed_sha, "BLOCKED")
         events.finish.assert_called_once_with(dispatch_id, pushed_sha)
         connection.begin.assert_called_once_with()
         session.commit.assert_called_once_with()
@@ -919,5 +938,5 @@ def test_pg_once_runs_native_dev_stages(
 
     assert stage_calls == expected_stages
     assert factory._closed
-    claim_task.assert_called_once_with({"T"}, 1800, track_pre_launch=True)
-    get_assignment.assert_called_once_with("T")
+    claim_task.assert_called_once_with({task_id}, 1800, track_pre_launch=True)
+    get_assignment.assert_called_once_with(task_id)
