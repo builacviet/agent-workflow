@@ -585,12 +585,17 @@ def test_worker_owns_bot_commit_ordinary_push_and_draft(tmp_path, monkeypatch):
                 if method == "GET"
                 else {
                     "draft": True,
+                    "number": 7,
                     "user": {"login": BOT, "id": 123},
                     "html_url": "https://github.com/builacviet/agent-workflow/pull/7",
                 }
             )
 
-    context = spec() | {"current_head_sha": None}
+    context = spec() | {
+        "current_head_sha": None,
+        "status": "AWAITING_HANDOFF",
+        "completed_review_rounds": 0,
+    }
     worker.publish(
         {
             "context": context,
@@ -655,6 +660,7 @@ def test_worker_real_git_push_to_disposable_bare_remote(tmp_path, monkeypatch, i
                 if method == "GET"
                 else {
                     "draft": True,
+                    "number": 7,
                     "user": {"login": BOT, "id": 123},
                     "html_url": "https://github.com/builacviet/agent-workflow/pull/7",
                 }
@@ -662,7 +668,13 @@ def test_worker_real_git_push_to_disposable_bare_remote(tmp_path, monkeypatch, i
 
     worker.publish(
         {
-            "context": spec() | {"base_sha": base},
+            "context": spec()
+            | {
+                "base_sha": base,
+                "current_head_sha": None,
+                "status": "AWAITING_HANDOFF",
+                "completed_review_rounds": 0,
+            },
             "input_sha": base,
             "write_paths": ["src", "docs"],
             "handoff_path": "docs/handoff.md",
