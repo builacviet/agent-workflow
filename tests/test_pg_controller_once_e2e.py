@@ -7,6 +7,7 @@ import sqlite3
 import sys
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
@@ -58,6 +59,7 @@ from agent_workflow.interfaces.cli import dispatch_controller as dispatch_cli
 from agent_workflow.interfaces.review_assignment_response import (
     coder_assignment_response,
 )
+from agent_workflow.workers.trusted_git import composition as trusted_composition
 from agent_workflow.workers.trusted_git import main as trusted_worker
 
 DSN = "postgresql+psycopg://user:pass@127.0.0.1/workflow_test"
@@ -572,7 +574,7 @@ def test_pg_once_runs_native_dev_stages(
         monkeypatch.setenv(name, "2026-01-01T00:00:00+00:00")
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "unused-git-config"))
-    git = trusted_worker.git
+    git = trusted_composition.git
     upstream = tmp_path / "upstream"
     upstream.mkdir()
     branch = "codex/fixture"
@@ -729,9 +731,9 @@ def test_pg_once_runs_native_dev_stages(
         monkeypatch.setattr(module, "_selected_host", lambda: "unix:///fixture.sock")
         monkeypatch.setattr(module, "_require_engine", lambda: "fixture-daemon")
     monkeypatch.setattr(trusted_worker, "ROOT", stage)
-    monkeypatch.setattr(trusted_worker, "GitHubApp", forbidden)
+    monkeypatch.setattr(trusted_composition, "GitHubApp", forbidden)
     verifier = Mock()
-    monkeypatch.setattr(trusted_worker, "AppVerifier", Mock(return_value=verifier))
+    monkeypatch.setattr(trusted_composition, "AppVerifier", Mock(return_value=verifier))
     github = Mock(spec=["api", "identity", "bot_login", "bot_id"])
     github.bot_login = app_slug + "[bot]"
     github.bot_id = bot_id
@@ -774,7 +776,8 @@ def test_pg_once_runs_native_dev_stages(
         events.push()
         return b""
 
-    monkeypatch.setattr(trusted_worker, "git_auth", offline_git_auth)
+    monkeypatch.setattr(trusted_composition, "git_auth", offline_git_auth)
+    monkeypatch.setattr(trusted_worker, "worker_scope", lambda _: nullcontext(github))
     stage_calls = []
     tested_digest = None
     volume = config["codex_auth_volume"]
@@ -811,11 +814,13 @@ def test_pg_once_runs_native_dev_stages(
             assert envelope["input_sha"] == base_sha
             assert envelope["write_paths"] == ["src"]
             assert envelope["handoff_path"] == handoff_path
-            if mode == "prepare":
-                trusted_worker.prepare(envelope, github)
-            else:
+            if mode == "publish":
                 assert source_digest(source) == tested_digest
-                trusted_worker.publish(envelope, github)
+            with monkeypatch.context() as worker_cli:
+                worker_cli.setattr(sys, "argv", ["trusted_git", mode])
+                worker_cli.setattr(sys, "stdin", StringIO(prompt))
+                trusted_worker.main()
+            if mode == "publish":
                 if fault == "invalid_result_head":
                     receipt = stage / "result.json"
                     receipt.write_text(
