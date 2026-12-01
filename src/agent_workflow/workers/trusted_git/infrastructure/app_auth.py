@@ -1,10 +1,12 @@
-"""GitHub App credentials stay in the trusted process, never in coder snapshots."""
+"""Layer: Infrastructure
+Responsibility: Manage publication App identity, scoped tokens and bounded HTTP children.
+Dependencies: Standard library, canonical errors/budget and worker-local adapters.
+"""
 
 from __future__ import annotations
 
 import base64
 import json
-import re
 import subprocess
 import sys
 import time
@@ -19,7 +21,8 @@ from agent_workflow.application.exceptions import (
 )
 from agent_workflow.budget import check_deadline, operation_timeout
 from agent_workflow.domain.workflow_identity import REPOSITORY
-from agent_workflow.workers.trusted_git.github import GitHubVerifier
+from agent_workflow.github_app_credentials import validate_worker_app_credentials
+from agent_workflow.workers.trusted_git.infrastructure.github import GitHubVerifier
 
 
 def _http_worker_command() -> list[str]:
@@ -123,29 +126,11 @@ class GitHubApp:
         signer: Callable = sign_rs256,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        if any(
-            type(value) is not int or value <= 0
-            for value in (app_id, installation_id, bot_id)
-        ):
-            raise RuntimeAdmissionError(
-                "positive integer App, installation and bot IDs required"
-            )
-        if (
-            not isinstance(app_slug, str)
-            or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", app_slug)
-            or len(app_slug) > 100
-        ):
-            raise RuntimeAdmissionError("valid App slug required")
+        pem = validate_worker_app_credentials(
+            app_id, installation_id, pem, app_slug, bot_id
+        )
         self.app_slug, self.bot_id = app_slug, bot_id
         self.bot_login = app_slug + "[bot]"
-        pem = pem.resolve(strict=True)
-        if (
-            any("agent_workflow" in part.lower() for part in pem.parts)
-            or pem.suffix != ".pem"
-            or pem.parent.name != ".secret"
-            or not pem.is_file()
-        ):
-            raise RuntimeAdmissionError("PEM must be a file in .secret")
         self.app_id, self.installation_id, self.pem = (
             app_id,
             installation_id,
@@ -250,8 +235,4 @@ class GitHubApp:
 
 class AppVerifier(GitHubVerifier):
     def __init__(self, app: GitHubApp) -> None:
-        super().__init__({REPOSITORY})
-        self.app = app
-
-    def _get(self, endpoint: str) -> Any:
-        return self.app.api("GET", "/" + endpoint)
+        super().__init__({REPOSITORY}, app)

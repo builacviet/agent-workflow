@@ -1,4 +1,7 @@
-"""Worker-only Git and snapshot validation."""
+"""Layer: Infrastructure
+Responsibility: Run bounded Git commands and validate independent snapshots.
+Dependencies: Standard library, canonical errors/budget and worker-local adapters.
+"""
 
 from __future__ import annotations
 
@@ -6,8 +9,9 @@ import base64
 import os
 import stat
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
 from agent_workflow.application.exceptions import (
     RuntimeAdmissionError,
@@ -15,9 +19,13 @@ from agent_workflow.application.exceptions import (
     RuntimeExecutionError,
 )
 from agent_workflow.budget import check_deadline, operation_timeout
+from agent_workflow.workers.trusted_git.application.contracts import (
+    Change,
+    PrepareContext,
+)
 
 if TYPE_CHECKING:
-    from agent_workflow.workers.trusted_git.app_auth import GitHubApp
+    from agent_workflow.workers.trusted_git.infrastructure.app_auth import GitHubApp
 
 
 def git_auth(app: GitHubApp, repo: Path, *args: str) -> bytes:
@@ -91,7 +99,7 @@ def safe_path(value: str) -> str:
     return value
 
 
-def writable(path: str, prefixes: list[str]) -> bool:
+def writable(path: str, prefixes: Sequence[str]) -> bool:
     safe_path(path)
     return any(
         path == prefix or path.startswith(prefix.rstrip("/") + "/")
@@ -174,7 +182,15 @@ def snapshot(root: Path, sha: str, destination: Path) -> dict[str, tuple[str, by
     return baseline
 
 
-def changes(stage: Path, baseline: dict, prefixes: list[str]) -> list[dict]:
+class SnapshotChange(TypedDict):
+    path: str
+    content: bytes | None
+    mode: str
+
+
+def changes(
+    stage: Path, baseline: dict[str, tuple[str, bytes]], prefixes: Sequence[str]
+) -> list[SnapshotChange]:
     files = {}
     for directory, dirs, names in os.walk(stage, followlinks=False):
         for name in list(dirs):
@@ -218,3 +234,87 @@ def changes(stage: Path, baseline: dict, prefixes: list[str]) -> list[dict]:
     if not result:
         raise RuntimeContractError("coder produced no source changes")
     return result
+
+
+class GitWorkspace:
+    def __init__(self, app: GitHubApp, root: Path) -> None:
+        self._app, self._root = app, root
+
+    def prepare(self, context: PrepareContext, input_sha: str) -> None:
+        repo = self._root / "repo"
+        repo.mkdir()
+        git(repo, "init")
+        git(
+            repo,
+            "remote",
+            "add",
+            "origin",
+            f"https://github.com/{context.repository}.git",
+        )
+        git_auth(
+            self._app,
+            repo,
+            "fetch",
+            "--no-tags",
+            "origin",
+            "refs/heads/" + context.branch,
+        )
+        if git(repo, "rev-parse", "FETCH_HEAD").decode().strip() != input_sha:
+            raise RuntimeContractError("remote moved during worker fetch")
+        git(repo, "checkout", "-b", context.branch, "FETCH_HEAD")
+        source = self._root / "source"
+        source.mkdir(mode=0o777)
+        source.chmod(0o777)
+        snapshot(repo, input_sha, source)
+
+    def collect(self, input_sha: str, paths: tuple[str, ...]) -> tuple[Change, ...]:
+        baseline_dir = self._root / "baseline"
+        baseline_dir.mkdir()
+        baseline = snapshot(self._root / "repo", input_sha, baseline_dir)
+        return tuple(
+            Change(**entry) for entry in changes(self._root / "source", baseline, paths)
+        )
+
+    def stage(self, entries: tuple[Change, ...]) -> None:
+        repo = self._root / "repo"
+        for entry in entries:
+            target = repo / entry.path
+            if entry.content is None:
+                target.unlink()
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(entry.content)
+        name, email = self._app.identity()
+        git(repo, "config", "user.name", name)
+        git(repo, "config", "user.email", email)
+        # Include ignored additions and handoff files, only at explicit allowlisted paths.
+        git(repo, "add", "--force", "--all", "--", *[entry.path for entry in entries])
+        for entry in entries:
+            if entry.content is None:
+                if git(repo, "ls-files", "--", entry.path).strip():
+                    raise RuntimeContractError("deleted path remains staged")
+            elif git(repo, "show", ":" + entry.path) != entry.content:
+                raise RuntimeContractError(
+                    "staged content differs from tested source/handoff"
+                )
+
+    def commit(self, task_id: str) -> str:
+        repo = self._root / "repo"
+        git(
+            repo,
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            task_id + ": worker implementation",
+        )
+        return git(repo, "rev-parse", "HEAD").decode().strip()
+
+    def push(self, branch: str) -> None:
+        git_auth(
+            self._app,
+            self._root / "repo",
+            "push",
+            "origin",
+            "HEAD:refs/heads/" + branch,
+        )

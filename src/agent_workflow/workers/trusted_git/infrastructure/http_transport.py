@@ -1,4 +1,7 @@
-"""Trusted one-request worker. Parent process owns the total HTTP deadline."""
+"""Layer: Infrastructure
+Responsibility: Execute one bounded HTTP request without redirects or credential output.
+Dependencies: Standard library, canonical errors/budget and worker-local adapters.
+"""
 
 from __future__ import annotations
 

@@ -46,9 +46,9 @@ def test_retired_packages_and_entrypoints_are_absent():
 def test_trusted_worker_imports_from_agent_workflow_package():
     for module in (
         "agent_workflow.workers.trusted_git.main",
-        "agent_workflow.workers.trusted_git.app_auth",
-        "agent_workflow.workers.trusted_git.repository",
-        "agent_workflow.workers.trusted_git.github",
-        "agent_workflow.workers.trusted_git.http_transport",
+        "agent_workflow.workers.trusted_git.infrastructure.app_auth",
+        "agent_workflow.workers.trusted_git.infrastructure.repository",
+        "agent_workflow.workers.trusted_git.infrastructure.github",
+        "agent_workflow.workers.trusted_git.infrastructure.http_transport",
     ):
         assert importlib.import_module(module)

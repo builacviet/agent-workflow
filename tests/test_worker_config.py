@@ -9,7 +9,7 @@ from agent_workflow.infrastructure.runtime.worker_config import (
     safe_path,
     validate_config,
 )
-from agent_workflow.workers.trusted_git.app_auth import REPOSITORY
+from agent_workflow.workers.trusted_git.infrastructure.app_auth import REPOSITORY
 
 
 @pytest.mark.parametrize(
@@ -152,3 +152,119 @@ def test_actual_v2_directory_roots_stay_forbidden(tmp_path, directory):
 
     with pytest.raises(InvalidApplicationRequestError, match="v2 paths"):
         independent_path(tmp_path / directory / "data/workflow.sqlite3")
+
+
+@pytest.mark.parametrize(
+    "field,value,message",
+    [
+        ("app_id", True, "positive integer"),
+        ("app_id", 0, "positive integer"),
+        ("app_id", "1", "positive integer"),
+        ("installation_id", False, "positive integer"),
+        ("installation_id", -1, "positive integer"),
+        ("bot_id", True, "positive integer"),
+        ("bot_id", 0, "positive integer"),
+        ("app_slug", None, "valid App slug"),
+        ("app_slug", "", "valid App slug"),
+        ("app_slug", " ", "valid App slug"),
+        ("app_slug", "Bad-Slug", "valid App slug"),
+        ("app_slug", "-bad", "valid App slug"),
+        ("app_slug", "bad-", "valid App slug"),
+        ("app_slug", "a" * 101, "valid App slug"),
+    ],
+)
+def test_shared_worker_identity_rejects_original_invalid_fields_before_path(
+    config, field, value, message
+):
+    from pathlib import Path
+
+    from agent_workflow.application.exceptions import RuntimeAdmissionError
+    from agent_workflow.github_app_credentials import validate_worker_app_credentials
+
+    values = {
+        key: config[key] for key in ("app_id", "installation_id", "app_slug", "bot_id")
+    }
+    values[field] = value
+    # A nonexistent path proves identity validation retains precedence over path IO.
+    with pytest.raises(RuntimeAdmissionError, match=message):
+        validate_worker_app_credentials(pem=Path("nonexistent.pem"), **values)
+
+
+@pytest.mark.parametrize("slug", ["a", "a" * 100, "fixture-app-123"])
+def test_shared_worker_identity_returns_strict_resolved_path(config, slug):
+    from pathlib import Path
+
+    from agent_workflow.github_app_credentials import validate_worker_app_credentials
+
+    pem = Path(config["pem"])
+    assert validate_worker_app_credentials(1, 2, pem, slug, 123) == pem.resolve(
+        strict=True
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "wrong-parent",
+        "wrong-suffix",
+        "upper-suffix",
+        "directory",
+        "forbidden-root",
+        "missing",
+        "linked-forbidden-root",
+    ],
+)
+def test_shared_worker_credentials_preserve_path_predicates_and_resolution_errors(
+    tmp_path, case
+):
+    from pathlib import Path
+
+    from agent_workflow.application.exceptions import RuntimeAdmissionError
+    from agent_workflow.github_app_credentials import validate_worker_app_credentials
+
+    folder = (
+        tmp_path
+        / ("Agent_Workflow-private" if case == "forbidden-root" else "keys")
+        / ".secret"
+    )
+    if case == "wrong-parent":
+        folder = folder.parent
+    folder.mkdir(parents=True)
+    path = folder / (
+        "app.key"
+        if case == "wrong-suffix"
+        else "app.PEM"
+        if case == "upper-suffix"
+        else "app.pem"
+    )
+    if case == "directory":
+        path.mkdir()
+    elif case != "missing":
+        path.write_text("synthetic unused key")
+    if case == "linked-forbidden-root":
+        target = tmp_path / "Agent_Workflow-private" / ".secret" / "target.pem"
+        target.parent.mkdir(parents=True)
+        target.write_text("synthetic unused key")
+        path.unlink()
+        path.symlink_to(target)
+    error = FileNotFoundError if case == "missing" else RuntimeAdmissionError
+    with pytest.raises(error) as result:
+        validate_worker_app_credentials(1, 2, Path(path), "fixture-app", 123)
+    if error is RuntimeAdmissionError:
+        assert str(result.value) == "PEM must be a file in .secret"
+
+
+def test_shared_worker_credentials_validate_resolved_target_of_relative_alias(
+    config, tmp_path, monkeypatch
+):
+    from pathlib import Path
+
+    from agent_workflow.github_app_credentials import validate_worker_app_credentials
+
+    target = Path(config["pem"])
+    alias = tmp_path / "alias.key"
+    alias.symlink_to(target)
+    monkeypatch.chdir(tmp_path)
+    assert validate_worker_app_credentials(
+        1, 2, Path("alias.key"), "fixture-app", 123
+    ) == target.resolve(strict=True)

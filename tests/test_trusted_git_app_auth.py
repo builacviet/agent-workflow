@@ -12,7 +12,10 @@ from agent_workflow.application.exceptions import (
     RuntimeContractError,
     RuntimeExecutionError,
 )
-from agent_workflow.workers.trusted_git.app_auth import (
+from agent_workflow.workers.trusted_git.infrastructure import (
+    repository as worker_repository,
+)
+from agent_workflow.workers.trusted_git.infrastructure.app_auth import (
     REPOSITORY,
     AppVerifier,
     GitHubApp,
@@ -160,7 +163,7 @@ def test_malformed_and_expired_installation_tokens(app):
 
 @pytest.mark.parametrize("nested_error", [RuntimeExecutionError, RuntimeContractError])
 def test_request_json_sanitizes_nested_runtime_errors(monkeypatch, nested_error):
-    import agent_workflow.workers.trusted_git.app_auth as module
+    import agent_workflow.workers.trusted_git.infrastructure.app_auth as module
 
     def fail(_data):
         raise nested_error("private synthetic detail")
@@ -176,7 +179,7 @@ def test_request_json_sanitizes_nested_runtime_errors(monkeypatch, nested_error)
 
 
 def test_request_json_rejects_invalid_endpoint_as_admission_error(monkeypatch):
-    import agent_workflow.workers.trusted_git.app_auth as module
+    import agent_workflow.workers.trusted_git.infrastructure.app_auth as module
 
     monkeypatch.setattr(
         module, "_run_http_worker", lambda *_args: pytest.fail("transport was called")
@@ -186,7 +189,7 @@ def test_request_json_rejects_invalid_endpoint_as_admission_error(monkeypatch):
 
 
 def test_app_http_error_never_exposes_token(monkeypatch):
-    import agent_workflow.workers.trusted_git.app_auth as module
+    import agent_workflow.workers.trusted_git.infrastructure.app_auth as module
 
     def fail(data):
         raise OSError("secret synthetic-token")
@@ -198,7 +201,7 @@ def test_app_http_error_never_exposes_token(monkeypatch):
 
 
 def test_http_worker_nonzero_exit_is_runtime_execution_error(monkeypatch):
-    import agent_workflow.workers.trusted_git.app_auth as module
+    import agent_workflow.workers.trusted_git.infrastructure.app_auth as module
 
     class Process:
         returncode = 1
@@ -215,7 +218,9 @@ def test_http_worker_nonzero_exit_is_runtime_execution_error(monkeypatch):
 
 
 def test_http_worker_termination_failure_is_runtime_contract_error():
-    from agent_workflow.workers.trusted_git.app_auth import _stop_http_worker
+    from agent_workflow.workers.trusted_git.infrastructure.app_auth import (
+        _stop_http_worker,
+    )
 
     class Process:
         killed = False
@@ -239,7 +244,7 @@ def test_http_worker_termination_failure_is_runtime_contract_error():
 
 
 def test_signing_failure_is_runtime_execution_error(monkeypatch, app):
-    import agent_workflow.workers.trusted_git.app_auth as module
+    import agent_workflow.workers.trusted_git.infrastructure.app_auth as module
 
     def fail(*_args, **_kwargs):
         raise OSError("private synthetic signer output")
@@ -314,9 +319,13 @@ def test_prepare_checks_bot_identity_before_git_and_snapshot(
         calls.append(("git", args))
         return HEAD.encode() if args == ("rev-parse", "FETCH_HEAD") else b""
 
-    monkeypatch.setattr(worker, "git", git)
-    monkeypatch.setattr(worker, "git_auth", lambda *_args: calls.append(("fetch",)))
-    monkeypatch.setattr(worker, "snapshot", lambda *_args: calls.append(("snapshot",)))
+    monkeypatch.setattr(worker_repository, "git", git)
+    monkeypatch.setattr(
+        worker_repository, "git_auth", lambda *_args: calls.append(("fetch",))
+    )
+    monkeypatch.setattr(
+        worker_repository, "snapshot", lambda *_args: calls.append(("snapshot",))
+    )
     data = {
         "context": {"repository": REPOSITORY, "branch": "codex/test", "base_sha": BASE},
         "input_sha": HEAD,
@@ -333,3 +342,36 @@ def test_prepare_checks_bot_identity_before_git_and_snapshot(
         assert any(call[0] == "snapshot" for call in calls)
         assert (tmp_path / "source").is_dir()
     assert any(endpoint == "/users/" + BOT for _, endpoint, _ in transport.calls)
+
+
+def test_worker_independently_validates_local_credentials_before_authentication(
+    app, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from agent_workflow.workers.trusted_git.infrastructure import app_auth
+
+    client, transport, _ = app
+    validate = Mock(wraps=app_auth.validate_worker_app_credentials)
+    monkeypatch.setattr(app_auth, "validate_worker_app_credentials", validate)
+    worker = GitHubApp(1, 2, client.pem, SLUG, 123, transport=transport)
+    validate.assert_called_once_with(1, 2, client.pem, SLUG, 123)
+    assert worker.pem == client.pem.resolve(strict=True)
+    assert transport.calls == []
+    client.pem.unlink()
+    with pytest.raises(FileNotFoundError):
+        GitHubApp(1, 2, client.pem, SLUG, 123, transport=transport)
+    assert validate.call_count == 2
+    assert transport.calls == []
+
+
+def test_app_verifier_uses_injected_base_without_duplicate_state(app):
+    from agent_workflow.workers.trusted_git.infrastructure.github import GitHubVerifier
+
+    client, transport, _ = app
+    verifier = AppVerifier(client)
+    assert AppVerifier._get is GitHubVerifier._get
+    assert not hasattr(verifier, "app")
+    verifier(REPOSITORY, "codex/test", BASE, HEAD)
+    assert transport.calls[-2][1].endswith("branches/codex%2Ftest")
+    assert transport.calls[-1][1].endswith(f"compare/{BASE}...{HEAD}")

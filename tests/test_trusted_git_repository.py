@@ -9,8 +9,8 @@ from agent_workflow.application.exceptions import (
     RuntimeContractError,
     RuntimeExecutionError,
 )
-from agent_workflow.workers.trusted_git import repository
-from agent_workflow.workers.trusted_git.repository import changes
+from agent_workflow.workers.trusted_git.infrastructure import repository
+from agent_workflow.workers.trusted_git.infrastructure.repository import changes
 
 
 def test_export_only_allowlisted_changes(tmp_path):
@@ -44,7 +44,7 @@ def test_export_reject_symlink(tmp_path):
 def test_snapshot_real_baseline_includes_safe_templates(tmp_path):
     import subprocess
 
-    from agent_workflow.workers.trusted_git.repository import snapshot
+    from agent_workflow.workers.trusted_git.infrastructure.repository import snapshot
 
     root = tmp_path / "source"
     root.mkdir()

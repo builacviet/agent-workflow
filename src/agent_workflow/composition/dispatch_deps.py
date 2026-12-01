@@ -45,7 +45,6 @@ from agent_workflow.infrastructure.runtime.worker_payload import (
     worker_assignment_payload,
 )
 from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
-from agent_workflow.workers.trusted_git.app_auth import GitHubApp
 
 
 @contextmanager
@@ -57,7 +56,7 @@ def compose_dispatch_execution(
         raise TypeError("Dispatch requires explicit AppConfig")
     validate_sandbox_state_dir(app_config.sandbox_state_dir)
     registry = RuntimeRegistry((CodexCLIPlugin(),))
-    validate_dispatch_worker_config(config, registry, GitHubApp)
+    validate_dispatch_worker_config(config, registry)
     with PostgresFactory.open(app_config) as factory:
         yield create_dispatch_use_case(
             config, factory, registry=registry, app_config=app_config

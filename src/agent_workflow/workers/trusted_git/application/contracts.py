@@ -5,8 +5,7 @@ Dependencies: Standard library and canonical workflow identity/errors only.
 
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
-from typing import Protocol, TypedDict
+from typing import Protocol
 
 from agent_workflow.application.exceptions import (
     RuntimeAdmissionError,
@@ -117,29 +116,33 @@ class PublishResult:
     pr_url: str
 
 
-class Change(TypedDict):
+@dataclass(frozen=True)
+class Change:
     path: str
     content: bytes | None
     mode: str
 
 
-class GitOperation(Protocol):
-    def __call__(self, repo: Path, *args: str) -> bytes: ...
+@dataclass(frozen=True)
+class PublicationSelection:
+    number: int
 
 
-class SnapshotOperation(Protocol):
-    def __call__(
-        self, repo: Path, sha: str, destination: Path
-    ) -> dict[str, tuple[str, bytes]]: ...
+@dataclass(frozen=True)
+class PublicationReceipt:
+    number: int
+    url: str
 
 
-class ChangesOperation(Protocol):
-    def __call__(
-        self,
-        source: Path,
-        baseline: dict[str, tuple[str, bytes]],
-        paths: tuple[str, ...],
-    ) -> list[Change]: ...
+class PrepareSource(Protocol):
+    def __call__(self, context: PrepareContext, input_sha: str) -> None: ...
+
+
+class PublicationWorkspace(Protocol):
+    def collect(self, input_sha: str, paths: tuple[str, ...]) -> tuple[Change, ...]: ...
+    def stage(self, entries: tuple[Change, ...]) -> None: ...
+    def commit(self, task_id: str) -> str: ...
+    def push(self, branch: str) -> None: ...
 
 
 class WritableOperation(Protocol):
@@ -153,12 +156,7 @@ class VerifyOperation(Protocol):
 
 
 class PublicationClient(Protocol):
-    @property
-    def bot_login(self) -> str: ...
-
-    @property
-    def bot_id(self) -> int: ...
-
-    def identity(self) -> tuple[str, str]: ...
-
-    def api(self, method: str, path: str, payload: dict | None = None) -> object: ...
+    def select(self, branch: str) -> PublicationSelection | None: ...
+    def publish(
+        self, selection: PublicationSelection | None, branch: str, title: str, body: str
+    ) -> PublicationReceipt: ...
