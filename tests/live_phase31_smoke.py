@@ -24,7 +24,7 @@ from agent_workflow.domain.exceptions import BusinessRuleError  # noqa: E402
 from agent_workflow.infrastructure.runtime.docker_runtime import DockerRuntime  # noqa: E402
 from agent_workflow.infrastructure.runtime.sandbox import SandboxManager  # noqa: E402
 from agent_workflow.infrastructure.runtime.worker_config import safe_path  # noqa: E402
-from agent_workflow.workers.trusted_git.repository import git  # noqa: E402
+from agent_workflow.workers.trusted_git.infrastructure.repository import git  # noqa: E402
 
 
 def main() -> None:

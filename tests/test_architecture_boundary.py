@@ -41,6 +41,9 @@ from agent_workflow.infrastructure.runtime.worker_payload import (
     worker_assignment_payload,
 )
 from agent_workflow.infrastructure.runtime.workspace import RuntimeWorkspace
+from agent_workflow.workers.trusted_git.infrastructure import (
+    repository as worker_repository,
+)
 
 
 @pytest.fixture
@@ -555,9 +558,9 @@ def test_worker_owns_bot_commit_ordinary_push_and_draft(tmp_path, monkeypatch):
     (root / "source").mkdir()
     monkeypatch.setattr(worker, "ROOT", root, raising=False)
     calls = []
-    monkeypatch.setattr(worker, "snapshot", lambda *args: {})
+    monkeypatch.setattr(worker_repository, "snapshot", lambda *args: {})
     monkeypatch.setattr(
-        worker,
+        worker_repository,
         "changes",
         lambda *args: [{"path": "src/a.py", "content": b"change", "mode": "100644"}],
     )
@@ -568,8 +571,10 @@ def test_worker_owns_bot_commit_ordinary_push_and_draft(tmp_path, monkeypatch):
             return (root / "repo" / args[1][1:]).read_bytes()
         return b"b" * 40 if args[0] == "rev-parse" else b""
 
-    monkeypatch.setattr(worker, "git", git)
-    monkeypatch.setattr(worker, "git_auth", lambda app, repo, *args: calls.append(args))
+    monkeypatch.setattr(worker_repository, "git", git)
+    monkeypatch.setattr(
+        worker_repository, "git_auth", lambda app, repo, *args: calls.append(args)
+    )
     monkeypatch.setattr(worker, "AppVerifier", lambda app: lambda *args: None)
 
     class App:
@@ -619,7 +624,10 @@ def test_worker_real_git_push_to_disposable_bare_remote(tmp_path, monkeypatch, i
     import agent_workflow.workers.trusted_git.composition as worker
 
     BOT = "fixture-app[bot]"
-    from agent_workflow.workers.trusted_git.repository import git, snapshot
+    from agent_workflow.workers.trusted_git.infrastructure.repository import (
+        git,
+        snapshot,
+    )
 
     bare = tmp_path / "remote.git"
     bare.mkdir()
@@ -646,7 +654,9 @@ def test_worker_real_git_push_to_disposable_bare_remote(tmp_path, monkeypatch, i
     if ignored:
         (source / "src/ignored.py").write_text("tested ignored addition")
     monkeypatch.setattr(worker, "ROOT", tmp_path, raising=False)
-    monkeypatch.setattr(worker, "git_auth", lambda app, root, *args: git(root, *args))
+    monkeypatch.setattr(
+        worker_repository, "git_auth", lambda app, root, *args: git(root, *args)
+    )
     monkeypatch.setattr(worker, "AppVerifier", lambda app: lambda *args: None)
 
     class App:

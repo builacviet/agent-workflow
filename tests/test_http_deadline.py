@@ -20,7 +20,7 @@ from agent_workflow.application.exceptions import (
 )
 from agent_workflow.budget import cleanup_budget, dispatch_budget
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
-from agent_workflow.workers.trusted_git import app_auth
+from agent_workflow.workers.trusted_git.infrastructure import app_auth
 
 
 @pytest.fixture

@@ -9,7 +9,7 @@ from agent_workflow.infrastructure.runtime.worker_config import (
     safe_path,
     validate_config,
 )
-from agent_workflow.workers.trusted_git.app_auth import REPOSITORY
+from agent_workflow.workers.trusted_git.infrastructure.app_auth import REPOSITORY
 
 
 @pytest.mark.parametrize(

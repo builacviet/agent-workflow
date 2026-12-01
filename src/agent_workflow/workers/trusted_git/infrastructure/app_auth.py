@@ -1,4 +1,7 @@
-"""GitHub App credentials stay in the trusted process, never in coder snapshots."""
+"""Layer: Infrastructure
+Responsibility: Manage publication App identity, scoped tokens and bounded HTTP children.
+Dependencies: Standard library, canonical errors/budget and worker-local adapters.
+"""
 
 from __future__ import annotations
 
@@ -19,7 +22,7 @@ from agent_workflow.application.exceptions import (
 )
 from agent_workflow.budget import check_deadline, operation_timeout
 from agent_workflow.domain.workflow_identity import REPOSITORY
-from agent_workflow.workers.trusted_git.github import GitHubVerifier
+from agent_workflow.workers.trusted_git.infrastructure.github import GitHubVerifier
 
 
 def _http_worker_command() -> list[str]:
@@ -250,7 +253,7 @@ class GitHubApp:
 
 class AppVerifier(GitHubVerifier):
     def __init__(self, app: GitHubApp) -> None:
-        super().__init__({REPOSITORY})
+        super().__init__({REPOSITORY}, app)
         self.app = app
 
     def _get(self, endpoint: str) -> Any:

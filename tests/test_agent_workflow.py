@@ -14,7 +14,7 @@ from agent_workflow.application.review.dtos import ReviewQueueItem
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.interfaces.cli.admin import BASE, REPO
 from agent_workflow.interfaces.mcp.security import authorize_request
-from agent_workflow.workers.trusted_git.github import GitHubVerifier
+from agent_workflow.workers.trusted_git.infrastructure.github import GitHubVerifier
 
 HEAD = "a" * 40
 NEXT = "b" * 40
@@ -104,46 +104,38 @@ def test_auth_denies_default_missing_and_wrong_token(monkeypatch):
     assert authorize_request(request("Bearer " + "a" * 32)) == "test-reviewer"
 
 
-def test_github_verifier_fail_closed_and_escapes_branch(monkeypatch):
-    import subprocess
-
+def test_github_verifier_fail_closed_and_escapes_branch():
     calls = []
+    response = {"commit": {"sha": HEAD}}
 
-    def run(args, **kwargs):
-        calls.append(args)
-        return SimpleNamespace(
-            stdout='{"commit":{"sha":"' + HEAD + '"}}'
-            if "branches" in args[-1]
-            else '{"status":"ahead"}'
-        )
+    def api(method, endpoint, payload=None):
+        calls.append((method, endpoint))
+        return response if "branches" in endpoint else {"status": "ahead"}
 
-    monkeypatch.setattr(subprocess, "run", run)
-    verify = GitHubVerifier({REPO})
+    client = SimpleNamespace(api=api)
+    verify = GitHubVerifier({REPO}, client)
     verify(REPO, "task/test", BASE, HEAD)
-    assert "task%2Ftest" in calls[0][-1]
+    assert calls == [
+        ("GET", f"/repos/{REPO}/branches/task%2Ftest"),
+        ("GET", f"/repos/{REPO}/compare/{BASE}...{HEAD}"),
+    ]
+    calls.clear()
     with pytest.raises(RuntimeAdmissionError):
         verify("unknown/repo", "x", BASE, HEAD)
-
-    calls.clear()
-
-    def wrong_head(args, **kwargs):
-        return SimpleNamespace(stdout='{"commit":{"sha":"' + NEXT + '"}}')
-
-    monkeypatch.setattr(subprocess, "run", wrong_head)
+    assert calls == []
+    response = {"commit": {"sha": NEXT}}
     with pytest.raises(RuntimeContractError, match="head is stale"):
         verify(REPO, "task/test", BASE, HEAD)
-
-    def invalid_sha(*args, **kwargs):
-        pytest.fail("invalid Domain SHA must be rejected before remote access")
-
-    monkeypatch.setattr(subprocess, "run", invalid_sha)
-    with pytest.raises(BusinessRuleError):
-        verify(REPO, "task/test", "invalid", HEAD)
+    calls.clear()
+    for base, head in [("invalid", HEAD), (BASE, "invalid")]:
+        with pytest.raises(BusinessRuleError):
+            verify(REPO, "task/test", base, head)
+    assert calls == []
 
     def fail(*args, **kwargs):
-        raise subprocess.TimeoutExpired("gh", 15)
+        raise RuntimeExecutionError("GitHub verification unavailable")
 
-    monkeypatch.setattr(subprocess, "run", fail)
+    client.api = fail
     with pytest.raises(RuntimeExecutionError, match="unavailable"):
         verify(REPO, "task/test", BASE, HEAD)
 

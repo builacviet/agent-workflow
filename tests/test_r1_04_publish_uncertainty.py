@@ -16,6 +16,9 @@ from agent_workflow.application.exceptions import (
     RuntimeExecutionError,
 )
 from agent_workflow.domain.workflow_identity import REPOSITORY
+from agent_workflow.workers.trusted_git.infrastructure import (
+    repository as worker_repository,
+)
 
 BOT = "fixture-app[bot]"
 
@@ -39,9 +42,9 @@ def test_publish_uncertainty_never_emits_success_receipt(
     (root / "repo").mkdir()
     (root / "source").mkdir()
     monkeypatch.setattr(worker, "ROOT", root, raising=False)
-    monkeypatch.setattr(worker, "snapshot", lambda *args: {})
+    monkeypatch.setattr(worker_repository, "snapshot", lambda *args: {})
     monkeypatch.setattr(
-        worker,
+        worker_repository,
         "changes",
         lambda *args: [
             {"path": "src/fixture.py", "content": b"checked fixture", "mode": "100644"},
@@ -65,8 +68,8 @@ def test_publish_uncertainty_never_emits_success_receipt(
             raise RuntimeExecutionError("uncertain Git push response")
         return b""
 
-    monkeypatch.setattr(worker, "git", fake_git)
-    monkeypatch.setattr(worker, "git_auth", fake_git_auth)
+    monkeypatch.setattr(worker_repository, "git", fake_git)
+    monkeypatch.setattr(worker_repository, "git_auth", fake_git_auth)
     monkeypatch.setattr(worker, "AppVerifier", lambda _app: lambda *args: None)
 
     class FakeApp:
@@ -136,9 +139,9 @@ def _publish_harness(
     (root / "repo").mkdir()
     (root / "source").mkdir()
     monkeypatch.setattr(worker, "ROOT", root, raising=False)
-    monkeypatch.setattr(worker, "snapshot", lambda *_args: {})
+    monkeypatch.setattr(worker_repository, "snapshot", lambda *_args: {})
     monkeypatch.setattr(
-        worker,
+        worker_repository,
         "changes",
         lambda *_args: (
             entries
@@ -157,9 +160,11 @@ def _publish_harness(
             return PUBLISHED.encode()
         return b""
 
-    monkeypatch.setattr(worker, "git", fake_git)
+    monkeypatch.setattr(worker_repository, "git", fake_git)
     monkeypatch.setattr(
-        worker, "git_auth", lambda _app, _repo, *args: git_calls.append(args) or b""
+        worker_repository,
+        "git_auth",
+        lambda _app, _repo, *args: git_calls.append(args) or b"",
     )
     monkeypatch.setattr(worker, "AppVerifier", lambda _app: lambda *_args: None)
 
@@ -203,7 +208,7 @@ def _publish_harness(
 
 
 def test_git_auth_failure_is_sanitized_runtime_execution_error(monkeypatch, tmp_path):
-    import agent_workflow.workers.trusted_git.repository as worker
+    import agent_workflow.workers.trusted_git.infrastructure.repository as worker
 
     class App:
         def token(self):
@@ -231,8 +236,8 @@ def test_prepare_rejects_remote_move_as_contract_error(monkeypatch, tmp_path):
         calls.append(args)
         return b"c" * 40 if args == ("rev-parse", "FETCH_HEAD") else b""
 
-    monkeypatch.setattr(worker, "git", fake_git)
-    monkeypatch.setattr(worker, "git_auth", lambda *_args: b"")
+    monkeypatch.setattr(worker_repository, "git", fake_git)
+    monkeypatch.setattr(worker_repository, "git_auth", lambda *_args: b"")
     monkeypatch.setattr(worker, "AppVerifier", lambda _app: lambda *_args: None)
     from unittest.mock import Mock
 
@@ -316,7 +321,7 @@ def test_publish_rejects_staged_content_mismatch_before_commit_or_push(
         target = tmp_path / "repo" / entry["path"]
         target.parent.mkdir(parents=True)
         target.write_bytes(b"original")
-    original_git = worker.git
+    original_git = worker_repository.git
 
     def mismatched_git(repo, *args):
         if mismatch == "deleted" and args[0] == "ls-files":
@@ -327,7 +332,7 @@ def test_publish_rejects_staged_content_mismatch_before_commit_or_push(
             return b"different"
         return original_git(repo, *args)
 
-    monkeypatch.setattr(worker, "git", mismatched_git)
+    monkeypatch.setattr(worker_repository, "git", mismatched_git)
     expected = (
         "deleted path remains staged"
         if mismatch == "deleted"

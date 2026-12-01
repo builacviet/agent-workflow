@@ -6,18 +6,18 @@ Dependencies: Worker application contracts, concrete trusted adapters and budget
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 
 from agent_workflow.budget import dispatch_budget
-from agent_workflow.workers.trusted_git.app_auth import AppVerifier, GitHubApp
 from agent_workflow.workers.trusted_git.application.prepare import PrepareUseCase
 from agent_workflow.workers.trusted_git.application.publish import PublishUseCase
-from agent_workflow.workers.trusted_git.repository import (
-    changes,
-    git,
-    git_auth,
-    snapshot,
+from agent_workflow.workers.trusted_git.infrastructure.app_auth import (
+    AppVerifier,
+    GitHubApp,
+)
+from agent_workflow.workers.trusted_git.infrastructure.github import GitHubPublication
+from agent_workflow.workers.trusted_git.infrastructure.repository import (
+    GitWorkspace,
     writable,
 )
 
@@ -49,23 +49,16 @@ def worker_scope(settings: WorkerSettings) -> Iterator[GitHubApp]:
 
 def create_prepare(app: GitHubApp, root: Path) -> PrepareUseCase:
     return PrepareUseCase(
-        root=root,
         identity=app.identity,
         verify=AppVerifier(app),
-        git=git,
-        git_auth=partial(git_auth, app),
-        snapshot=snapshot,
+        prepare_source=GitWorkspace(app, root).prepare,
     )
 
 
 def create_publish(app: GitHubApp, root: Path) -> PublishUseCase:
     return PublishUseCase(
-        root=root,
-        client=app,
+        client=GitHubPublication(app),
+        workspace=GitWorkspace(app, root),
         verify=AppVerifier(app),
-        git=git,
-        git_auth=partial(git_auth, app),
-        snapshot=snapshot,
-        changes=changes,
         writable=writable,
     )

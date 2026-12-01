@@ -61,6 +61,9 @@ from agent_workflow.interfaces.review_assignment_response import (
 )
 from agent_workflow.workers.trusted_git import composition as trusted_composition
 from agent_workflow.workers.trusted_git import main as trusted_worker
+from agent_workflow.workers.trusted_git.infrastructure import (
+    repository as worker_repository,
+)
 
 DSN = "postgresql+psycopg://user:pass@127.0.0.1/workflow_test"
 PG_CONTROLLER = "agent_workflow.interfaces.cli.controller"
@@ -574,7 +577,7 @@ def test_pg_once_runs_native_dev_stages(
         monkeypatch.setenv(name, "2026-01-01T00:00:00+00:00")
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "unused-git-config"))
-    git = trusted_composition.git
+    git = worker_repository.git
     upstream = tmp_path / "upstream"
     upstream.mkdir()
     branch = "codex/fixture"
@@ -776,7 +779,7 @@ def test_pg_once_runs_native_dev_stages(
         events.push()
         return b""
 
-    monkeypatch.setattr(trusted_composition, "git_auth", offline_git_auth)
+    monkeypatch.setattr(worker_repository, "git_auth", offline_git_auth)
     monkeypatch.setattr(trusted_worker, "worker_scope", lambda _: nullcontext(github))
     stage_calls = []
     tested_digest = None

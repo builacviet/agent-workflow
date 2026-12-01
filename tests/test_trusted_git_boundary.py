@@ -113,24 +113,17 @@ def test_direct_typed_request_validates_before_any_effect(tmp_path, phase):
     effect = Mock(side_effect=AssertionError("effect reached"))
     if phase == "prepare":
         case = PrepareUseCase(
-            root=tmp_path,
             identity=effect,
+            prepare_source=effect,
             verify=effect,
-            git=effect,
-            git_auth=effect,
-            snapshot=effect,
         )
         request = PrepareRequest(
             PrepareContext(REPOSITORY, "codex/test", "bad"), "a" * 40
         )
     else:
         case = PublishUseCase(
-            root=tmp_path,
             client=effect,
-            git=effect,
-            git_auth=effect,
-            snapshot=effect,
-            changes=effect,
+            workspace=effect,
             writable=effect,
             verify=effect,
         )
@@ -138,6 +131,7 @@ def test_direct_typed_request_validates_before_any_effect(tmp_path, phase):
     with pytest.raises((RuntimeContractError, BusinessRuleError)):
         case.execute(request)
     effect.assert_not_called()
+    assert effect.mock_calls == []
     assert list(tmp_path.iterdir()) == []
 
 

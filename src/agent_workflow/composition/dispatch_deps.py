@@ -45,7 +45,7 @@ from agent_workflow.infrastructure.runtime.worker_payload import (
     worker_assignment_payload,
 )
 from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
-from agent_workflow.workers.trusted_git.app_auth import GitHubApp
+from agent_workflow.workers.trusted_git.infrastructure.app_auth import GitHubApp
 
 
 @contextmanager

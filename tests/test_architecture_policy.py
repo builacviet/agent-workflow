@@ -247,7 +247,9 @@ def test_import_policy_rejects_future_violations():
     assert forbidden("application", "agent_workflow.runners.coder_runtime")
     assert forbidden("application", "agent_workflow.infrastructure.runtime.sandbox")
     assert forbidden("domain", "agent_workflow.workers.trusted_git.main")
-    assert forbidden("application", "agent_workflow.workers.trusted_git.app_auth")
+    assert forbidden(
+        "application", "agent_workflow.workers.trusted_git.infrastructure.app_auth"
+    )
     assert forbidden("trusted_git", "agent_workflow.storage.repository")
     assert forbidden("composition", "agent_workflow.interfaces.webhook.server")
     assert any(
@@ -492,7 +494,9 @@ def test_import_policy_allows_composition_to_import_worker():
     worker_imports = {
         module for module in modules if module.startswith("agent_workflow.workers")
     }
-    assert "agent_workflow.workers.trusted_git.app_auth" in worker_imports
+    assert (
+        "agent_workflow.workers.trusted_git.infrastructure.app_auth" in worker_imports
+    )
     assert area_for(path) == "composition"
     assert all(not forbidden("composition", module) for module in worker_imports)
     assert POLICY["ownership"]["src/agent_workflow/composition/**"] == "composition"
@@ -1326,11 +1330,11 @@ def test_trusted_worker_typed_application_and_presentation_separation():
     "source,module",
     [
         (
-            "from agent_workflow.workers.trusted_git.repository import git",
+            "from agent_workflow.workers.trusted_git.infrastructure.repository import git",
             "application.prepare",
         ),
         (
-            "from agent_workflow.workers.trusted_git.app_auth import GitHubApp",
+            "from agent_workflow.workers.trusted_git.infrastructure.app_auth import GitHubApp",
             "application.publish",
         ),
         (
