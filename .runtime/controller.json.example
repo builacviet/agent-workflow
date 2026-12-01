@@ -3,6 +3,8 @@
   "database": "D:/WORK/Project/techlead-review-poc-phase31/data/controller/workflow.sqlite3",
   "app_id": 1,
   "installation_id": 1,
+  "app_slug": "operator-select-app",
+  "bot_id": 1,
   "pem": "D:/WORK/Project/techlead-review-poc-phase31/.secret/coder-app.pem",
   "codex_auth_volume": "techlead-review-poc_codex_auth",
   "scratch": "D:/WORK/Project/techlead-review-poc-phase31/.runtime/jobs",
