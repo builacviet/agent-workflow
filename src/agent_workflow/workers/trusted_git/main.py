@@ -69,6 +69,7 @@ def git_auth(app: GitHubApp, repo: Path, *args: str) -> bytes:
 
 def prepare(data: dict, app: GitHubApp) -> None:
     context = data["context"]
+    app.identity()
     AppVerifier(app)(
         REPOSITORY, context["branch"], context["base_sha"], data["input_sha"]
     )

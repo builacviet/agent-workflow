@@ -214,13 +214,15 @@ def test_prepare_rejects_remote_move_as_contract_error(monkeypatch, tmp_path):
     monkeypatch.setattr(worker, "git", fake_git)
     monkeypatch.setattr(worker, "git_auth", lambda *_args: b"")
     monkeypatch.setattr(worker, "AppVerifier", lambda _app: lambda *_args: None)
+    from unittest.mock import Mock
+
     with pytest.raises(RuntimeContractError, match="remote moved"):
         worker.prepare(
             {
                 "context": {"branch": BRANCH, "base_sha": BASE},
                 "input_sha": BASE,
             },
-            object(),
+            Mock(),
         )
     assert ("checkout", "-b", BRANCH, "FETCH_HEAD") not in calls
     assert not (tmp_path / "source").exists()

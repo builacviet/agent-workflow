@@ -296,3 +296,36 @@ def test_remote_identity_mismatch_rejected(app, endpoint, response):
     client.transport = altered
     with pytest.raises(RuntimeContractError):
         client.identity()
+
+
+@pytest.mark.parametrize("expected_id", [123, 999])
+def test_prepare_checks_bot_identity_before_git_and_snapshot(
+    app, tmp_path, monkeypatch, expected_id
+):
+    import agent_workflow.workers.trusted_git.main as worker
+
+    client, transport, _ = app
+    client.bot_id = expected_id
+    calls = []
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+
+    def git(_repo, *args):
+        calls.append(("git", args))
+        return HEAD.encode() if args == ("rev-parse", "FETCH_HEAD") else b""
+
+    monkeypatch.setattr(worker, "git", git)
+    monkeypatch.setattr(worker, "git_auth", lambda *_args: calls.append(("fetch",)))
+    monkeypatch.setattr(worker, "snapshot", lambda *_args: calls.append(("snapshot",)))
+    data = {"context": {"branch": "codex/test", "base_sha": BASE}, "input_sha": HEAD}
+    if expected_id != 123:
+        with pytest.raises(RuntimeContractError, match="bot identity mismatch"):
+            worker.prepare(data, client)
+        assert calls == []
+        assert not (tmp_path / "repo").exists()
+        assert not (tmp_path / "source").exists()
+    else:
+        worker.prepare(data, client)
+        assert any(call[0] == "fetch" for call in calls)
+        assert any(call[0] == "snapshot" for call in calls)
+        assert (tmp_path / "source").is_dir()
+    assert any(endpoint == "/users/" + BOT for _, endpoint, _ in transport.calls)
