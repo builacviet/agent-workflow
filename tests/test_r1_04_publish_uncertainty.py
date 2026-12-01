@@ -15,7 +15,8 @@ from agent_workflow.application.exceptions import (
     RuntimeExecutionError,
 )
 from agent_workflow.domain.workflow_identity import REPOSITORY
-from agent_workflow.workers.trusted_git.app_auth import BOT
+
+BOT = "fixture-app[bot]"
 
 BASE = "a" * 40
 PUBLISHED = "b" * 40
@@ -67,6 +68,9 @@ def test_publish_uncertainty_never_emits_success_receipt(
     monkeypatch.setattr(worker, "AppVerifier", lambda _app: lambda *args: None)
 
     class FakeApp:
+        bot_login = BOT
+        bot_id = 123
+
         def identity(self):
             return BOT, "123+" + BOT + "@users.noreply.github.com"
 
@@ -78,7 +82,7 @@ def test_publish_uncertainty_never_emits_success_receipt(
                         {
                             "draft": True,
                             "number": 7,
-                            "user": {"login": BOT},
+                            "user": {"login": BOT, "id": 123},
                         }
                     ]
                 return []
@@ -152,6 +156,9 @@ def _publish_harness(
     monkeypatch.setattr(worker, "AppVerifier", lambda _app: lambda *_args: None)
 
     class FakeApp:
+        bot_login = BOT
+        bot_id = 123
+
         def identity(self):
             return BOT, "123+" + BOT + "@users.noreply.github.com"
 
@@ -207,13 +214,15 @@ def test_prepare_rejects_remote_move_as_contract_error(monkeypatch, tmp_path):
     monkeypatch.setattr(worker, "git", fake_git)
     monkeypatch.setattr(worker, "git_auth", lambda *_args: b"")
     monkeypatch.setattr(worker, "AppVerifier", lambda _app: lambda *_args: None)
+    from unittest.mock import Mock
+
     with pytest.raises(RuntimeContractError, match="remote moved"):
         worker.prepare(
             {
                 "context": {"branch": BRANCH, "base_sha": BASE},
                 "input_sha": BASE,
             },
-            object(),
+            Mock(),
         )
     assert ("checkout", "-b", BRANCH, "FETCH_HEAD") not in calls
     assert not (tmp_path / "source").exists()
@@ -312,7 +321,7 @@ def test_publish_rejects_untrusted_pr_attribution_without_receipt(
     monkeypatch, tmp_path, failure
 ):
     existing = (
-        [{"draft": False, "number": 7, "user": {"login": BOT}}]
+        [{"draft": False, "number": 7, "user": {"login": BOT, "id": 123}}]
         if failure == "existing-pr"
         else []
     )
@@ -339,3 +348,47 @@ def test_publish_rejects_untrusted_pr_attribution_without_receipt(
     ]
     assert writes == ([] if failure == "existing-pr" else ["POST"])
     assert not (tmp_path / "result.json").exists()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize(
+    "identity",
+    [
+        {"login": BOT, "id": 124},
+        {"login": BOT, "id": True},
+        {"login": BOT},
+        {"login": "other[bot]", "id": 123},
+    ],
+)
+def test_pr_creator_identity_mismatch_fails_closed(
+    monkeypatch, tmp_path, existing, identity
+):
+    pr = {"draft": True, "number": 7, "user": identity, "html_url": "synthetic"}
+    worker, app, data, git_calls, api_calls = _publish_harness(
+        tmp_path, monkeypatch, existing_pr=[pr] if existing else [], write_response=pr
+    )
+    with pytest.raises(RuntimeContractError):
+        worker.publish(data, app)
+    assert sum(args[0] == "push" for args in git_calls) == 1
+    assert not (tmp_path / "result.json").exists()
+    assert [method for method, *_ in api_calls if method in {"POST", "PATCH"}] == (
+        [] if existing else ["POST"]
+    )
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_matching_pr_creator_produces_receipt(monkeypatch, tmp_path, existing):
+    pr = {
+        "draft": True,
+        "number": 7,
+        "user": {"login": BOT, "id": 123},
+        "html_url": "synthetic",
+    }
+    worker, app, data, _, calls = _publish_harness(
+        tmp_path, monkeypatch, existing_pr=[pr] if existing else [], write_response=pr
+    )
+    worker.publish(data, app)
+    assert (tmp_path / "result.json").exists()
+    assert [method for method, *_ in calls if method in {"POST", "PATCH"}] == (
+        ["PATCH"] if existing else ["POST"]
+    )

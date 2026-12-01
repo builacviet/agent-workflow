@@ -197,6 +197,8 @@ def test_dispatch_pass_only_launches_phases_and_receives_result(
             "tasks": {"TEST": task},
             "app_id": 1,
             "installation_id": 2,
+            "app_slug": "fixture-app",
+            "bot_id": 123,
             "model": model,
             "runtime": runtime_name,
             "provider": "openai" if runtime_name == "codex" else "fixture",
@@ -232,6 +234,11 @@ def test_dispatch_pass_only_launches_phases_and_receives_result(
             (stage / "source").mkdir()
         if mode == "publish":
             data = json.loads(prompt)
+            assert data["app_slug"] == "fixture-app"
+            assert data["bot_id"] == 123
+            assert "pem" not in data
+            assert "app_slug" not in data["context"]
+            assert "bot_id" not in data["context"]
             context = data["context"]
             result = {
                 key: context[key]
@@ -537,7 +544,8 @@ def test_global_slot_release_requires_affirmative_create_settlement(
 
 def test_worker_owns_bot_commit_ordinary_push_and_draft(tmp_path, monkeypatch):
     import agent_workflow.workers.trusted_git.main as worker
-    from agent_workflow.workers.trusted_git.app_auth import BOT
+
+    BOT = "fixture-app[bot]"
 
     root = tmp_path
     (root / "repo").mkdir()
@@ -562,6 +570,9 @@ def test_worker_owns_bot_commit_ordinary_push_and_draft(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "AppVerifier", lambda app: lambda *args: None)
 
     class App:
+        bot_login = BOT
+        bot_id = 123
+
         def identity(self):
             return BOT, "123+" + BOT + "@users.noreply.github.com"
 
@@ -572,7 +583,7 @@ def test_worker_owns_bot_commit_ordinary_push_and_draft(tmp_path, monkeypatch):
                 if method == "GET"
                 else {
                     "draft": True,
-                    "user": {"login": BOT},
+                    "user": {"login": BOT, "id": 123},
                     "html_url": "https://github.com/builacviet/agent-workflow/pull/7",
                 }
             )
@@ -597,7 +608,8 @@ def test_worker_owns_bot_commit_ordinary_push_and_draft(tmp_path, monkeypatch):
 @pytest.mark.parametrize("ignored", [False, True])
 def test_worker_real_git_push_to_disposable_bare_remote(tmp_path, monkeypatch, ignored):
     import agent_workflow.workers.trusted_git.main as worker
-    from agent_workflow.workers.trusted_git.app_auth import BOT
+
+    BOT = "fixture-app[bot]"
     from agent_workflow.workers.trusted_git.repository import git, snapshot
 
     bare = tmp_path / "remote.git"
@@ -629,6 +641,9 @@ def test_worker_real_git_push_to_disposable_bare_remote(tmp_path, monkeypatch, i
     monkeypatch.setattr(worker, "AppVerifier", lambda app: lambda *args: None)
 
     class App:
+        bot_login = BOT
+        bot_id = 123
+
         def identity(self):
             return BOT, "123+" + BOT + "@users.noreply.github.com"
 
@@ -638,7 +653,7 @@ def test_worker_real_git_push_to_disposable_bare_remote(tmp_path, monkeypatch, i
                 if method == "GET"
                 else {
                     "draft": True,
-                    "user": {"login": BOT},
+                    "user": {"login": BOT, "id": 123},
                     "html_url": "https://github.com/builacviet/agent-workflow/pull/7",
                 }
             )

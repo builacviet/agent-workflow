@@ -55,6 +55,8 @@ def config(tmp_path):
         "repository": REPOSITORY,
         "app_id": 1,
         "installation_id": 2,
+        "app_slug": "fixture-app",
+        "bot_id": 123,
         "database": str(tmp_path / "state.sqlite3"),
         "pem": str(secret / "app.pem"),
         "codex_auth_volume": "techlead-review-poc_codex_auth",

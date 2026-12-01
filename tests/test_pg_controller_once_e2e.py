@@ -95,6 +95,8 @@ def config(tmp_path, monkeypatch):
         "pem": str(secret / "worker.pem"),
         "app_id": 1,
         "installation_id": 2,
+        "app_slug": "fixture-app",
+        "bot_id": 123,
         "controller_github_app": {
             "app_id": 3,
             "installation_id": 4,
@@ -238,6 +240,10 @@ def test_missing_or_invalid_dsn_before_resources(config, monkeypatch, tmp_path, 
     [
         "tasks",
         "app_id",
+        "missing_slug",
+        "invalid_slug",
+        "missing_bot_id",
+        "invalid_bot_id",
         "pem",
         "same_key",
         "same_app",
@@ -260,6 +266,14 @@ def test_unsafe_config_before_resources(config, monkeypatch, unsafe):
         config["tasks"] = ["T"]
     elif unsafe == "app_id":
         config["app_id"] = True
+    elif unsafe == "missing_slug":
+        del config["app_slug"]
+    elif unsafe == "invalid_slug":
+        config["app_slug"] = "bad slug"
+    elif unsafe == "missing_bot_id":
+        del config["bot_id"]
+    elif unsafe == "invalid_bot_id":
+        config["bot_id"] = True
     elif unsafe == "pem":
         config["pem"] = "relative.pem"
     elif unsafe == "same_key":
@@ -688,7 +702,9 @@ def test_pg_once_runs_native_dev_stages(
     monkeypatch.setattr(trusted_worker, "GitHubApp", forbidden)
     verifier = Mock()
     monkeypatch.setattr(trusted_worker, "AppVerifier", Mock(return_value=verifier))
-    github = Mock(spec=["api", "identity"])
+    github = Mock(spec=["api", "identity", "bot_login", "bot_id"])
+    github.bot_login = "fixture-app[bot]"
+    github.bot_id = 123
     github.identity.return_value = ("fixture", "fixture@example.invalid")
     pr_url = f"https://github.com/{REPOSITORY}/pull/7"
 
@@ -708,7 +724,7 @@ def test_pg_once_runs_native_dev_stages(
         events.draft()
         return {
             "draft": True,
-            "user": {"login": trusted_worker.BOT},
+            "user": {"login": github.bot_login, "id": 123},
             "html_url": pr_url,
         }
 
@@ -758,6 +774,9 @@ def test_pg_once_runs_native_dev_stages(
             ]
             envelope = json.loads(prompt)
             assert envelope["context"] == assignment
+            assert envelope["app_slug"] == "fixture-app"
+            assert envelope["bot_id"] == 123
+            assert "pem" not in envelope
             assert envelope["input_sha"] == base_sha
             assert envelope["write_paths"] == ["src"]
             assert envelope["handoff_path"] == handoff_path

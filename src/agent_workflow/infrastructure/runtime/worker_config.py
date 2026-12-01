@@ -126,7 +126,7 @@ class _WorkerAppIdentity(Protocol):
 def validate_dispatch_worker_config(
     config: dict,
     registry: RuntimeRegistry,
-    worker_app: Callable[[int, int, Path], _WorkerAppIdentity],
+    worker_app: Callable[[int, int, Path, str, int], _WorkerAppIdentity],
 ) -> None:
     """Validate local settings only: no database, Docker or GitHub requests."""
     try:
@@ -140,7 +140,11 @@ def validate_dispatch_worker_config(
         )
         # Reuse the trusted Worker's credential checks without authenticating.
         worker = worker_app(
-            config["app_id"], config["installation_id"], Path(config["pem"])
+            config["app_id"],
+            config["installation_id"],
+            Path(config["pem"]),
+            config["app_slug"],
+            config["bot_id"],
         )
         gate = config["controller_github_app"]
         controller = ControllerAppToken(
