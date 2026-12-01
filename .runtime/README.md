@@ -30,6 +30,22 @@ Do not mistake the two Controllers: `controller-ci.json` runs **only**
 trusted CI reconciliation on the host; `controller.json` configures the full
 Codex dispatch worker path, with a different credential and additional options.
 
+### Explicit Worker GitHub App identity (CLEAN-07C3F1)
+
+Before starting full PostgreSQL dispatch, the operator must update the ignored
+local `controller.json` with the Worker App's actual `app_id`, `installation_id`,
+`app_slug` (without the `[bot]` suffix) and positive integer `bot_id` (the numeric
+GitHub user ID of that App's bot, not the App or installation ID). The example
+values are placeholders, not defaults or authorized identities. Keep the
+existing Worker `pem` separate from the Controller App credential. Missing,
+invalid or mismatched identity fails closed; Trusted Git verifies the App,
+installation and bot before Prepare and Publish work and verifies Draft PR
+creator attribution. Do not copy real configuration or keys into Git. Update
+only the ignored operator-owned file; do not overwrite it with the example.
+This note does not authorize deployment or complete the legacy Controller/Compose
+configuration migration; that remains a separate cleanup.
+
+
 ## Naming rules (current API contract)
 
 A file name has the form `<stack>-<service>.<format>` for Controller-stack
