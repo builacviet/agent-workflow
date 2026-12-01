@@ -5,6 +5,7 @@ import json
 import subprocess
 
 import pytest
+from test_trusted_git_boundary import prepare
 
 from agent_workflow.application.exceptions import (
     RuntimeAdmissionError,
@@ -302,12 +303,12 @@ def test_remote_identity_mismatch_rejected(app, endpoint, response):
 def test_prepare_checks_bot_identity_before_git_and_snapshot(
     app, tmp_path, monkeypatch, expected_id
 ):
-    import agent_workflow.workers.trusted_git.main as worker
+    import agent_workflow.workers.trusted_git.composition as worker
 
     client, transport, _ = app
     client.bot_id = expected_id
     calls = []
-    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(worker, "ROOT", tmp_path, raising=False)
 
     def git(_repo, *args):
         calls.append(("git", args))
@@ -316,15 +317,18 @@ def test_prepare_checks_bot_identity_before_git_and_snapshot(
     monkeypatch.setattr(worker, "git", git)
     monkeypatch.setattr(worker, "git_auth", lambda *_args: calls.append(("fetch",)))
     monkeypatch.setattr(worker, "snapshot", lambda *_args: calls.append(("snapshot",)))
-    data = {"context": {"branch": "codex/test", "base_sha": BASE}, "input_sha": HEAD}
+    data = {
+        "context": {"repository": REPOSITORY, "branch": "codex/test", "base_sha": BASE},
+        "input_sha": HEAD,
+    }
     if expected_id != 123:
         with pytest.raises(RuntimeContractError, match="bot identity mismatch"):
-            worker.prepare(data, client)
+            prepare(worker, data, client)
         assert calls == []
         assert not (tmp_path / "repo").exists()
         assert not (tmp_path / "source").exists()
     else:
-        worker.prepare(data, client)
+        prepare(worker, data, client)
         assert any(call[0] == "fetch" for call in calls)
         assert any(call[0] == "snapshot" for call in calls)
         assert (tmp_path / "source").is_dir()

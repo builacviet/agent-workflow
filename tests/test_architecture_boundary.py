@@ -10,6 +10,7 @@ import pytest
 from test_agent_runtime import assignment_for
 from test_agent_workflow import spec
 from test_runtime_plugins import FAKE_IMAGE_ID, FakePlugin
+from test_trusted_git_boundary import publish
 
 from agent_workflow.application.dispatch import run_dispatch_pass
 from agent_workflow.application.dispatch.ports import DispatchClaim
@@ -545,14 +546,14 @@ def test_global_slot_release_requires_affirmative_create_settlement(
 
 
 def test_worker_owns_bot_commit_ordinary_push_and_draft(tmp_path, monkeypatch):
-    import agent_workflow.workers.trusted_git.main as worker
+    import agent_workflow.workers.trusted_git.composition as worker
 
     BOT = "fixture-app[bot]"
 
     root = tmp_path
     (root / "repo").mkdir()
     (root / "source").mkdir()
-    monkeypatch.setattr(worker, "ROOT", root)
+    monkeypatch.setattr(worker, "ROOT", root, raising=False)
     calls = []
     monkeypatch.setattr(worker, "snapshot", lambda *args: {})
     monkeypatch.setattr(
@@ -596,7 +597,8 @@ def test_worker_owns_bot_commit_ordinary_push_and_draft(tmp_path, monkeypatch):
         "status": "AWAITING_HANDOFF",
         "completed_review_rounds": 0,
     }
-    worker.publish(
+    publish(
+        worker,
         {
             "context": context,
             "input_sha": context["base_sha"],
@@ -614,7 +616,7 @@ def test_worker_owns_bot_commit_ordinary_push_and_draft(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("ignored", [False, True])
 def test_worker_real_git_push_to_disposable_bare_remote(tmp_path, monkeypatch, ignored):
-    import agent_workflow.workers.trusted_git.main as worker
+    import agent_workflow.workers.trusted_git.composition as worker
 
     BOT = "fixture-app[bot]"
     from agent_workflow.workers.trusted_git.repository import git, snapshot
@@ -643,7 +645,7 @@ def test_worker_real_git_push_to_disposable_bare_remote(tmp_path, monkeypatch, i
     (source / "src/a.py").write_text("after")
     if ignored:
         (source / "src/ignored.py").write_text("tested ignored addition")
-    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(worker, "ROOT", tmp_path, raising=False)
     monkeypatch.setattr(worker, "git_auth", lambda app, root, *args: git(root, *args))
     monkeypatch.setattr(worker, "AppVerifier", lambda app: lambda *args: None)
 
@@ -666,7 +668,8 @@ def test_worker_real_git_push_to_disposable_bare_remote(tmp_path, monkeypatch, i
                 }
             )
 
-    worker.publish(
+    publish(
+        worker,
         {
             "context": spec()
             | {

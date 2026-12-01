@@ -517,7 +517,6 @@ src/agent_workflow/interfaces/mcp/server.py|inline-import|create_mcp_server|agen
 src/agent_workflow/interfaces/mcp/server.py|inline-import|create_mcp_server|mcp.server.auth.settings.AuthSettings|1
 src/agent_workflow/interfaces/mcp/server.py|inline-import|create_mcp_server|pydantic.AnyHttpUrl|1
 src/agent_workflow/sandbox_state_paths.py|inline-import|_windows_fixed_drive|ctypes|1
-src/agent_workflow/workers/trusted_git/main.py|inline-import|git_auth|base64|1
 """
 LEGACY_R2_AST = tuple(
     (path, rule, symbol, detail, int(occurrence))
@@ -1256,4 +1255,99 @@ def test_dispatch_composition_injects_the_concrete_agent_execution_service():
         and isinstance(node.func, ast.Attribute)
         and node.func.attr in {"execute", "release_engine"}
         for node in ast.walk(tree)
+    )
+
+
+def _trusted_boundary_violations(source, module):
+    prefix = "agent_workflow.workers.trusted_git"
+    allowed = (
+        (
+            prefix + ".application",
+            "agent_workflow.application.exceptions",
+            "agent_workflow.domain.workflow_identity",
+        )
+        if module.startswith(prefix + ".application")
+        else (
+            prefix + ".application",
+            prefix + ".composition",
+            "agent_workflow.application.exceptions",
+        )
+    )
+    found = imports_from_source(source, module.rpartition(".")[0])
+    violations = {
+        name
+        for name in found
+        if name.startswith("agent_workflow")
+        and not any(name == item or name.startswith(item + ".") for item in allowed)
+    }
+    if module == prefix + ".composition":
+        violations = set()
+        for node in ast.walk(ast.parse(source)):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "execute"
+            ):
+                violations.add("composition invokes use case")
+    return violations
+
+
+def test_trusted_worker_typed_application_and_presentation_separation():
+    root = SOURCE / "agent_workflow/workers/trusted_git"
+    for path in [
+        root / "main.py",
+        root / "composition.py",
+        *(root / "application").glob("*.py"),
+    ]:
+        module = ".".join(path.relative_to(SOURCE).with_suffix("").parts)
+        assert not _trusted_boundary_violations(path.read_text(), module), path
+    tree = ast.parse((root / "main.py").read_text())
+    assert (
+        sum(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "execute"
+            for node in ast.walk(tree)
+        )
+        == 2
+    )
+    paths = list(root.rglob("*.py"))
+    modules = {
+        ".".join(path.relative_to(SOURCE).with_suffix("").parts): path for path in paths
+    }
+    edges = {
+        name: imports(path, set(modules)) & modules.keys()
+        for name, path in modules.items()
+    }
+    assert not runtime_dependency_cycles(edges)
+
+
+@pytest.mark.parametrize(
+    "source,module",
+    [
+        (
+            "from agent_workflow.workers.trusted_git.repository import git",
+            "application.prepare",
+        ),
+        (
+            "from agent_workflow.workers.trusted_git.app_auth import GitHubApp",
+            "application.publish",
+        ),
+        (
+            "from agent_workflow.workers.trusted_git.main import main",
+            "application.contracts",
+        ),
+        ("from agent_workflow.workers.trusted_git import repository", "main"),
+        (
+            "from agent_workflow.workers.trusted_git.composition import create_prepare",
+            "application.prepare",
+        ),
+        ("def run(case):\n    case.execute(request)", "composition"),
+    ],
+)
+def test_trusted_worker_separation_detects_forbidden_dependencies_and_orchestration(
+    source, module
+):
+    assert _trusted_boundary_violations(
+        source, "agent_workflow.workers.trusted_git." + module
     )

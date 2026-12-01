@@ -8,6 +8,7 @@ publication intent, real GitHub races, or atomicity across local storage and Git
 from __future__ import annotations
 
 import pytest
+from test_trusted_git_boundary import prepare, publish
 
 from agent_workflow.application.exceptions import (
     RuntimeAdmissionError,
@@ -32,12 +33,12 @@ def test_publish_uncertainty_never_emits_success_receipt(
     ambiguous_step,
 ):
     """Lost push/POST/PATCH response cannot become a trusted result.json."""
-    import agent_workflow.workers.trusted_git.main as worker
+    import agent_workflow.workers.trusted_git.composition as worker
 
     root = tmp_path
     (root / "repo").mkdir()
     (root / "source").mkdir()
-    monkeypatch.setattr(worker, "ROOT", root)
+    monkeypatch.setattr(worker, "ROOT", root, raising=False)
     monkeypatch.setattr(worker, "snapshot", lambda *args: {})
     monkeypatch.setattr(
         worker,
@@ -93,7 +94,8 @@ def test_publish_uncertainty_never_emits_success_receipt(
             raise RuntimeExecutionError("uncertain PR write response")
 
     with pytest.raises(RuntimeExecutionError, match="uncertain"):
-        worker.publish(
+        publish(
+            worker,
             {
                 "context": {
                     "task_id": "R104",
@@ -128,12 +130,12 @@ def _publish_harness(
     existing_pr=None,
     write_response=None,
 ):
-    import agent_workflow.workers.trusted_git.main as worker
+    import agent_workflow.workers.trusted_git.composition as worker
 
     root = tmp_path
     (root / "repo").mkdir()
     (root / "source").mkdir()
-    monkeypatch.setattr(worker, "ROOT", root)
+    monkeypatch.setattr(worker, "ROOT", root, raising=False)
     monkeypatch.setattr(worker, "snapshot", lambda *_args: {})
     monkeypatch.setattr(
         worker,
@@ -201,7 +203,7 @@ def _publish_harness(
 
 
 def test_git_auth_failure_is_sanitized_runtime_execution_error(monkeypatch, tmp_path):
-    import agent_workflow.workers.trusted_git.main as worker
+    import agent_workflow.workers.trusted_git.repository as worker
 
     class App:
         def token(self):
@@ -220,9 +222,9 @@ def test_git_auth_failure_is_sanitized_runtime_execution_error(monkeypatch, tmp_
 
 
 def test_prepare_rejects_remote_move_as_contract_error(monkeypatch, tmp_path):
-    import agent_workflow.workers.trusted_git.main as worker
+    import agent_workflow.workers.trusted_git.composition as worker
 
-    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(worker, "ROOT", tmp_path, raising=False)
     calls = []
 
     def fake_git(_repo, *args):
@@ -235,9 +237,14 @@ def test_prepare_rejects_remote_move_as_contract_error(monkeypatch, tmp_path):
     from unittest.mock import Mock
 
     with pytest.raises(RuntimeContractError, match="remote moved"):
-        worker.prepare(
+        prepare(
+            worker,
             {
-                "context": {"branch": BRANCH, "base_sha": BASE},
+                "context": {
+                    "repository": REPOSITORY,
+                    "branch": BRANCH,
+                    "base_sha": BASE,
+                },
                 "input_sha": BASE,
             },
             Mock(),
@@ -268,7 +275,7 @@ def test_main_rejects_unapproved_repository_or_branch_before_auth(monkeypatch, c
     monkeypatch.setattr(sys, "argv", ["trusted_git", "prepare"])
     monkeypatch.setattr(
         worker,
-        "GitHubApp",
+        "worker_scope",
         lambda *_args: pytest.fail("unauthorized request reached credential setup"),
     )
     with pytest.raises(
@@ -283,7 +290,7 @@ def test_publish_rejects_unauthorized_handoff_before_git_or_api_effects(
     worker, app, data, git_calls, api_calls = _publish_harness(tmp_path, monkeypatch)
     data["context"]["context_paths"] = []
     with pytest.raises(RuntimeAdmissionError, match="unauthorized handoff path"):
-        worker.publish(data, app)
+        publish(worker, data, app)
     assert git_calls == []
     assert api_calls == []
     assert not (tmp_path / "result.json").exists()
@@ -327,7 +334,7 @@ def test_publish_rejects_staged_content_mismatch_before_commit_or_push(
         else "staged content differs"
     )
     with pytest.raises(RuntimeContractError, match=expected):
-        worker.publish(data, app)
+        publish(worker, data, app)
     assert not any("commit" in args for args in git_calls)
     assert not any(args[0] == "push" for args in git_calls)
     assert api_calls == []
@@ -362,7 +369,7 @@ def test_publish_rejects_untrusted_pr_attribution_without_receipt(
         else "PR attribution mismatch"
     )
     with pytest.raises(RuntimeContractError, match=expected):
-        worker.publish(data, app)
+        publish(worker, data, app)
     assert sum(args[0] == "push" for args in git_calls) == (
         0 if failure == "existing-pr" else 1
     )
@@ -393,7 +400,7 @@ def test_pr_creator_identity_mismatch_fails_closed(
         tmp_path, monkeypatch, existing_pr=[pr] if existing else [], write_response=pr
     )
     with pytest.raises(RuntimeContractError):
-        worker.publish(data, app)
+        publish(worker, data, app)
     assert sum(args[0] == "push" for args in git_calls) == (0 if existing else 1)
     assert not (tmp_path / "result.json").exists()
     assert [method for method, *_ in api_calls if method in {"POST", "PATCH"}] == (
@@ -412,7 +419,7 @@ def test_matching_pr_creator_produces_receipt(monkeypatch, tmp_path, existing):
     worker, app, data, _, calls = _publish_harness(
         tmp_path, monkeypatch, existing_pr=[pr] if existing else [], write_response=pr
     )
-    worker.publish(data, app)
+    publish(worker, data, app)
     assert (tmp_path / "result.json").exists()
     assert [method for method, *_ in calls if method in {"POST", "PATCH"}] == (
         ["PATCH"] if existing else ["POST"]
@@ -435,7 +442,7 @@ def test_malformed_selection_rejected_before_push(monkeypatch, tmp_path, bad):
     worker, app, data, git_calls, calls = _publish_harness(tmp_path, monkeypatch)
     app.api = lambda *args: calls.append(args) or bad
     with pytest.raises(RuntimeContractError):
-        worker.publish(data, app)
+        publish(worker, data, app)
     assert not any("commit" in call or call[0] == "push" for call in git_calls)
     assert all(call[0] == "GET" for call in calls)
     assert not (tmp_path / "result.json").exists()
@@ -458,7 +465,7 @@ def test_foreign_or_invalid_selection_rejected_before_push(
     worker, app, data, git_calls, calls = _publish_harness(tmp_path, monkeypatch)
     app.api = lambda *args: calls.append(args) or [_selected_pr() | {field: value}]
     with pytest.raises(RuntimeContractError):
-        worker.publish(data, app)
+        publish(worker, data, app)
     assert not any("commit" in call or call[0] == "push" for call in git_calls)
     assert all(call[0] == "GET" for call in calls)
     assert not (tmp_path / "result.json").exists()
@@ -470,7 +477,7 @@ def test_missing_corrective_pr_rejected_before_push(monkeypatch, tmp_path):
     )
     data["input_sha"] = "c" * 40
     with pytest.raises(RuntimeContractError, match="missing corrective"):
-        worker.publish(data, app)
+        publish(worker, data, app)
     assert not any("commit" in call or call[0] == "push" for call in git_calls)
     assert all(call[0] == "GET" for call in calls)
     assert not (tmp_path / "result.json").exists()
@@ -496,7 +503,7 @@ def test_changed_selection_after_push_has_no_pr_write(
     responses = iter([before, after])
     app.api = lambda *args: calls.append(args) or next(responses)
     with pytest.raises(RuntimeContractError):
-        worker.publish(data, app)
+        publish(worker, data, app)
     assert sum(call[0] == "push" for call in git_calls) == 1
     assert all(call[0] == "GET" for call in calls)
     assert not (tmp_path / "result.json").exists()
@@ -508,7 +515,7 @@ def test_corrective_same_identity_updates_same_pr(monkeypatch, tmp_path):
         tmp_path, monkeypatch, existing_pr=[pr], write_response=pr
     )
     data["input_sha"] = "c" * 40
-    worker.publish(data, app)
+    publish(worker, data, app)
     assert sum(call[0] == "push" for call in git_calls) == 1
     assert [call[0] for call in calls] == ["GET", "GET", "PATCH"]
     assert (tmp_path / "result.json").exists()
@@ -520,7 +527,7 @@ def test_patch_response_must_match_selected_number(monkeypatch, tmp_path):
         tmp_path, monkeypatch, existing_pr=[pr], write_response=pr | {"number": 8}
     )
     with pytest.raises(RuntimeContractError, match="PR attribution mismatch"):
-        worker.publish(data, app)
+        publish(worker, data, app)
     assert sum(call[0] == "push" for call in git_calls) == 1
     assert [call[0] for call in calls] == ["GET", "GET", "PATCH"]
     assert not (tmp_path / "result.json").exists()
@@ -549,9 +556,12 @@ def test_missing_pr_with_current_head_or_correction_evidence_fails_before_commit
     data["context"].update(assignment)
     assert data["input_sha"] == data["context"]["base_sha"]
     with pytest.raises(RuntimeContractError, match="missing corrective PR"):
-        worker.publish(data, app)
+        publish(worker, data, app)
     assert not any("commit" in call or call[0] == "push" for call in git_calls)
-    assert [call[0] for call in calls] == ["GET"]
+    # Malformed boolean rounds now fail at decoding, before even PR reads.
+    assert [call[0] for call in calls] == (
+        [] if type(assignment.get("completed_review_rounds")) is bool else ["GET"]
+    )
     assert not (tmp_path / "result.json").exists()
 
 
@@ -580,7 +590,7 @@ def test_pr_write_response_requires_positive_number_and_canonical_matching_url(
         write_response=response,
     )
     with pytest.raises(RuntimeContractError, match="PR attribution mismatch"):
-        worker.publish(data, app)
+        publish(worker, data, app)
     assert sum(call[0] == "push" for call in git_calls) == 1
     assert [call[0] for call in calls] == [
         "GET",
