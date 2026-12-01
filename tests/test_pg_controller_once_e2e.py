@@ -16,6 +16,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session
 from test_agent_runtime import assignment_for
+from test_pg_worker_wiring import _bind_dependencies, compose_postgres_controller
 
 from agent_workflow.app_config import AppConfig
 from agent_workflow.application.dispatch.ports import DispatchClaim
@@ -39,7 +40,6 @@ from agent_workflow.application.task.use_cases.register_task_handoff import (
     RegisterTaskHandoffUseCase,
 )
 from agent_workflow.composition import ci_deps, dispatch_deps, worker_deps
-from agent_workflow.composition.postgres_controller import compose_postgres_controller
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import WorkflowStatus
@@ -64,6 +64,16 @@ DSN = "postgresql+psycopg://user:pass@127.0.0.1/workflow_test"
 PG_CONTROLLER = "agent_workflow.interfaces.cli.controller"
 INPUT = "b" * 40
 HEAD = "c" * 40
+
+
+def _inject_dependencies(monkeypatch, dependencies):
+    original = dispatch_deps.create_dispatch_use_case
+
+    def create(config, factory, *, registry, app_config):
+        use_case = original(config, factory, registry=registry, app_config=app_config)
+        return _bind_dependencies(use_case, config, factory, dependencies, app_config)
+
+    monkeypatch.setattr(dispatch_deps, "create_dispatch_use_case", create)
 
 
 def forbidden(*args, **kwargs):
@@ -224,7 +234,7 @@ def test_pg_once_cli_without_dsn_never_calls_legacy(
 def test_missing_or_invalid_dsn_before_resources(config, monkeypatch, tmp_path, dsn):
     monkeypatch.delenv("PG_RUNTIME_DSN", raising=False)
     monkeypatch.setattr(dispatch_deps.PostgresFactory, "open", forbidden)
-    monkeypatch.setattr(dispatch_deps, "compose_postgres_worker", forbidden)
+    monkeypatch.setattr(dispatch_deps, "create_runtime_adapters", forbidden)
     monkeypatch.setattr(sqlite3, "connect", forbidden)
     monkeypatch.setattr(worker_deps, "SandboxManager", forbidden)
     sqlite_path = tmp_path / "misleading.sqlite"
@@ -262,7 +272,7 @@ def test_missing_or_invalid_dsn_before_resources(config, monkeypatch, tmp_path, 
 )
 def test_unsafe_config_before_resources(config, monkeypatch, unsafe):
     monkeypatch.setattr(dispatch_deps.PostgresFactory, "open", forbidden)
-    monkeypatch.setattr(dispatch_deps, "compose_postgres_worker", forbidden)
+    monkeypatch.setattr(dispatch_deps, "create_runtime_adapters", forbidden)
     if unsafe == "tasks":
         config["tasks"] = ["T"]
     elif unsafe == "app_id":
@@ -329,22 +339,18 @@ def test_pg_validation_never_inspects_sqlite_database(config):
 def test_entrypoint_rejects_uncomposed_handoff_provider_before_leadership(
     config, monkeypatch, offline_factory
 ):
-    dependencies = compose_postgres_controller(
-        offline_factory, identity=DispatchIdentity(1, 2, "fixture-app", 123)
-    )
     acquire = Mock()
     claim = Mock()
-    monkeypatch.setattr(dependencies.leadership, "try_acquire", acquire)
-    monkeypatch.setattr(dependencies.dispatch, "claim", claim)
+    monkeypatch.setattr(dispatch_deps.PostgresLeadershipLock, "try_acquire", acquire)
+    monkeypatch.setattr(dispatch_deps.PostgresDispatchLedger, "claim", claim)
     monkeypatch.setattr(PostgresFactory, "open", lambda _: offline_factory)
+
+    def invalid_handoff(provider, factory):
+        object.__setattr__(provider, "factory", object())
+
     monkeypatch.setattr(
-        dispatch_deps,
-        "compose_postgres_controller",
-        lambda factory, **kwargs: (
-            dependencies if factory is offline_factory else forbidden()
-        ),
+        dispatch_deps.PostgresHandoffProvider, "__init__", invalid_handoff
     )
-    dependencies = replace(dependencies, handoff_provider=object())
 
     with pytest.raises(TypeError, match="composed PostgreSQL handoff provider"):
         run_dispatch(
@@ -431,11 +437,7 @@ def test_single_factory_lazy_worker_and_terminal_order(
     )
     opened = Mock(return_value=factory)
     monkeypatch.setattr(PostgresFactory, "open", opened)
-    monkeypatch.setattr(
-        dispatch_deps,
-        "compose_postgres_controller",
-        lambda borrowed, **kwargs: deps if borrowed is factory else forbidden(),
-    )
+    _inject_dependencies(monkeypatch, deps)
     monkeypatch.setattr(docker_runtime, "_require_engine", forbidden)
     preflight = Mock(wraps=dispatch_deps.validate_dispatch_worker_config)
     monkeypatch.setattr(dispatch_deps, "validate_dispatch_worker_config", preflight)
@@ -447,9 +449,9 @@ def test_single_factory_lazy_worker_and_terminal_order(
     monkeypatch.setattr(AppConfig, "from_env", forbidden)
     monkeypatch.setenv("WFC_SANDBOX_STATE_DIR", "relative-ambient")
 
-    def compose(cfg, service, borrowed, leadership_guard, *, app_config):
+    def compose(cfg, dispatch, leadership, leadership_guard, *, app_config):
         assert app_config is app
-        assert borrowed is deps and service is deps.handoff_provider
+        assert dispatch is deps.dispatch and leadership is deps.leadership
         assert cfg is config
         leadership_guard()
         events.append("compose_worker")
@@ -480,7 +482,7 @@ def test_single_factory_lazy_worker_and_terminal_order(
 
     monkeypatch.setattr(AgentExecutionService, "_execute_phases", execute_phases)
     worker = Mock(side_effect=compose)
-    monkeypatch.setattr(dispatch_deps, "compose_postgres_worker", worker)
+    monkeypatch.setattr(dispatch_deps, "create_runtime_adapters", worker)
     monkeypatch.setattr(PostgresFactory, "__init__", forbidden)
     if outcome == "leadership_lost_after_assignment":
         with pytest.raises(PermissionError, match="reconcile in-flight work"):
@@ -645,9 +647,7 @@ def test_pg_once_runs_native_dev_stages(
         factory, identity=DispatchIdentity(*dev_identity)
     )
     monkeypatch.setattr(PostgresFactory, "open", Mock(return_value=factory))
-    monkeypatch.setattr(
-        dispatch_deps, "compose_postgres_controller", Mock(return_value=deps)
-    )
+    _inject_dependencies(monkeypatch, deps)
     claim_task = Mock(return_value=claim)
     events = Mock()
     held = True

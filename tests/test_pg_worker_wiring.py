@@ -2,7 +2,7 @@
 
 import sqlite3
 from contextlib import nullcontext
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 from sqlalchemy import create_engine
 from test_agent_runtime import assignment_for
+from test_pg_controller_composition import _compose
 from test_runtime_plugins import FakePlugin
 
 from agent_workflow.app_config import AppConfig
@@ -21,8 +22,6 @@ from agent_workflow.application.runtime.services.agent_execution import (
 )
 from agent_workflow.composition import ci_deps, dispatch_deps, worker_deps
 from agent_workflow.composition.ci_deps import PostgresCiWriteScope
-from agent_workflow.composition.postgres_controller import compose_postgres_controller
-from agent_workflow.composition.worker_deps import compose_postgres_worker
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.workflow_identity import REPOSITORY
@@ -42,6 +41,37 @@ DISPATCH = "a" * 32
 INPUT = "b" * 40
 HEAD = "c" * 40
 CLAIM = {"dispatch_id": DISPATCH, "task_id": "T", "input_sha": INPUT, "round_number": 0}
+
+
+@dataclass(frozen=True)
+class FixtureDependencies:
+    handoff_provider: object
+    dispatch: object
+    ci_tracking: object
+    ci_write_scope: object
+    ci_factory: object
+    leadership: object
+
+
+def compose_postgres_controller(factory, *, identity):
+    return FixtureDependencies(**vars(_compose(factory, identity=identity)))
+
+
+def compose_postgres_worker(
+    config, service, dependencies, leadership_guard, *, app_config
+):
+    return dispatch_deps._create_runtime_adapters(
+        config,
+        dependencies.ci_factory,
+        service,
+        dependencies.handoff_provider,
+        dependencies.ci_write_scope,
+        dependencies.ci_tracking,
+        dependencies.dispatch,
+        dependencies.leadership,
+        leadership_guard,
+        app_config=app_config,
+    )
 
 
 @pytest.fixture
@@ -78,18 +108,38 @@ def _codex_registry():
 def _compose_dispatch(
     monkeypatch, config, factory, dependencies, app_config, registry=None
 ):
-    monkeypatch.setattr(
-        dispatch_deps, "compose_postgres_controller", lambda _, **kwargs: dependencies
-    )
     config = {
         "app_id": 1,
         "installation_id": 2,
         "app_slug": "fixture-app",
         "bot_id": 123,
     } | config
-    return dispatch_deps.create_dispatch_use_case(
+    use_case = dispatch_deps.create_dispatch_use_case(
         config, factory, registry=registry or _codex_registry(), app_config=app_config
     )
+    return _bind_dependencies(use_case, config, factory, dependencies, app_config)
+
+
+def _bind_dependencies(use_case, config, factory, dependencies, app_config):
+    use_case._leadership = dependencies.leadership
+    use_case._dispatch = dependencies.dispatch
+    execution = use_case._agent_execution
+    execution._handoff_provider = dependencies.handoff_provider
+    execution._dispatch = dependencies.dispatch
+    execution._ci = dependencies.ci_tracking
+    execution._adapter_factory = partial(
+        dispatch_deps._create_runtime_adapters,
+        config,
+        factory,
+        dependencies.handoff_provider,
+        dependencies.handoff_provider,
+        dependencies.ci_write_scope,
+        dependencies.ci_tracking,
+        dependencies.dispatch,
+        dependencies.leadership,
+        app_config=app_config,
+    )
+    return use_case
 
 
 def test_borrows_exact_dependencies_without_sqlite_or_external_work(

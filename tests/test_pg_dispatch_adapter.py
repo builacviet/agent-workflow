@@ -750,8 +750,9 @@ def test_controller_entrypoint_fake_worker_pg_lifecycle(
     )
     opened = []
     original_open = PostgresFactory.open
-    original_compose = dispatch_deps.compose_postgres_worker
-    original_controller = dispatch_deps.compose_postgres_controller
+    original_compose = dispatch_deps.create_runtime_adapters
+    original_controller = dispatch_deps.create_dispatch_use_case
+    assembled = []
     calls = []
     pins = set()
     dispatch_ids = []
@@ -761,24 +762,28 @@ def test_controller_entrypoint_fake_worker_pg_lifecycle(
         opened.append(factory)
         return factory
 
-    def compose_controller(factory, *, identity):
-        dependencies = original_controller(factory, identity=identity)
+    def compose_controller(config, factory, *, registry, app_config):
+        use_case = original_controller(
+            config, factory, registry=registry, app_config=app_config
+        )
+        assembled.append(use_case)
         if fault == "finish":
             monkeypatch.setattr(
-                dependencies.dispatch,
+                use_case._dispatch,
                 "finish",
                 Mock(side_effect=RuntimeError("uncertain finish")),
             )
-        return dependencies
+        return use_case
 
-    def compose_worker(config, service, deps, leadership_guard, *, app_config):
+    def compose_worker(config, dispatch, leadership, leadership_guard, *, app_config):
         assert app_config is app
         adapters = original_compose(
-            config, service, deps, leadership_guard, app_config=app_config
+            config, dispatch, leadership, leadership_guard, app_config=app_config
         )
         assert adapters.engine.sandbox._fence_dir == app.sandbox_state_dir
-        assert service is deps.handoff_provider
-        assert adapters.engine.dispatch is deps.dispatch
+        assert dispatch is assembled[0]._dispatch
+        assert leadership is assembled[0]._leadership
+        assert adapters.engine.dispatch is dispatch
         host = FakeRuntime(calls)
         host.require_leadership = adapters.engine.require_leadership
         host.validated_result = lambda *_: PublishedResult(
@@ -811,9 +816,9 @@ def test_controller_entrypoint_fake_worker_pg_lifecycle(
             assert asdict(claim) == {**persisted, "identity": identity}
             dispatch_ids.append(claim.dispatch_id)
             assert claim.task_id == task_id
-            assert deps.dispatch.is_pre_launch(claim.dispatch_id)
-            deps.dispatch.retire_pre_launch(claim.dispatch_id)
-            assert not deps.dispatch.is_pre_launch(claim.dispatch_id)
+            assert dispatch.is_pre_launch(claim.dispatch_id)
+            dispatch.retire_pre_launch(claim.dispatch_id)
+            assert not dispatch.is_pre_launch(claim.dispatch_id)
             pins.add(claim.dispatch_id)
             return prepare_stage(claim, context)
 
@@ -822,7 +827,7 @@ def test_controller_entrypoint_fake_worker_pg_lifecycle(
             yield
             if fault == "ownership":
                 # Simulate abrupt session loss after evidence/handoff/CI commit.
-                deps.leadership.release()
+                leadership.release()
 
         def clear(dispatch_id):
             leadership_guard()
@@ -847,10 +852,8 @@ def test_controller_entrypoint_fake_worker_pg_lifecycle(
         return RuntimeAdapters(host, host)
 
     monkeypatch.setattr(dispatch_deps.PostgresFactory, "open", open_factory)
-    monkeypatch.setattr(
-        dispatch_deps, "compose_postgres_controller", compose_controller
-    )
-    monkeypatch.setattr(dispatch_deps, "compose_postgres_worker", compose_worker)
+    monkeypatch.setattr(dispatch_deps, "create_dispatch_use_case", compose_controller)
+    monkeypatch.setattr(dispatch_deps, "create_runtime_adapters", compose_worker)
     monkeypatch.setattr(
         sandbox, "docker_command", lambda *_: pytest.fail("real Docker forbidden")
     )

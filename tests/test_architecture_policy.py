@@ -1174,7 +1174,7 @@ def test_ci_composition_does_not_expose_postgres_state_bundle():
     """CI wiring injects focused operations, never a DB-specific state facade."""
     paths = (
         SOURCE / "agent_workflow" / "composition" / "ci_deps.py",
-        SOURCE / "agent_workflow" / "composition" / "postgres_controller.py",
+        SOURCE / "agent_workflow" / "composition" / "dispatch_deps.py",
         SOURCE / "agent_workflow" / "composition" / "worker_deps.py",
     )
     for path in paths:

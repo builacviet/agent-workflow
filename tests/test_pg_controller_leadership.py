@@ -8,9 +8,6 @@ import pytest
 from agent_workflow.application.dispatch.ports import DispatchClaim
 from agent_workflow.application.dispatch.run_dispatch_pass import RunDispatchPassUseCase
 from agent_workflow.application.exceptions import DispatchCleanupUnconfirmedError
-from agent_workflow.composition.postgres_controller import (
-    ControllerDependencies,
-)
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 
 SHA = "a" * 40
@@ -57,7 +54,7 @@ def fixture(acquired=True):
     assignment = Mock()
     assignment.get_coder_assignment.return_value = ASSIGNMENT.copy()
     execute = Mock(return_value=SimpleNamespace(head_sha=SHA))
-    deps = ControllerDependencies(
+    deps = SimpleNamespace(
         handoff_provider=Mock(),
         dispatch=dispatch,
         ci_tracking=Mock(),
