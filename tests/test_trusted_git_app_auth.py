@@ -342,3 +342,36 @@ def test_prepare_checks_bot_identity_before_git_and_snapshot(
         assert any(call[0] == "snapshot" for call in calls)
         assert (tmp_path / "source").is_dir()
     assert any(endpoint == "/users/" + BOT for _, endpoint, _ in transport.calls)
+
+
+def test_worker_independently_validates_local_credentials_before_authentication(
+    app, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from agent_workflow.workers.trusted_git.infrastructure import app_auth
+
+    client, transport, _ = app
+    validate = Mock(wraps=app_auth.validate_worker_app_credentials)
+    monkeypatch.setattr(app_auth, "validate_worker_app_credentials", validate)
+    worker = GitHubApp(1, 2, client.pem, SLUG, 123, transport=transport)
+    validate.assert_called_once_with(1, 2, client.pem, SLUG, 123)
+    assert worker.pem == client.pem.resolve(strict=True)
+    assert transport.calls == []
+    client.pem.unlink()
+    with pytest.raises(FileNotFoundError):
+        GitHubApp(1, 2, client.pem, SLUG, 123, transport=transport)
+    assert validate.call_count == 2
+    assert transport.calls == []
+
+
+def test_app_verifier_uses_injected_base_without_duplicate_state(app):
+    from agent_workflow.workers.trusted_git.infrastructure.github import GitHubVerifier
+
+    client, transport, _ = app
+    verifier = AppVerifier(client)
+    assert AppVerifier._get is GitHubVerifier._get
+    assert not hasattr(verifier, "app")
+    verifier(REPOSITORY, "codex/test", BASE, HEAD)
+    assert transport.calls[-2][1].endswith("branches/codex%2Ftest")
+    assert transport.calls[-1][1].endswith(f"compare/{BASE}...{HEAD}")

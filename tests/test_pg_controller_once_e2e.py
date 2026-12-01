@@ -337,7 +337,7 @@ def test_invalid_explicit_sandbox_path_fails_before_resources(config, monkeypatc
 def test_pg_validation_never_inspects_sqlite_database(config):
     config["database"] = object()
     dispatch_deps.validate_dispatch_worker_config(
-        config, RuntimeRegistry((CodexCLIPlugin(),)), dispatch_deps.GitHubApp
+        config, RuntimeRegistry((CodexCLIPlugin(),))
     )
 
 
@@ -949,3 +949,128 @@ def test_pg_once_runs_native_dev_stages(
     assert factory._closed
     claim_task.assert_called_once_with({task_id}, 1800, track_pre_launch=True)
     get_assignment.assert_called_once_with(task_id)
+
+
+def test_controller_preflight_does_not_construct_publication_client_or_authenticate(
+    config, monkeypatch
+):
+    from agent_workflow.infrastructure.github.app_token import ControllerAppToken
+    from agent_workflow.infrastructure.github.client import GitHubClient
+    from agent_workflow.infrastructure.runtime import worker_config
+    from agent_workflow.workers.trusted_git.infrastructure import app_auth
+
+    monkeypatch.setattr(app_auth, "GitHubApp", forbidden)
+    monkeypatch.setattr(app_auth, "request_json", forbidden)
+    monkeypatch.setattr(app_auth, "sign_rs256", forbidden)
+    monkeypatch.setattr(ControllerAppToken, "__call__", forbidden)
+    monkeypatch.setattr(GitHubClient, "request_json", forbidden)
+    read_bytes = Path.read_bytes
+
+    def read_nonsecret(path):
+        assert path.suffix != ".pem", "preflight must not read credential contents"
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_nonsecret)
+    validate = Mock(wraps=worker_config.validate_worker_app_credentials)
+    monkeypatch.setattr(worker_config, "validate_worker_app_credentials", validate)
+    worker_config.validate_dispatch_worker_config(
+        config, RuntimeRegistry((CodexCLIPlugin(),))
+    )
+    validate.assert_called_once_with(1, 2, Path(config["pem"]), "fixture-app", 123)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("app_id", True),
+        ("app_id", 0),
+        ("app_id", "1"),
+        ("installation_id", False),
+        ("installation_id", -1),
+        ("bot_id", True),
+        ("bot_id", 0),
+        ("app_slug", None),
+        ("app_slug", ""),
+        ("app_slug", " "),
+        ("app_slug", "Bad-Slug"),
+        ("app_slug", "a" * 101),
+    ],
+)
+def test_controller_preserves_worker_identity_error_mapping_before_resources(
+    config, monkeypatch, field, value
+):
+    monkeypatch.setattr(dispatch_deps.PostgresFactory, "open", forbidden)
+    config[field] = value
+    with pytest.raises(InvalidApplicationRequestError) as error:
+        run_dispatch(
+            config,
+            AppConfig(
+                pg_runtime_dsn=DSN,
+                sandbox_state_dir=Path(config["scratch"]).with_name("fences"),
+            ),
+        )
+    assert str(error.value) == "invalid PostgreSQL dispatch Worker configuration"
+    assert error.value.__suppress_context__
+
+
+@pytest.mark.parametrize("owner", ["worker", "controller"])
+@pytest.mark.parametrize(
+    "location",
+    [
+        "scratch",
+        "worktree",
+        "missing",
+        "same-resolved-key",
+        "forbidden-root",
+        "upper-suffix",
+    ],
+)
+def test_controller_preserves_credential_path_separation_and_error_mapping(
+    config, tmp_path, owner, location
+):
+    if location == "same-resolved-key":
+        path = tmp_path / ".secret" / "alias.pem"
+        path.symlink_to(
+            config["controller_github_app"]["pem"]
+            if owner == "worker"
+            else config["pem"]
+        )
+    else:
+        root = (
+            Path(config["scratch"])
+            if location == "scratch"
+            else Path(config["tasks"]["T"]["worktree"])
+            if location == "worktree"
+            else tmp_path / "Agent_Workflow-private"
+            if location == "forbidden-root"
+            else tmp_path
+        )
+        path = (
+            root
+            / ".secret"
+            / ("other.PEM" if location == "upper-suffix" else "other.pem")
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if location != "missing":
+            path.write_text("synthetic unused key")
+    if owner == "worker":
+        config["pem"] = str(path)
+    else:
+        config["controller_github_app"]["pem"] = str(path)
+    # Controller paths intentionally retain their own rules: uppercase PEM and
+    # independent folders accepted by ControllerAppToken must not become Worker rules.
+    controller_only_allowed = owner == "controller" and location in {
+        "upper-suffix",
+        "forbidden-root",
+    }
+    if controller_only_allowed:
+        dispatch_deps.validate_dispatch_worker_config(
+            config, RuntimeRegistry((CodexCLIPlugin(),))
+        )
+    else:
+        with pytest.raises(InvalidApplicationRequestError) as error:
+            dispatch_deps.validate_dispatch_worker_config(
+                config, RuntimeRegistry((CodexCLIPlugin(),))
+            )
+        assert str(error.value) == "invalid PostgreSQL dispatch Worker configuration"
+        assert error.value.__suppress_context__

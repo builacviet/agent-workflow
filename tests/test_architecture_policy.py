@@ -488,15 +488,13 @@ def test_import_policy_rejects_nested_worker_parent_aliases(source):
     assert any(forbidden("domain", module) for module in modules)
 
 
-def test_import_policy_allows_composition_to_import_worker():
+def test_controller_composition_has_no_worker_imports():
     path = SOURCE / "agent_workflow" / "composition" / "dispatch_deps.py"
     modules = imports(path)
     worker_imports = {
         module for module in modules if module.startswith("agent_workflow.workers")
     }
-    assert (
-        "agent_workflow.workers.trusted_git.infrastructure.app_auth" in worker_imports
-    )
+    assert not worker_imports
     assert area_for(path) == "composition"
     assert all(not forbidden("composition", module) for module in worker_imports)
     assert POLICY["ownership"]["src/agent_workflow/composition/**"] == "composition"
@@ -1354,4 +1352,46 @@ def test_trusted_worker_separation_detects_forbidden_dependencies_and_orchestrat
 ):
     assert _trusted_boundary_violations(
         source, "agent_workflow.workers.trusted_git." + module
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from agent_workflow.workers.trusted_git.infrastructure.app_auth import GitHubApp",
+        "import agent_workflow.workers.trusted_git.infrastructure.app_auth as publication",
+        "from agent_workflow.workers import trusted_git",
+        "from agent_workflow import workers",
+    ],
+)
+def test_controller_worker_dependency_regression_detects_old_imports(source):
+    modules = imports_from_source(source, "agent_workflow.composition")
+    assert any(module.startswith("agent_workflow.workers") for module in modules)
+
+
+def test_controller_local_validation_and_shared_credentials_have_no_worker_dependency():
+    path = SOURCE / "agent_workflow/infrastructure/runtime/worker_config.py"
+    assert not any(
+        module.startswith("agent_workflow.workers") for module in imports(path)
+    )
+    tree = ast.parse(path.read_text())
+    validate = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "validate_dispatch_worker_config"
+    )
+    assert [arg.arg for arg in validate.args.args] == ["config", "registry"]
+    assert not any(
+        isinstance(node, ast.ClassDef) and node.name == "_WorkerAppIdentity"
+        for node in tree.body
+    )
+    leaf = SOURCE / "agent_workflow/github_app_credentials.py"
+    assert imports(leaf) <= {"re", "pathlib", "agent_workflow.application.exceptions"}
+    assert not any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr
+        in {"read_bytes", "read_text", "open", "token", "api", "request_json"}
+        for node in ast.walk(ast.parse(leaf.read_text()))
     )

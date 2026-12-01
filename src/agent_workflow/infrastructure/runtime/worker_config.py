@@ -1,20 +1,19 @@
 """Layer: Infrastructure
 Responsibility: Validate local Worker configuration, paths and credential separation.
 Dependencies: Application request and runtime contracts, Domain workflow identity,
-local Worker, runtime and GitHub adapters.
+shared local Worker App credential validation, runtime and Controller GitHub adapters.
 """
 
 import hashlib
 import re
-from collections.abc import Callable
 from pathlib import Path, PurePosixPath
-from typing import Protocol
 
 from agent_workflow.application.exceptions import (
     InvalidApplicationRequestError,
     RuntimeAdmissionError,
 )
 from agent_workflow.domain.workflow_identity import REPOSITORY
+from agent_workflow.github_app_credentials import validate_worker_app_credentials
 from agent_workflow.infrastructure.github.app_token import ControllerAppToken
 from agent_workflow.infrastructure.github.client import GitHubClient
 from agent_workflow.infrastructure.runtime.registry import (
@@ -117,16 +116,9 @@ def validate_config(config: dict, *, require_database: bool = True) -> None:
         raise InvalidApplicationRequestError("invalid timeout")
 
 
-class _WorkerAppIdentity(Protocol):
-    app_id: int
-    installation_id: int
-    pem: Path
-
-
 def validate_dispatch_worker_config(
     config: dict,
     registry: RuntimeRegistry,
-    worker_app: Callable[[int, int, Path, str, int], _WorkerAppIdentity],
 ) -> None:
     """Validate local settings only: no database, Docker or GitHub requests."""
     try:
@@ -138,8 +130,8 @@ def validate_dispatch_worker_config(
             phase="code",
             required_capabilities=frozenset({"workspace-write"}),
         )
-        # Reuse the trusted Worker's credential checks without authenticating.
-        worker = worker_app(
+        # Validate locally, independently of the trusted Worker's publication client.
+        worker_pem = validate_worker_app_credentials(
             config["app_id"],
             config["installation_id"],
             Path(config["pem"]),
@@ -156,9 +148,9 @@ def validate_dispatch_worker_config(
         controller_pem = Path(gate["pem"]).resolve(strict=True)
         if (
             not controller_pem.is_file()
-            or worker.pem == controller_pem
-            or worker.app_id == controller.app_id
-            or worker.installation_id == controller.installation_id
+            or worker_pem == controller_pem
+            or config["app_id"] == controller.app_id
+            or config["installation_id"] == controller.installation_id
         ):
             raise InvalidApplicationRequestError(
                 "separate Controller and Worker credentials required"
@@ -168,7 +160,7 @@ def validate_dispatch_worker_config(
         ]
         if any(
             pem.is_relative_to(root)
-            for pem in (worker.pem, controller_pem)
+            for pem in (worker_pem, controller_pem)
             for root in roots
         ):
             raise InvalidApplicationRequestError(
