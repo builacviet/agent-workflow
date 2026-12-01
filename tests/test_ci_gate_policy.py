@@ -75,15 +75,13 @@ def test_controller_injects_same_policy_without_docker_launch(
         monkeypatch.delenv("WFC_CI_GATE_REQUIRED", raising=False)
     else:
         monkeypatch.setenv("WFC_CI_GATE_REQUIRED", env_value)
-    factory = Mock()
-    dependencies = Mock()
-    dependencies.handoff_provider = dispatch_deps.PostgresHandoffProvider(factory)
-    compose = Mock(return_value=dependencies)
+    factory = object.__new__(PostgresFactory)
+    factory._closed = False
+    factory.get_scoped_session = Mock()
     assignment = Mock()
     launch = Mock(side_effect=AssertionError("composition must not launch Worker"))
-    monkeypatch.setattr(dispatch_deps, "compose_postgres_controller", compose)
     monkeypatch.setattr(dispatch_deps, "GetCoderAssignmentUseCase", assignment)
-    monkeypatch.setattr(dispatch_deps, "compose_postgres_worker", launch)
+    monkeypatch.setattr(dispatch_deps, "create_runtime_adapters", launch)
 
     open_database = Mock(return_value=nullcontext(factory))
     monkeypatch.setattr(PostgresFactory, "open", open_database)
@@ -96,17 +94,16 @@ def test_controller_injects_same_policy_without_docker_launch(
         "app_slug": "fixture-app",
         "bot_id": 123,
     }
-    with dispatch_deps.compose_dispatch_execution(config, AppConfig.from_env()):
-        pass
+    with dispatch_deps.compose_dispatch_execution(
+        config, AppConfig.from_env()
+    ) as use_case:
+        assert use_case._dispatch.identity == DispatchIdentity(1, 2, "fixture-app", 123)
 
     preflight.assert_called_once()
     assert preflight.call_args.args[0] == config
     assert type(preflight.call_args.args[1]) is dispatch_deps.RuntimeRegistry
     open_database.assert_called_once()
     assert open_database.call_args.args[0].ci_gate_required is expected
-    compose.assert_called_once_with(
-        factory, identity=DispatchIdentity(1, 2, "fixture-app", 123)
-    )
     assignment.assert_called_once()
     factory.get_scoped_session.assert_not_called()
     launch.assert_not_called()

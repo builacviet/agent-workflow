@@ -3,24 +3,36 @@ Responsibility: Preflight trusted adapters and scope dependencies for a dispatch
 Dependencies: Application Dispatch and runtime services, PostgreSQL and Worker adapters.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import partial
 
 from agent_workflow.app_config import AppConfig
+from agent_workflow.application.ci.use_cases.track_ci_task import TrackCiTaskUseCase
 from agent_workflow.application.dispatch.run_dispatch_pass import RunDispatchPassUseCase
+from agent_workflow.application.runtime.ports import RuntimeAdapters
 from agent_workflow.application.runtime.services.agent_execution import (
     AgentExecutionService,
 )
 from agent_workflow.application.task.use_cases.get_coder_assignment import (
     GetCoderAssignmentUseCase,
 )
-from agent_workflow.composition.postgres_controller import compose_postgres_controller
+from agent_workflow.composition.ci_deps import PostgresCiWriteScope
 from agent_workflow.composition.review_deps import create_get_review_context_use_case
 from agent_workflow.composition.task_handoff_deps import PostgresHandoffProvider
-from agent_workflow.composition.worker_deps import compose_postgres_worker
+from agent_workflow.composition.worker_deps import create_runtime_adapters
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
-from agent_workflow.infrastructure.database.session_factory import PostgresFactory
+from agent_workflow.infrastructure.database.repositories.dispatch_ledger import (
+    PostgresDispatchLedger,
+)
+from agent_workflow.infrastructure.database.session_factory import (
+    PostgresFactory,
+    PostgresUnavailableError,
+)
+from agent_workflow.infrastructure.postgres_leadership import (
+    LeadershipDomain,
+    PostgresLeadershipLock,
+)
 from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
 from agent_workflow.infrastructure.runtime.registry import (
     RuntimeRegistry,
@@ -67,36 +79,99 @@ def create_dispatch_use_case(
         config["app_slug"],
         config["bot_id"],
     )
-    dependencies = compose_postgres_controller(factory, identity=identity)
-    handoff_provider = dependencies.handoff_provider
+    if not isinstance(factory, PostgresFactory):
+        raise TypeError("an opened PostgresFactory is required")
+    if getattr(factory, "_closed", True):
+        raise PostgresUnavailableError("PostgreSQL factory is closed")
+    ci_scope = PostgresCiWriteScope(factory)
+    handoff_provider = PostgresHandoffProvider(factory)
+    dispatch = PostgresDispatchLedger(
+        factory, role="dev", phase="code", identity=identity
+    )
+    ci_tracking = TrackCiTaskUseCase(ci_scope)
+    leadership = PostgresLeadershipLock(factory, LeadershipDomain.CONTROLLER)
     if (
         type(handoff_provider) is not PostgresHandoffProvider
         or handoff_provider.factory is not factory
     ):
         raise TypeError("Dispatch requires the composed PostgreSQL handoff provider")
+    if (
+        type(ci_scope) is not PostgresCiWriteScope
+        or ci_scope.factory is not factory
+        or not isinstance(ci_tracking, TrackCiTaskUseCase)
+        or ci_tracking._scope is not ci_scope
+    ):
+        raise TypeError("Dispatch requires the composed PostgreSQL CI scope")
     assignment = GetCoderAssignmentUseCase(
         context=create_get_review_context_use_case(factory)
     )
+
     agent_execution = AgentExecutionService(
         adapter_factory=partial(
-            compose_postgres_worker,
+            _create_runtime_adapters,
             config,
+            factory,
             handoff_provider,
-            dependencies,
+            handoff_provider,
+            ci_scope,
+            ci_tracking,
+            dispatch,
+            leadership,
             app_config=app_config,
         ),
         runtime_spec=partial(runtime_spec_from_config, config),
         registry=registry,
         assignment_payload=worker_assignment_payload,
-        dispatch=dependencies.dispatch,
+        dispatch=dispatch,
         handoff_provider=handoff_provider,
-        ci=dependencies.ci_tracking,
+        ci=ci_tracking,
         require_ci_tracking=True,
     )
 
     return RunDispatchPassUseCase(
-        leadership=dependencies.leadership,
-        dispatch=dependencies.dispatch,
+        leadership=leadership,
+        dispatch=dispatch,
         assignment=assignment,
         agent_execution=agent_execution,
+    )
+
+
+def _create_runtime_adapters(
+    config: dict,
+    factory: PostgresFactory,
+    handoff_provider: PostgresHandoffProvider,
+    expected_handoff_provider: PostgresHandoffProvider,
+    ci_scope: PostgresCiWriteScope,
+    ci_tracking: TrackCiTaskUseCase,
+    dispatch: PostgresDispatchLedger,
+    leadership: PostgresLeadershipLock,
+    leadership_guard: Callable[[], None],
+    *,
+    app_config: AppConfig,
+) -> RuntimeAdapters:
+    if (
+        type(handoff_provider) is not PostgresHandoffProvider
+        or handoff_provider is not expected_handoff_provider
+    ):
+        raise TypeError("Worker requires the composed PostgreSQL handoff provider")
+    if (
+        type(ci_scope) is not PostgresCiWriteScope
+        or not isinstance(ci_tracking, TrackCiTaskUseCase)
+        or ci_tracking._scope is not ci_scope
+        or not isinstance(factory, PostgresFactory)
+    ):
+        raise TypeError(
+            "Worker requires PostgreSQL dispatch, CI state and Controller guard"
+        )
+    if (
+        handoff_provider.factory is not factory
+        or ci_scope.factory is not factory
+        or (
+            isinstance(dispatch, PostgresDispatchLedger)
+            and dispatch.factory is not factory
+        )
+    ):
+        raise TypeError("Worker dependencies must share the open Controller factory")
+    return create_runtime_adapters(
+        config, dispatch, leadership, leadership_guard, app_config=app_config
     )
