@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from agent_workflow.app_config import AppConfig  # noqa: E402
 from agent_workflow.application.dispatch.ports import DispatchClaim  # noqa: E402
 from agent_workflow.application.exceptions import RuntimeExecutionError  # noqa: E402
+from agent_workflow.domain.dispatch.identity import DispatchIdentity  # noqa: E402
 from agent_workflow.domain.exceptions import BusinessRuleError  # noqa: E402
 from agent_workflow.infrastructure.runtime.docker_runtime import DockerRuntime  # noqa: E402
 from agent_workflow.infrastructure.runtime.sandbox import SandboxManager  # noqa: E402
@@ -73,7 +74,14 @@ def main() -> None:
         leadership_guard=lambda: True,
         sandbox=SandboxManager(AppConfig.from_env().sandbox_state_dir),
     )
-    claim = DispatchClaim(uuid.uuid4().hex, "SMOKE", "0" * 40, time.time() + 120, 0)
+    claim = DispatchClaim(
+        uuid.uuid4().hex,
+        "SMOKE",
+        "0" * 40,
+        time.time() + 120,
+        0,
+        identity=DispatchIdentity(1, 2, "fixture-app", 123),
+    )
     try:
         print(runtime.run_stage(claim, stage, "probe").decode(), flush=True)
         runtime.stop(claim.dispatch_id)
@@ -86,7 +94,14 @@ def main() -> None:
     (timeout_stage / "test_timeout.py").write_text(
         "def test_sleep():\n    import time\n    time.sleep(30)\n"
     )
-    claim = DispatchClaim(uuid.uuid4().hex, "SMOKE", "0" * 40, time.time() + 3, 0)
+    claim = DispatchClaim(
+        uuid.uuid4().hex,
+        "SMOKE",
+        "0" * 40,
+        time.time() + 3,
+        0,
+        identity=DispatchIdentity(1, 2, "fixture-app", 123),
+    )
     started = time.monotonic()
     try:
         try:

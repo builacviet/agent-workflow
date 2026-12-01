@@ -40,6 +40,7 @@ from agent_workflow.application.task.use_cases.register_task_handoff import (
 )
 from agent_workflow.composition import ci_deps, dispatch_deps, worker_deps
 from agent_workflow.composition.postgres_controller import compose_postgres_controller
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.workflow_identity import REPOSITORY
@@ -328,7 +329,9 @@ def test_pg_validation_never_inspects_sqlite_database(config):
 def test_entrypoint_rejects_uncomposed_handoff_provider_before_leadership(
     config, monkeypatch, offline_factory
 ):
-    dependencies = compose_postgres_controller(offline_factory)
+    dependencies = compose_postgres_controller(
+        offline_factory, identity=DispatchIdentity(1, 2, "fixture-app", 123)
+    )
     acquire = Mock()
     claim = Mock()
     monkeypatch.setattr(dependencies.leadership, "try_acquire", acquire)
@@ -337,7 +340,9 @@ def test_entrypoint_rejects_uncomposed_handoff_provider_before_leadership(
     monkeypatch.setattr(
         dispatch_deps,
         "compose_postgres_controller",
-        lambda factory: dependencies if factory is offline_factory else forbidden(),
+        lambda factory, **kwargs: (
+            dependencies if factory is offline_factory else forbidden()
+        ),
     )
     dependencies = replace(dependencies, handoff_provider=object())
 
@@ -373,7 +378,9 @@ def test_single_factory_lazy_worker_and_terminal_order(
     config, monkeypatch, outcome, offline_factory
 ):
     factory = offline_factory
-    deps = compose_postgres_controller(factory)
+    deps = compose_postgres_controller(
+        factory, identity=DispatchIdentity(1, 2, "fixture-app", 123)
+    )
     events = []
     held = True
     claim = DispatchClaim(
@@ -382,6 +389,7 @@ def test_single_factory_lazy_worker_and_terminal_order(
         input_sha=INPUT,
         round_number=0,
         deadline=9999999999.0,
+        identity=DispatchIdentity(1, 2, "fixture-app", 123),
     )
     context = {
         "task_id": "T",
@@ -426,7 +434,7 @@ def test_single_factory_lazy_worker_and_terminal_order(
     monkeypatch.setattr(
         dispatch_deps,
         "compose_postgres_controller",
-        lambda borrowed: deps if borrowed is factory else forbidden(),
+        lambda borrowed, **kwargs: deps if borrowed is factory else forbidden(),
     )
     monkeypatch.setattr(docker_runtime, "_require_engine", forbidden)
     preflight = Mock(wraps=dispatch_deps.validate_dispatch_worker_config)
@@ -580,6 +588,7 @@ def test_pg_once_runs_native_dev_stages(
         input_sha=base_sha,
         round_number=0,
         deadline=docker_runtime.time.time() + 120,
+        identity=DispatchIdentity(1, 2, "fixture-app", 123),
     )
     context_paths = (handoff_path, "src/value.txt")
     snapshot = GetReviewContextOutput(
@@ -613,7 +622,9 @@ def test_pg_once_runs_native_dev_stages(
     assert worker_assignment_payload(projection["details"]) == assignment
 
     factory = offline_factory
-    deps = compose_postgres_controller(factory)
+    deps = compose_postgres_controller(
+        factory, identity=DispatchIdentity(1, 2, "fixture-app", 123)
+    )
     monkeypatch.setattr(PostgresFactory, "open", Mock(return_value=factory))
     monkeypatch.setattr(
         dispatch_deps, "compose_postgres_controller", Mock(return_value=deps)

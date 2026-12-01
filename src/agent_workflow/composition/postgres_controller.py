@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from agent_workflow.application.ci.use_cases.track_ci_task import TrackCiTaskUseCase
 from agent_workflow.composition.ci_deps import PostgresCiWriteScope
 from agent_workflow.composition.task_handoff_deps import PostgresHandoffProvider
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.infrastructure.database.repositories.dispatch_ledger import (
     PostgresDispatchLedger,
 )
@@ -31,7 +32,9 @@ class ControllerDependencies:
     leadership: PostgresLeadershipLock
 
 
-def compose_postgres_controller(factory: PostgresFactory) -> ControllerDependencies:
+def compose_postgres_controller(
+    factory: PostgresFactory, *, identity: DispatchIdentity
+) -> ControllerDependencies:
     """Borrow an already opened factory; the caller retains its entire lifetime.
 
     Only adapter and lock handles are constructed. In particular, no advisory
@@ -45,7 +48,9 @@ def compose_postgres_controller(factory: PostgresFactory) -> ControllerDependenc
     ci_write_scope = PostgresCiWriteScope(factory)
     return ControllerDependencies(
         handoff_provider=PostgresHandoffProvider(factory),
-        dispatch=PostgresDispatchLedger(factory, role="dev", phase="code"),
+        dispatch=PostgresDispatchLedger(
+            factory, role="dev", phase="code", identity=identity
+        ),
         ci_tracking=TrackCiTaskUseCase(ci_write_scope),
         ci_write_scope=ci_write_scope,
         ci_factory=factory,

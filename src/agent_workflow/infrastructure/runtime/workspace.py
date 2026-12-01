@@ -16,7 +16,8 @@ from agent_workflow.application.dispatch.ports import DispatchClaim
 from agent_workflow.application.exceptions import RuntimeContractError
 from agent_workflow.application.runtime.ports import PublishedResult, WorkerEnvelope
 from agent_workflow.budget import check_deadline
-from agent_workflow.domain.exceptions import DomainError
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
+from agent_workflow.domain.exceptions import BusinessRuleError, DomainError
 from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
 
 GENERATED = {".pytest_cache", "__pycache__"}
@@ -91,6 +92,19 @@ class RuntimeWorkspace:
     def prepare_stage(
         self, claim: DispatchClaim, context: dict
     ) -> tuple[Path, WorkerEnvelope]:
+        try:
+            configured = DispatchIdentity(
+                self.config["app_id"],
+                self.config["installation_id"],
+                self.config["app_slug"],
+                self.config["bot_id"],
+            )
+        except (KeyError, BusinessRuleError):
+            raise RuntimeContractError("invalid configured dispatch identity") from None
+        if type(claim.identity) is not DispatchIdentity or configured != claim.identity:
+            raise RuntimeContractError(
+                "configured dispatch identity differs from claim"
+            )
         task = self.config["tasks"][context["task_id"]]
         stage = Path(task["worktree"]) / ".runtime" / "dispatch" / claim.dispatch_id
         root = Path(task["worktree"]).resolve(strict=True)
@@ -109,10 +123,10 @@ class RuntimeWorkspace:
             "deadline": claim.deadline,
             "write_paths": task["write_paths"],
             "handoff_path": task["handoff_path"],
-            "app_id": self.config["app_id"],
-            "installation_id": self.config["installation_id"],
-            "app_slug": self.config["app_slug"],
-            "bot_id": self.config["bot_id"],
+            "app_id": claim.identity.app_id,
+            "installation_id": claim.identity.installation_id,
+            "app_slug": claim.identity.app_slug,
+            "bot_id": claim.identity.bot_id,
         }
         return stage, envelope
 

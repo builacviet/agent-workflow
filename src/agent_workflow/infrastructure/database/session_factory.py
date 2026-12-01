@@ -22,7 +22,7 @@ from agent_workflow.observability.correlation import (
 )
 
 CONNECT_TIMEOUT_SECONDS = 5
-EXPECTED_REVISION = "pg02d_webhook_digest"
+EXPECTED_REVISION = "pg02e_dispatch_identity"
 _CORRELATION_COMMENT = re.compile(
     r"\A(?:/\* correlation_id=[A-Za-z0-9_-]{1,128} \*/ )+"
 )

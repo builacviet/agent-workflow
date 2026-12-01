@@ -26,6 +26,7 @@ from agent_workflow.application.runtime.services.agent_execution import (
 from agent_workflow.application.task.use_cases.register_task_handoff import (
     RegisterTaskHandoffUseCase,
 )
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.infrastructure.runtime import docker_runtime, sandbox
 from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
@@ -99,6 +100,7 @@ class BoundaryLedger:
             input_sha=task["current_head_sha"] or task["base_sha"],
             round_number=task["completed_review_rounds"],
             deadline=time.time() + timeout,
+            identity=DispatchIdentity(1, 2, "fixture-app", 123),
         )
         self.slot = (claim.dispatch_id, "ACTIVE", task_id)
         self.pre_launch = track_pre_launch
@@ -755,7 +757,12 @@ def test_network_disabled_test_launch_overrides_proxy_defaults(
     assert (
         runtime.run_stage(
             DispatchClaim(
-                dispatch, "TEST", "a" * 40, docker_runtime.time.time() + 30, 0
+                dispatch,
+                "TEST",
+                "a" * 40,
+                docker_runtime.time.time() + 30,
+                0,
+                identity=DispatchIdentity(1, 2, "fixture-app", 123),
             ),
             tmp_path,
             "test",

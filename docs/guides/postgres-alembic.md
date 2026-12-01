@@ -1,12 +1,12 @@
 # PostgreSQL + Alembic — current operator boundary and historical V1-PG-01 design
 
-**Current verified source (2026-11-20):** `main@70b333be08d87a90190cdb06cdde0a9b1cb635f3` after merged PR #98. **Required PostgreSQL head for `PostgresFactory`: `pg02d_webhook_digest`**, not `pg01_baseline` or `pg02c_agent_dispatch`. Local admin and feature-specific Task/Review adapters are now PostgreSQL-first; **this does not mean root Compose or production E2E has been cut over**. The earlier PG01/PG02 preparation narrative below is preserved as historical design evidence, not an instruction to regress to older migrations.
+**Required PostgreSQL head for `PostgresFactory`: `pg02e_dispatch_identity`**, not an earlier revision. Local admin and feature-specific Task/Review adapters are now PostgreSQL-first; **this does not mean root Compose or production E2E has been cut over**. The earlier PG01/PG02 preparation narrative below is preserved as historical design evidence, not an instruction to regress to older migrations.
 
 ## Why a new implementation?
 
 Legacy Draft PR #39 was closed without merge. This branch starts from main after PR #47. The Owner-supplied migration archive contains a Flask-Migrate/Alembic example. Its revisioned upgrade/downgrade pattern is useful, but the Flask runtime and its unrelated business tables are not used.
 
-PostgreSQL schema changes are managed exclusively by **standalone Alembic**. The existing SQLite `schema_migrations` registry is retained only for the existing SQLite adapters until a separately approved cutover; it is not copied to PostgreSQL. The original baseline is revision `pg01_baseline` and requires a clean `public` schema rather than adopting unknown tables. The forward `pg02c_agent_dispatch` migration renames PostgreSQL Dev dispatch and evidence tables; `pg02d_webhook_digest` then enforces webhook inbox body-digest uniqueness. The runtime factory expects the **current exact head** `pg02d_webhook_digest` on this verified source baseline. Do not pin deployment/test setup to an earlier revision.
+PostgreSQL schema changes are managed exclusively by **standalone Alembic**. The existing SQLite `schema_migrations` registry is retained only for the existing SQLite adapters until a separately approved cutover; it is not copied to PostgreSQL. The original baseline is revision `pg01_baseline` and requires a clean `public` schema rather than adopting unknown tables. The forward `pg02c_agent_dispatch` migration renames PostgreSQL Dev dispatch and evidence tables; `pg02d_webhook_digest` then enforces webhook inbox body-digest uniqueness. `pg02e_dispatch_identity` adds four nullable dispatch identity columns and a shape constraint, preserving legacy rows without backfill. The runtime factory expects the **current exact head** `pg02e_dispatch_identity`. Do not pin deployment/test setup to an earlier revision.
 
 ## Operator setup on an EMPTY PostgreSQL database
 
@@ -42,3 +42,5 @@ GitHub Actions runs disposable PostgreSQL 16 migration and development-Compose c
 `python -m alembic -c alembic.ini upgrade head` is the supported reviewed migration command for an authorized **disposable PostgreSQL database**. `PostgresFactory.open(...)` checks revision but does not migrate. The separate **R2-QG-01** target for meaningful `alembic check` requires wiring canonical `Base.metadata` to the Alembic environment and proving ORM schema drift detection; at this baseline the proposed full quality gate is **not yet enforced**. Never claim schema sync from a zero exit code when `target_metadata=None`.
 
 See [current runtime connection guide](postgres-connection.md) and [as-built architecture](../architecture.md) rather than treating old PG01 status paragraphs as today's runtime facts.
+
+Dispatch identity is immutable by application policy: each claim checks all same-task Dev/Code history under the existing claim locks before persisting the selected identity. Legacy unbound history cannot be adopted automatically. The database constraint enforces only the all-null or complete valid shape; it does not prevent privileged database writers from changing a valid identity.

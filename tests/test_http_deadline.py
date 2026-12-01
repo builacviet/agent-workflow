@@ -19,6 +19,7 @@ from agent_workflow.application.exceptions import (
     RuntimeExecutionError,
 )
 from agent_workflow.budget import cleanup_budget, dispatch_budget
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.workers.trusted_git import app_auth
 
 
@@ -151,6 +152,7 @@ def test_trickle_timeout_runs_cleanup_and_blocks_dispatch(loopback):
         round_number=0,
         input_sha=sha,
         deadline=time.time() + 5,
+        identity=DispatchIdentity(1, 2, "fixture-app", 123),
     )
     ports.assignment.get_coder_assignment.return_value = {
         "task_id": task_id,

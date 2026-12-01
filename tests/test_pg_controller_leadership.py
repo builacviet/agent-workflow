@@ -11,6 +11,7 @@ from agent_workflow.application.exceptions import DispatchCleanupUnconfirmedErro
 from agent_workflow.composition.postgres_controller import (
     ControllerDependencies,
 )
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 
 SHA = "a" * 40
 CLAIM = DispatchClaim(
@@ -19,6 +20,7 @@ CLAIM = DispatchClaim(
     round_number=0,
     input_sha=SHA,
     deadline=9999999999.0,
+    identity=DispatchIdentity(1, 2, "fixture-app", 123),
 )
 ASSIGNMENT = {
     "task_id": "T",

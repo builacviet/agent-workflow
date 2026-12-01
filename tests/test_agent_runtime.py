@@ -26,13 +26,21 @@ from agent_workflow.application.runtime.services.agent_execution import (
 from agent_workflow.application.task.use_cases.get_coder_assignment import (
     CoderAssignmentOutput,
 )
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.workflow_identity import REPOSITORY
 from agent_workflow.infrastructure.runtime.worker_payload import (
     worker_assignment_payload,
 )
 
-CLAIM = DispatchClaim("a" * 32, "TASK", "b" * 40, 9_999_999_999, 0)
+CLAIM = DispatchClaim(
+    "a" * 32,
+    "TASK",
+    "b" * 40,
+    9_999_999_999,
+    0,
+    identity=DispatchIdentity(1, 2, "fixture-app", 123),
+)
 CONTEXT = {
     "task_id": CLAIM.task_id,
     "repository": REPOSITORY,
@@ -403,3 +411,51 @@ def test_uncertain_cleanup_is_not_retried():
     with pytest.raises(RuntimeError, match="uncertain stop"):
         run(runtime)
     assert calls == ["stage", "prepare", "stop"]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        (True, 2, "fixture-app", 123),
+        (0, 2, "fixture-app", 123),
+        (2**63, 2, "fixture-app", 123),
+        (1, 2, "bad slug", 123),
+        (1, 2, "x" * 101, 123),
+    ],
+)
+def test_dispatch_identity_rejects_invalid_values(values):
+    from agent_workflow.domain.exceptions import BusinessRuleError
+
+    with pytest.raises(BusinessRuleError):
+        DispatchIdentity(*values)
+
+
+def test_workspace_uses_claim_identity_and_rejects_changed_config(tmp_path):
+    from agent_workflow.application.exceptions import RuntimeContractError
+    from agent_workflow.infrastructure.runtime.workspace import RuntimeWorkspace
+
+    config = {
+        "tasks": {
+            "TASK": {
+                "worktree": str(tmp_path),
+                "write_paths": ["src"],
+                "handoff_path": "handoff.md",
+            }
+        },
+        "app_id": 1,
+        "installation_id": 2,
+        "app_slug": "fixture-app",
+        "bot_id": 123,
+    }
+    workspace = RuntimeWorkspace(config)
+    stage, envelope = workspace.prepare_stage(CLAIM, CONTEXT)
+    assert (
+        envelope["app_id"],
+        envelope["installation_id"],
+        envelope["app_slug"],
+        envelope["bot_id"],
+    ) == (1, 2, "fixture-app", 123)
+    assert stage.exists()
+    config["app_id"] = 4
+    with pytest.raises(RuntimeContractError, match="differs from claim"):
+        workspace.prepare_stage(CLAIM, CONTEXT)

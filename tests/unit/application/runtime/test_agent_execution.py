@@ -32,10 +32,18 @@ from agent_workflow.application.runtime.services.agent_execution import (
 from agent_workflow.application.task.use_cases.get_coder_assignment import (
     CoderAssignmentOutput,
 )
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.workflow_identity import REPOSITORY
 
-CLAIM = DispatchClaim("a" * 32, "TASK", "b" * 40, 9_999_999_999.0, 0)
+CLAIM = DispatchClaim(
+    "a" * 32,
+    "TASK",
+    "b" * 40,
+    9_999_999_999.0,
+    0,
+    identity=DispatchIdentity(1, 2, "fixture-app", 123),
+)
 CONTEXT = {"task_id": "TASK"}
 TASK = ReviewTask(
     task_id=CLAIM.task_id,

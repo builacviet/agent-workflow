@@ -19,6 +19,7 @@ from agent_workflow.composition.postgres_controller import compose_postgres_cont
 from agent_workflow.composition.review_deps import create_get_review_context_use_case
 from agent_workflow.composition.task_handoff_deps import PostgresHandoffProvider
 from agent_workflow.composition.worker_deps import compose_postgres_worker
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.infrastructure.database.session_factory import PostgresFactory
 from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
 from agent_workflow.infrastructure.runtime.registry import (
@@ -60,7 +61,13 @@ def create_dispatch_use_case(
 ) -> RunDispatchPassUseCase:
     if type(registry) is not RuntimeRegistry:
         raise TypeError("Dispatch requires the composed runtime registry")
-    dependencies = compose_postgres_controller(factory)
+    identity = DispatchIdentity(
+        config["app_id"],
+        config["installation_id"],
+        config["app_slug"],
+        config["bot_id"],
+    )
+    dependencies = compose_postgres_controller(factory, identity=identity)
     handoff_provider = dependencies.handoff_provider
     if (
         type(handoff_provider) is not PostgresHandoffProvider

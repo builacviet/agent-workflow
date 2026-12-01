@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from agent_workflow.app_config import AppConfig
 from agent_workflow.composition import dispatch_deps
 from agent_workflow.composition.mcp_deps import review_queue_provider
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.infrastructure.database.session_factory import PostgresFactory
 
 
@@ -89,15 +90,23 @@ def test_controller_injects_same_policy_without_docker_launch(
     preflight = Mock()
     monkeypatch.setattr(dispatch_deps, "validate_dispatch_worker_config", preflight)
 
-    with dispatch_deps.compose_dispatch_execution({}, AppConfig.from_env()):
+    config = {
+        "app_id": 1,
+        "installation_id": 2,
+        "app_slug": "fixture-app",
+        "bot_id": 123,
+    }
+    with dispatch_deps.compose_dispatch_execution(config, AppConfig.from_env()):
         pass
 
     preflight.assert_called_once()
-    assert preflight.call_args.args[0] == {}
+    assert preflight.call_args.args[0] == config
     assert type(preflight.call_args.args[1]) is dispatch_deps.RuntimeRegistry
     open_database.assert_called_once()
     assert open_database.call_args.args[0].ci_gate_required is expected
-    compose.assert_called_once_with(factory)
+    compose.assert_called_once_with(
+        factory, identity=DispatchIdentity(1, 2, "fixture-app", 123)
+    )
     assignment.assert_called_once()
     factory.get_scoped_session.assert_not_called()
     launch.assert_not_called()

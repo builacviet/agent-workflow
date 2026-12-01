@@ -23,6 +23,7 @@ from agent_workflow.composition import ci_deps, dispatch_deps, worker_deps
 from agent_workflow.composition.ci_deps import PostgresCiWriteScope
 from agent_workflow.composition.postgres_controller import compose_postgres_controller
 from agent_workflow.composition.worker_deps import compose_postgres_worker
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.workflow_identity import REPOSITORY
 from agent_workflow.infrastructure.database.repositories.ci_state_repository import (
@@ -50,7 +51,9 @@ def wiring(monkeypatch, tmp_path):
     monkeypatch.setenv("WFC_SANDBOX_STATE_DIR", str(tmp_path / "ambient"))
     monkeypatch.setattr(PostgresFactory, "assert_schema_ready", lambda self: None)
     factory = PostgresFactory(create_engine("postgresql+psycopg://", creator=forbidden))
-    dependencies = compose_postgres_controller(factory)
+    dependencies = compose_postgres_controller(
+        factory, identity=DispatchIdentity(1, 2, "fixture-app", 123)
+    )
     service = dependencies.handoff_provider
     return factory, dependencies, service, app_config
 
@@ -76,8 +79,14 @@ def _compose_dispatch(
     monkeypatch, config, factory, dependencies, app_config, registry=None
 ):
     monkeypatch.setattr(
-        dispatch_deps, "compose_postgres_controller", lambda _: dependencies
+        dispatch_deps, "compose_postgres_controller", lambda _, **kwargs: dependencies
     )
+    config = {
+        "app_id": 1,
+        "installation_id": 2,
+        "app_slug": "fixture-app",
+        "bot_id": 123,
+    } | config
     return dispatch_deps.create_dispatch_use_case(
         config, factory, registry=registry or _codex_registry(), app_config=app_config
     )
@@ -142,7 +151,9 @@ def test_accepts_equivalent_deferred_factory_callable(wiring, monkeypatch):
     open_scope = Mock(return_value=session_scope)
     deferred = partial(open_scope, factory)
     monkeypatch.setattr(factory, "get_scoped_session", deferred)
-    dependencies = compose_postgres_controller(factory)
+    dependencies = compose_postgres_controller(
+        factory, identity=DispatchIdentity(1, 2, "fixture-app", 123)
+    )
     service = dependencies.handoff_provider
 
     adapters = compose_postgres_worker(
@@ -207,7 +218,9 @@ def test_mixed_factories_are_rejected(
     )
     monkeypatch.setattr(factory, "get_scoped_session", forbidden)
     monkeypatch.setattr(other_factory, "get_scoped_session", forbidden)
-    other = compose_postgres_controller(other_factory)
+    other = compose_postgres_controller(
+        other_factory, identity=DispatchIdentity(1, 2, "fixture-app", 123)
+    )
     monkeypatch.setattr(worker_deps, "DockerRuntime", forbidden)
     with pytest.raises(TypeError, match="share the open Controller factory"):
         compose_postgres_worker(
@@ -259,7 +272,8 @@ def test_actual_ci_provider_and_session_binding_are_checked(
 def test_mixed_ci_operations_are_rejected(wiring, foreign):
     _, dependencies, service, app_config = wiring
     other = compose_postgres_controller(
-        PostgresFactory(create_engine("postgresql+psycopg://", creator=forbidden))
+        PostgresFactory(create_engine("postgresql+psycopg://", creator=forbidden)),
+        identity=DispatchIdentity(1, 2, "fixture-app", 123),
     )
     with pytest.raises(TypeError, match="Worker requires"):
         compose_postgres_worker(
@@ -273,7 +287,9 @@ def test_mixed_ci_operations_are_rejected(wiring, foreign):
 
 def test_mismatched_service_wrong_lock_or_closed_factory_rejected(wiring):
     factory, dependencies, service, app_config = wiring
-    other = compose_postgres_controller(factory)
+    other = compose_postgres_controller(
+        factory, identity=DispatchIdentity(1, 2, "fixture-app", 123)
+    )
     unrelated_service = other.handoff_provider
     with pytest.raises(TypeError, match="composed PostgreSQL handoff provider"):
         compose_postgres_worker(
@@ -454,7 +470,11 @@ def test_callback_cannot_authorize_without_the_borrowed_lock(
     )._agent_execution
     monkeypatch.setattr(execution, "_adapter_factory", lambda _guard: adapters)
     monkeypatch.setattr(execution, "_assignment_payload", forbidden)
-    claim = DispatchClaim(**CLAIM, deadline=docker_runtime.time.time() + 60)
+    claim = DispatchClaim(
+        **CLAIM,
+        deadline=docker_runtime.time.time() + 60,
+        identity=DispatchIdentity(1, 2, "fixture-app", 123),
+    )
     context = assignment_for({"task_id": "T", "base_sha": INPUT})
     with pytest.raises(PermissionError):
         execution.execute(claim, context, lambda: None)
@@ -484,7 +504,11 @@ def test_loss_during_engine_admission_leaves_slot_active(
 
         return observe
 
-    claim = DispatchClaim(**CLAIM, deadline=docker_runtime.time.time() + 60)
+    claim = DispatchClaim(
+        **CLAIM,
+        deadline=docker_runtime.time.time() + 60,
+        identity=DispatchIdentity(1, 2, "fixture-app", 123),
+    )
     context = {
         "task_id": "T",
         "status": "AWAITING_HANDOFF",

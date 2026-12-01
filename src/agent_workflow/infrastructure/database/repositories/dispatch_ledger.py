@@ -19,6 +19,7 @@ from agent_workflow.application.exceptions import (
     RuntimeContractError,
 )
 from agent_workflow.budget import check_deadline
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import DispatchStatus, WorkflowStatus
 from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
@@ -52,12 +53,24 @@ def _project_claim(row: AgentDispatch) -> DispatchClaim:
         or isinstance(row.deadline, bool)
     ):
         raise CorruptedPersistenceDataError("invalid persisted dispatch claim")
+    try:
+        identity = DispatchIdentity(
+            row.github_app_id,
+            row.github_installation_id,
+            row.github_app_slug,
+            row.github_bot_id,
+        )
+    except BusinessRuleError:
+        raise CorruptedPersistenceDataError(
+            "invalid persisted dispatch identity"
+        ) from None
     return DispatchClaim(
         dispatch_id=row.dispatch_id,
         task_id=task_id,
         input_sha=input_sha,
         deadline=float(row.deadline),
         round_number=round_number,
+        identity=identity,
     )
 
 
@@ -70,11 +83,15 @@ class PostgresDispatchLedger:
         *,
         role: str,
         phase: str,
+        identity: DispatchIdentity,
         clock: Callable = time.time,
     ):
         if (role, phase) != ("dev", "code"):
             raise RuntimeAdmissionError("unsupported dispatch role or phase")
+        if type(identity) is not DispatchIdentity:
+            raise RuntimeAdmissionError("dispatch identity required")
         self.factory, self.role, self.phase, self.clock = factory, role, phase, clock
+        self.identity = identity
 
     def _locked(self, session: Session, dispatch_id: str):
         return session.execute(
@@ -131,6 +148,28 @@ class PostgresDispatchLedger:
                 sha = task.current_head_sha or task.base_sha
                 validate_sha(sha)
                 round_number = task.completed_review_rounds
+                history = (
+                    session.execute(
+                        select(AgentDispatch).where(
+                            AgentDispatch.task_id == task.task_id,
+                            AgentDispatch.role == self.role,
+                            AgentDispatch.phase == self.phase,
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if not history and (
+                    task.current_head_sha is not None or round_number > 0
+                ):
+                    raise RuntimeAdmissionError(
+                        "corrective dispatch lacks verified identity binding"
+                    )
+                for previous in history:
+                    if _project_claim(previous).identity != self.identity:
+                        raise RuntimeAdmissionError(
+                            "dispatch identity conflicts with task history"
+                        )
                 exists = session.execute(
                     select(AgentDispatch.dispatch_id).where(
                         AgentDispatch.task_id == task.task_id,
@@ -141,6 +180,10 @@ class PostgresDispatchLedger:
                 if exists:
                     continue
                 dispatch = AgentDispatch(
+                    github_app_id=self.identity.app_id,
+                    github_installation_id=self.identity.installation_id,
+                    github_app_slug=self.identity.app_slug,
+                    github_bot_id=self.identity.bot_id,
                     dispatch_id=uuid.uuid4().hex,
                     role=self.role,
                     phase=self.phase,

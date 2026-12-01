@@ -4,6 +4,7 @@ Dependencies: Application dispatch/runtime contracts, dispatch budget and Sandbo
 """
 
 import hashlib
+import json
 import re
 import time
 from collections.abc import Callable, Iterator
@@ -18,6 +19,8 @@ from agent_workflow.application.exceptions import (
 from agent_workflow.application.runtime.dtos import RuntimePlan
 from agent_workflow.application.runtime.ports import IDispatchLaunchState
 from agent_workflow.budget import check_deadline, cleanup_budget, operation_timeout
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
+from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.infrastructure.runtime import sandbox
 from agent_workflow.infrastructure.runtime.sandbox import (
     _DOCKER_HOST,
@@ -244,6 +247,32 @@ class DockerRuntime:
                 "/home/coder:rw,nosuid,nodev,size=128m,uid=10001,gid=10001,mode=0700",
             ]
         if mode in {"prepare", "publish"}:
+            try:
+                configured = DispatchIdentity(
+                    self.config["app_id"],
+                    self.config["installation_id"],
+                    self.config["app_slug"],
+                    self.config["bot_id"],
+                )
+                envelope = json.loads(prompt)
+                bound = DispatchIdentity(
+                    *(
+                        envelope[name]
+                        for name in ("app_id", "installation_id", "app_slug", "bot_id")
+                    )
+                )
+            except (KeyError, TypeError, ValueError, BusinessRuleError):
+                raise RuntimeContractError(
+                    "invalid trusted dispatch identity"
+                ) from None
+            if (
+                type(claim.identity) is not DispatchIdentity
+                or configured != claim.identity
+                or bound != claim.identity
+            ):
+                raise RuntimeContractError(
+                    "trusted dispatch identity differs from claim"
+                )
             key = Path(self.config["pem"]).resolve(strict=True)
             args += [
                 "--mount",

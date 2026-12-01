@@ -12,6 +12,7 @@ from agent_workflow.application.exceptions import (
     RuntimeContractError,
 )
 from agent_workflow.budget import operation_timeout
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
 
 BASE = "a" * 40
@@ -29,6 +30,7 @@ def ports():
         input_sha=HEAD,
         deadline=9_999_999_999.0,
         round_number=1,
+        identity=DispatchIdentity(1, 2, "fixture-app", 123),
     )
     effects.assignment.get_coder_assignment.return_value = {
         "task_id": "T",

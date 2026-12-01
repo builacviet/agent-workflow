@@ -202,6 +202,13 @@ class AgentDispatch(Base):
             "subject_version",
             name="agent_dispatch_identity",
         ),
+        CheckConstraint(
+            "(github_app_id IS NULL AND github_installation_id IS NULL AND github_app_slug IS NULL AND github_bot_id IS NULL) OR "
+            "(github_app_id IS NOT NULL AND github_installation_id IS NOT NULL AND github_app_slug IS NOT NULL AND github_bot_id IS NOT NULL "
+            "AND github_app_id > 0 AND github_installation_id > 0 AND github_bot_id > 0 AND length(github_app_slug) <= 100 "
+            "AND github_app_slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$')",
+            name="dispatch_github_identity_shape",
+        ),
         CheckConstraint("slot = 1", name="dispatch_slot_one"),
         CheckConstraint(
             "status IN ('ACTIVE','BLOCKED','DONE','ACKNOWLEDGED')",
@@ -216,6 +223,10 @@ class AgentDispatch(Base):
             name="agent_dev_identity",
         ),
     )
+    github_app_id: Mapped[int | None] = mapped_column(BigInteger)
+    github_installation_id: Mapped[int | None] = mapped_column(BigInteger)
+    github_app_slug: Mapped[str | None] = mapped_column(Text)
+    github_bot_id: Mapped[int | None] = mapped_column(BigInteger)
     dispatch_id: Mapped[str] = mapped_column(Text, primary_key=True)
     role: Mapped[str] = mapped_column(Text, nullable=False)
     phase: Mapped[str] = mapped_column(Text, nullable=False)
