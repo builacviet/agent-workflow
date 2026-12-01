@@ -180,7 +180,13 @@ def publish(data: dict, app: GitHubApp) -> None:
                 "staged content differs from tested source/handoff"
             )
     selected = select_pr(app, context["branch"])
-    if selected is None and data["input_sha"] != context["base_sha"]:
+    if selected is None and not (
+        context.get("current_head_sha", object()) is None
+        and context.get("status") == "AWAITING_HANDOFF"
+        and type(context.get("completed_review_rounds")) is int
+        and context["completed_review_rounds"] == 0
+        and data["input_sha"] == context["base_sha"]
+    ):
         raise RuntimeContractError("missing corrective PR")
     git(
         repo,
@@ -217,10 +223,10 @@ def publish(data: dict, app: GitHubApp) -> None:
         )
     if (
         not isinstance(pr, dict)
-        or (
-            selected is not None
-            and (type(pr.get("number")) is not int or pr["number"] != selected)
-        )
+        or type(pr.get("number")) is not int
+        or pr["number"] <= 0
+        or (selected is not None and pr["number"] != selected)
+        or pr.get("html_url") != f"https://github.com/{REPOSITORY}/pull/{pr['number']}"
         or pr.get("draft") is not True
         or not isinstance(pr.get("user"), dict)
         or pr.get("user", {}).get("login") != app.bot_login

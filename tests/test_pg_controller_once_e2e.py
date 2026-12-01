@@ -754,6 +754,7 @@ def test_pg_once_runs_native_dev_stages(
         events.draft()
         return {
             "draft": True,
+            "number": 7,
             "user": {"login": github.bot_login, "id": bot_id},
             "html_url": pr_url,
         }

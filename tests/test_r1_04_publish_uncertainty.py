@@ -22,6 +22,7 @@ BASE = "a" * 40
 PUBLISHED = "b" * 40
 BRANCH = "codex/r1-04-uncertain"
 HANDOFF = "docs/handoff.md"
+PR_URL = f"https://github.com/{REPOSITORY}/pull/7"
 
 
 @pytest.mark.parametrize("ambiguous_step", ["push", "post", "patch"])
@@ -100,6 +101,9 @@ def test_publish_uncertainty_never_emits_success_receipt(
                     "branch": BRANCH,
                     "base_sha": BASE,
                     "context_paths": [HANDOFF],
+                    "current_head_sha": None,
+                    "status": "AWAITING_HANDOFF",
+                    "completed_review_rounds": 0,
                 },
                 "input_sha": BASE,
                 "write_paths": ["src", "docs"],
@@ -184,6 +188,9 @@ def _publish_harness(
             "branch": BRANCH,
             "base_sha": BASE,
             "context_paths": [HANDOFF],
+            "current_head_sha": None,
+            "status": "AWAITING_HANDOFF",
+            "completed_review_rounds": 0,
         },
         "input_sha": BASE,
         "write_paths": ["src", "docs"],
@@ -337,7 +344,12 @@ def test_publish_rejects_untrusted_pr_attribution_without_receipt(
         else []
     )
     created = (
-        {"draft": False, "user": {"login": "other-bot[bot]"}, "html_url": "synthetic"}
+        {
+            "draft": False,
+            "number": 7,
+            "user": {"login": "other-bot[bot]"},
+            "html_url": PR_URL,
+        }
         if failure == "created-pr"
         else None
     )
@@ -376,7 +388,7 @@ def test_publish_rejects_untrusted_pr_attribution_without_receipt(
 def test_pr_creator_identity_mismatch_fails_closed(
     monkeypatch, tmp_path, existing, identity
 ):
-    pr = {"draft": True, "number": 7, "user": identity, "html_url": "synthetic"}
+    pr = {"draft": True, "number": 7, "user": identity, "html_url": PR_URL}
     worker, app, data, git_calls, api_calls = _publish_harness(
         tmp_path, monkeypatch, existing_pr=[pr] if existing else [], write_response=pr
     )
@@ -395,7 +407,7 @@ def test_matching_pr_creator_produces_receipt(monkeypatch, tmp_path, existing):
         "draft": True,
         "number": 7,
         "user": {"login": BOT, "id": 123},
-        "html_url": "synthetic",
+        "html_url": PR_URL,
     }
     worker, app, data, _, calls = _publish_harness(
         tmp_path, monkeypatch, existing_pr=[pr] if existing else [], write_response=pr
@@ -414,7 +426,7 @@ def _selected_pr():
         "user": {"login": BOT, "id": 123},
         "head": {"ref": BRANCH, "repo": {"full_name": REPOSITORY}},
         "base": {"ref": "main", "repo": {"full_name": REPOSITORY}},
-        "html_url": "synthetic",
+        "html_url": PR_URL,
     }
 
 
@@ -511,4 +523,68 @@ def test_patch_response_must_match_selected_number(monkeypatch, tmp_path):
         worker.publish(data, app)
     assert sum(call[0] == "push" for call in git_calls) == 1
     assert [call[0] for call in calls] == ["GET", "GET", "PATCH"]
+    assert not (tmp_path / "result.json").exists()
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        {
+            "current_head_sha": BASE,
+            "status": "CHANGES_REQUESTED",
+            "completed_review_rounds": 1,
+        },
+        {"current_head_sha": BASE},
+        {"status": "CHANGES_REQUESTED"},
+        {"completed_review_rounds": 1},
+        {"completed_review_rounds": True},
+    ],
+)
+def test_missing_pr_with_current_head_or_correction_evidence_fails_before_commit(
+    monkeypatch, tmp_path, assignment
+):
+    worker, app, data, git_calls, calls = _publish_harness(
+        tmp_path, monkeypatch, existing_pr=[]
+    )
+    data["context"].update(assignment)
+    assert data["input_sha"] == data["context"]["base_sha"]
+    with pytest.raises(RuntimeContractError, match="missing corrective PR"):
+        worker.publish(data, app)
+    assert not any("commit" in call or call[0] == "push" for call in git_calls)
+    assert [call[0] for call in calls] == ["GET"]
+    assert not (tmp_path / "result.json").exists()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize(
+    "number,url",
+    [
+        (None, PR_URL),
+        (True, PR_URL),
+        (0, PR_URL),
+        (-1, PR_URL),
+        (7, f"https://github.com/{REPOSITORY}/pull/8"),
+        (7, PR_URL + "/"),
+        (7, None),
+    ],
+)
+def test_pr_write_response_requires_positive_number_and_canonical_matching_url(
+    monkeypatch, tmp_path, existing, number, url
+):
+    pr = _selected_pr()
+    response = pr | {"number": number, "html_url": url}
+    worker, app, data, git_calls, calls = _publish_harness(
+        tmp_path,
+        monkeypatch,
+        existing_pr=[pr] if existing else [],
+        write_response=response,
+    )
+    with pytest.raises(RuntimeContractError, match="PR attribution mismatch"):
+        worker.publish(data, app)
+    assert sum(call[0] == "push" for call in git_calls) == 1
+    assert [call[0] for call in calls] == [
+        "GET",
+        "GET",
+        "PATCH" if existing else "POST",
+    ]
     assert not (tmp_path / "result.json").exists()
