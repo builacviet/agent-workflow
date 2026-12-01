@@ -1,9 +1,13 @@
 """Worker-only Git and snapshot validation."""
 
+from __future__ import annotations
+
+import base64
 import os
 import stat
 import subprocess
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 from agent_workflow.application.exceptions import (
     RuntimeAdmissionError,
@@ -11,6 +15,44 @@ from agent_workflow.application.exceptions import (
     RuntimeExecutionError,
 )
 from agent_workflow.budget import check_deadline, operation_timeout
+
+if TYPE_CHECKING:
+    from agent_workflow.workers.trusted_git.app_auth import GitHubApp
+
+
+def git_auth(app: GitHubApp, repo: Path, *args: str) -> bytes:
+    env = dict(os.environ)
+    env.update(
+        {
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+            "GIT_CONFIG_VALUE_0": "Authorization: Basic "
+            + base64.b64encode(("x-access-token:" + app.token()).encode()).decode(),
+        }
+    )
+    try:
+        result = subprocess.run(
+            [
+                "git",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "credential.helper=",
+                "-C",
+                str(repo),
+                *args,
+            ],
+            env=env,
+            capture_output=True,
+            check=True,
+            timeout=operation_timeout(30),
+        ).stdout
+        check_deadline()
+        return result
+    except (OSError, subprocess.SubprocessError):
+        raise RuntimeExecutionError("worker Git operation failed") from None
+
 
 DENIED = {".git", ".secret", ".runtime", ".codex", ".env", "AGENTS.md"}
 GENERATED = {".pytest_cache", "__pycache__"}
