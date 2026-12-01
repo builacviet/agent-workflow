@@ -18,6 +18,7 @@ from agent_workflow.application.ci.use_cases.track_ci_task import TrackCiTaskUse
 from agent_workflow.composition import postgres_controller as composition
 from agent_workflow.composition.ci_deps import PostgresCiWriteScope
 from agent_workflow.composition.task_handoff_deps import PostgresHandoffProvider
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.infrastructure.ci.leadership_scope import PostgresCiLeadershipScope
 from agent_workflow.infrastructure.database.repositories.ci_state_reader import (
     SqlAlchemyCiStateReader,
@@ -78,7 +79,9 @@ def test_composition_borrows_factory_and_builds_only_dispatch_dependencies(monke
         init_lock(lock, lock_factory, domain)
 
     monkeypatch.setattr(PostgresLeadershipLock, "__init__", track_lock)
-    dependencies = composition.compose_postgres_controller(factory)
+    dependencies = composition.compose_postgres_controller(
+        factory, identity=DispatchIdentity(1, 2, "fixture-app", 123)
+    )
 
     assert isinstance(dependencies, composition.ControllerDependencies)
     assert isinstance(dependencies.handoff_provider, PostgresHandoffProvider)
@@ -125,17 +128,23 @@ def test_controller_composition_does_not_expose_obsolete_watcher_path():
 
 def test_invalid_or_closed_factory_fails_without_fallback():
     with pytest.raises(TypeError, match="opened PostgresFactory"):
-        composition.compose_postgres_controller(object())
+        composition.compose_postgres_controller(
+            object(), identity=DispatchIdentity(1, 2, "fixture-app", 123)
+        )
 
     factory = _opened_factory()
     factory.close()
     with pytest.raises(PostgresUnavailableError, match="factory is closed"):
-        composition.compose_postgres_controller(factory)
+        composition.compose_postgres_controller(
+            factory, identity=DispatchIdentity(1, 2, "fixture-app", 123)
+        )
 
 
 def test_borrowed_factory_closure_fails_on_later_use():
     factory = _opened_factory()
-    dependencies = composition.compose_postgres_controller(factory)
+    dependencies = composition.compose_postgres_controller(
+        factory, identity=DispatchIdentity(1, 2, "fixture-app", 123)
+    )
     factory.close()
 
     with pytest.raises(PostgresUnavailableError, match="factory is closed"):
@@ -154,6 +163,8 @@ def test_constructor_failure_does_not_close_borrowed_factory(monkeypatch):
 
     monkeypatch.setattr(composition, "PostgresDispatchLedger", reject)
     with pytest.raises(RuntimeError, match="adapter construction failed"):
-        composition.compose_postgres_controller(factory)
+        composition.compose_postgres_controller(
+            factory, identity=DispatchIdentity(1, 2, "fixture-app", 123)
+        )
     close.assert_not_called()
     assert factory._closed is False

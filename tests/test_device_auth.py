@@ -1,6 +1,7 @@
 """Device auth integration without reading real tokens or calling a model."""
 
 import hashlib
+import json
 import runpy
 import sys
 import time
@@ -12,6 +13,7 @@ import pytest
 
 from agent_workflow.application.dispatch.ports import DispatchClaim
 from agent_workflow.application.runtime.dtos import RuntimeRequest
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
 from agent_workflow.infrastructure.runtime.docker_runtime import DockerRuntime
 from agent_workflow.infrastructure.runtime.registry import (
@@ -37,6 +39,10 @@ def test_only_code_gets_device_auth_mount(tmp_path, monkeypatch, mode):
     pem.write_text("synthetic")
     config = {
         "database": str(tmp_path / "disposable.sqlite3"),
+        "app_id": 1,
+        "installation_id": 2,
+        "app_slug": "fixture-app",
+        "bot_id": 123,
         "image": "fixture",
         "model": "gpt-6-luna",
         "pem": str(pem),
@@ -61,7 +67,14 @@ def test_only_code_gets_device_auth_mount(tmp_path, monkeypatch, mode):
         leadership_guard=lambda: True,
         sandbox=sandbox.SandboxManager(tmp_path / "sandbox-fences"),
     )
-    claim = DispatchClaim("a" * 32, "TASK", "b" * 40, time.time() + 60, 0)
+    claim = DispatchClaim(
+        "a" * 32,
+        "TASK",
+        "b" * 40,
+        time.time() + 60,
+        0,
+        identity=DispatchIdentity(1, 2, "fixture-app", 123),
+    )
     if mode == "code":
         registry = RuntimeRegistry((CodexCLIPlugin(),))
         request = RuntimeRequest(
@@ -74,7 +87,19 @@ def test_only_code_gets_device_auth_mount(tmp_path, monkeypatch, mode):
         )
         runtime.run_code(claim, tmp_path, registry.plan(request), "", None)
     else:
-        runtime.run_stage(claim, tmp_path, mode)
+        runtime.run_stage(
+            claim,
+            tmp_path,
+            mode,
+            json.dumps(
+                {
+                    "app_id": 1,
+                    "installation_id": 2,
+                    "app_slug": "fixture-app",
+                    "bot_id": 123,
+                }
+            ),
+        )
     text = " ".join(calls[0])
     assert ("src=techlead-review-poc_codex_auth" in text) == (mode == "code")
     assert bool(commands) == (mode == "code")
@@ -120,3 +145,47 @@ def test_entry_uses_file_login_without_api_key(tmp_path, monkeypatch, logged_in)
     else:
         assert "Device login missing" in str(result.value)
         assert not calls
+
+
+@pytest.mark.parametrize("mode", ["prepare", "publish"])
+@pytest.mark.parametrize("mismatch", ["config", "envelope", "boolean"])
+def test_trusted_stage_rejects_identity_mismatch_before_launch(
+    tmp_path, monkeypatch, mode, mismatch
+):
+    from agent_workflow.application.exceptions import RuntimeContractError
+    from agent_workflow.infrastructure.runtime import docker_runtime as module
+    from agent_workflow.infrastructure.runtime import sandbox
+
+    config = {
+        "app_id": 1,
+        "installation_id": 2,
+        "app_slug": "fixture-app",
+        "bot_id": 123,
+    }
+    envelope = dict(config)
+    if mismatch == "config":
+        config["app_id"] = 4
+    elif mismatch == "envelope":
+        envelope["bot_id"] = 456
+    else:
+        envelope["app_id"] = True
+    engine = sandbox.SandboxManager(tmp_path / "fences")
+    monkeypatch.setattr(engine, "recovery_engine", lambda _: ("synthetic", "daemon"))
+    monkeypatch.setattr(module, "_assert_selected_host", lambda _: None)
+    monkeypatch.setattr(module, "_assert_daemon", lambda _: None)
+    launch = Mock()
+    monkeypatch.setattr(sandbox, "run_container", launch)
+    runtime = DockerRuntime(
+        config, dispatch=Mock(), leadership_guard=lambda: True, sandbox=engine
+    )
+    claim = DispatchClaim(
+        "a" * 32,
+        "TASK",
+        "b" * 40,
+        time.time() + 60,
+        0,
+        DispatchIdentity(1, 2, "fixture-app", 123),
+    )
+    with pytest.raises(RuntimeContractError, match="identity"):
+        runtime._docker_bound(claim, tmp_path, mode, json.dumps(envelope), None)
+    launch.assert_not_called()

@@ -38,6 +38,7 @@ from agent_workflow.application.task.use_cases.register_task_handoff import (
     HandoffUseCaseProvider,
 )
 from agent_workflow.budget import check_deadline
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.task.handoff import HandoffRequest
 
 
@@ -104,6 +105,7 @@ class AgentExecutionService:
     ) -> AgentExecutionResult:
         if not (
             isinstance(claim, DispatchClaim)
+            and type(claim.identity) is DispatchIdentity
             and isinstance(assignment, dict)
             and isinstance(claim.task_id, str)
             and claim.task_id.strip()

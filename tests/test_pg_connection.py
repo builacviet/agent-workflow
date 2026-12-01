@@ -63,7 +63,8 @@ def test_opt_in_and_repr():
         ["other"],
         ["pg01_baseline"],
         ["pg02c_agent_dispatch"],
-        ["pg02d_webhook_digest", "other"],
+        ["pg02d_webhook_digest"],
+        ["pg02e_dispatch_identity", "other"],
     ],
 )
 def test_bad_revision_disposes(rows, fake_engine):
@@ -99,7 +100,7 @@ def test_missing_version_table_fails_closed(fake_engine):
 def test_open_uses_bounded_timeout_and_checks_revision(monkeypatch, fake_engine):
     engine = fake_engine
     engine.connect.return_value.__enter__.return_value.execute.return_value.scalars.return_value.all.return_value = [
-        "pg02d_webhook_digest"
+        "pg02e_dispatch_identity"
     ]
     create = MagicMock(return_value=engine)
     monkeypatch.setattr(session_factory, "create_engine", create)
@@ -113,7 +114,7 @@ def test_transaction_commit_rollback_and_close():
     with engine.begin() as conn:
         conn.execute(text("CREATE TABLE alembic_version (version_num text)"))
         conn.execute(
-            text("INSERT INTO alembic_version VALUES ('pg02d_webhook_digest')")
+            text("INSERT INTO alembic_version VALUES ('pg02e_dispatch_identity')")
         )
         conn.execute(text("CREATE TABLE items (value integer)"))
     factory = PostgresFactory(engine)

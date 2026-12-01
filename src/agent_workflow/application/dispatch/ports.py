@@ -1,10 +1,12 @@
 """Layer: Application
 Responsibility: Define contracts for a leadership-gated dispatch pass.
-Dependencies: Python standard library only.
+Dependencies: Domain dispatch identity and Python standard library.
 """
 
 from dataclasses import dataclass
 from typing import Protocol, TypedDict, TypeVar
+
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,6 +16,7 @@ class DispatchClaim:
     input_sha: str
     deadline: float
     round_number: int
+    identity: DispatchIdentity
 
 
 class CoderAssignment(TypedDict):

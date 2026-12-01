@@ -37,6 +37,7 @@ from agent_workflow.application.task.use_cases.get_coder_assignment import (
 )
 from agent_workflow.budget import dispatch_budget
 from agent_workflow.composition.review_deps import create_get_review_context_use_case
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.infrastructure.database.lock_keys import (
     TASK_AUTHORIZATION_HASH_SEED,
@@ -66,7 +67,11 @@ def setup(request):
     with PostgresFactory.open(AppConfig(pg_runtime_dsn=dsn)) as factory:
         authorize_task(factory, spec(task_id))
         ledger = PostgresDispatchLedger(
-            factory, role="dev", phase="code", clock=lambda: 1000.0
+            factory,
+            role="dev",
+            phase="code",
+            clock=lambda: 1000.0,
+            identity=DispatchIdentity(1, 2, "fixture-app", 123),
         )
         try:
             if getattr(request, "param", False):
@@ -112,7 +117,11 @@ def test_concurrent_claim_block_restart_and_replay(setup, monkeypatch):
     assert claim.round_number == 0
     assert claim.deadline == 1060.0
     restarted = PostgresDispatchLedger(
-        factory, role="dev", phase="code", clock=lambda: 1000.0
+        factory,
+        role="dev",
+        phase="code",
+        clock=lambda: 1000.0,
+        identity=DispatchIdentity(1, 2, "fixture-app", 123),
     )
     engine = factory._engine
     checkouts = []
@@ -194,7 +203,11 @@ def test_ambiguous_claim_reserves_slot_across_new_controller_owner(setup):
 
     def next_owner_attempt():
         successor = PostgresDispatchLedger(
-            factory, role="dev", phase="code", clock=lambda: 1000.0
+            factory,
+            role="dev",
+            phase="code",
+            clock=lambda: 1000.0,
+            identity=DispatchIdentity(1, 2, "fixture-app", 123),
         )
         leadership = PostgresLeadershipLock(factory, LeadershipDomain.CONTROLLER)
         return RunDispatchPassUseCase(
@@ -231,7 +244,12 @@ def test_ambiguous_claim_reserves_slot_across_new_controller_owner(setup):
 @pytest.mark.parametrize("fault", ["uncertain-publish", "late-result"])
 def test_dispatch_failure_keeps_durable_slot_across_restart(setup, monkeypatch, fault):
     _, factory, task_id = setup
-    ledger = PostgresDispatchLedger(factory, role="dev", phase="code")
+    ledger = PostgresDispatchLedger(
+        factory,
+        role="dev",
+        phase="code",
+        identity=DispatchIdentity(1, 2, "fixture-app", 123),
+    )
     leadership = PostgresLeadershipLock(factory, LeadershipDomain.CONTROLLER)
     finish_cleanup = Mock()
     diagnostic = "private publication diagnostic"
@@ -280,7 +298,12 @@ def test_dispatch_failure_keeps_durable_slot_across_restart(setup, monkeypatch, 
     ) as fresh:
         successor = RunDispatchPassUseCase(
             PostgresLeadershipLock(fresh, LeadershipDomain.CONTROLLER),
-            PostgresDispatchLedger(fresh, role="dev", phase="code"),
+            PostgresDispatchLedger(
+                fresh,
+                role="dev",
+                phase="code",
+                identity=DispatchIdentity(1, 2, "fixture-app", 123),
+            ),
             GetCoderAssignmentUseCase(create_get_review_context_use_case(fresh)),
             Mock(execute=worker, release_engine=finish_cleanup),
         )
@@ -370,7 +393,12 @@ def test_unsupported_role_and_invalid_timeout(setup):
         with pytest.raises(
             RuntimeAdmissionError, match="^unsupported dispatch role or phase$"
         ):
-            PostgresDispatchLedger(factory, role=role, phase=phase)
+            PostgresDispatchLedger(
+                factory,
+                role=role,
+                phase=phase,
+                identity=DispatchIdentity(1, 2, "fixture-app", 123),
+            )
     for timeout in (0, 59, 3601, True, 1.5):
         with pytest.raises(
             InvalidApplicationRequestError,
@@ -888,3 +916,97 @@ def test_controller_entrypoint_fake_worker_pg_lifecycle(
                 text("DELETE FROM controller_ci_tasks WHERE task_id=:task"),
                 {"task": task_id},
             )
+
+
+@pytest.mark.parametrize("setup", [True], indirect=True)
+def test_identity_binding_survives_restart_and_rejects_cross_identity(setup):
+    ledger, factory, task_id = setup
+    identity_a = DispatchIdentity(1, 2, "fixture-app", 123)
+    identity_b = DispatchIdentity(4, 5, "other-app", 456)
+    first = ledger.claim({task_id}, 60)
+    assert first.identity == identity_a
+    ledger.acknowledge(first.dispatch_id)
+    with factory.transaction() as conn:
+        conn.execute(
+            text(
+                "UPDATE tasks SET status='CHANGES_REQUESTED', completed_review_rounds=1, current_head_sha=:head WHERE task_id=:task"
+            ),
+            {"head": HEAD, "task": task_id},
+        )
+    other = PostgresDispatchLedger(
+        factory, role="dev", phase="code", identity=identity_b
+    )
+    with pytest.raises(RuntimeAdmissionError, match="conflicts"):
+        other.claim({task_id}, 60)
+    with factory.transaction() as conn:
+        assert conn.execute(
+            text(
+                "SELECT count(*), count(slot) FROM agent_dispatches WHERE task_id=:task"
+            ),
+            {"task": task_id},
+        ).one() == (1, 0)
+    restarted = PostgresDispatchLedger(
+        factory, role="dev", phase="code", identity=identity_a
+    )
+    corrective = restarted.claim({task_id}, 60)
+    assert corrective.identity == identity_a
+    restarted.acknowledge(corrective.dispatch_id)
+    different_task = other.claim({task_id + "-NEXT"}, 60)
+    assert different_task.identity == identity_b
+    other.acknowledge(different_task.dispatch_id)
+
+
+def test_unbound_history_and_missing_corrective_binding_fail_closed(setup):
+    ledger, factory, task_id = setup
+    first = ledger.claim({task_id}, 60)
+    ledger.acknowledge(first.dispatch_id)
+    with factory.transaction() as conn:
+        conn.execute(
+            text(
+                "UPDATE agent_dispatches SET github_app_id=NULL, github_installation_id=NULL, github_app_slug=NULL, github_bot_id=NULL WHERE dispatch_id=:id"
+            ),
+            {"id": first.dispatch_id},
+        )
+        conn.execute(
+            text(
+                "UPDATE tasks SET status='CHANGES_REQUESTED', completed_review_rounds=1, current_head_sha=:head WHERE task_id=:task"
+            ),
+            {"head": HEAD, "task": task_id},
+        )
+    with pytest.raises(CorruptedPersistenceDataError, match="identity"):
+        ledger.claim({task_id}, 60)
+    with factory.transaction() as conn:
+        conn.execute(
+            text("DELETE FROM agent_dispatches WHERE dispatch_id=:id"),
+            {"id": first.dispatch_id},
+        )
+    with pytest.raises(RuntimeAdmissionError, match="lacks verified identity"):
+        ledger.claim({task_id}, 60)
+    with factory.transaction() as conn:
+        assert (
+            conn.execute(
+                text("SELECT count(*) FROM agent_dispatches WHERE task_id=:task"),
+                {"task": task_id},
+            ).scalar_one()
+            == 0
+        )
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [(None, 2, "fixture-app", 123), (1, 2, "bad slug", 123), (None, None, None, None)],
+)
+def test_corrupt_persisted_identity_is_not_projected(identity):
+    row = SimpleNamespace(
+        dispatch_id="a" * 32,
+        task_id="fixture",
+        input_sha="b" * 40,
+        deadline=1000.0,
+        round_number=0,
+        github_app_id=identity[0],
+        github_installation_id=identity[1],
+        github_app_slug=identity[2],
+        github_bot_id=identity[3],
+    )
+    with pytest.raises(CorruptedPersistenceDataError, match="identity"):
+        dispatch_ledger._project_claim(row)

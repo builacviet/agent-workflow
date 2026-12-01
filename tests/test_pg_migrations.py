@@ -78,7 +78,7 @@ def test_postgres_baseline_tables_and_version():
                 conn.execute(
                     sa.text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "pg02d_webhook_digest"
+                == "pg02e_dispatch_identity"
             )
     finally:
         engine.dispose()
@@ -388,5 +388,64 @@ def test_nonempty_dispatch_upgrade_preserves_evidence_and_publication_fk(
                         )
             finally:
                 transaction.rollback()
+    finally:
+        engine.dispose()
+
+
+def test_dispatch_identity_upgrade_preserves_legacy_and_enforces_shape():
+    import uuid
+
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+
+    config = Config()
+    config.set_main_option(
+        "script_location", str(Path(__file__).resolve().parents[1] / "alembic")
+    )
+    revision = ScriptDirectory.from_config(config).get_revision(
+        "pg02e_dispatch_identity"
+    )
+    assert revision.down_revision == "pg02d_webhook_digest"
+    engine = _test_engine()
+    assert engine.url.database in {"workflow_test", "workflow_ci"}
+    schema = "pg02e_" + uuid.uuid4().hex
+    try:
+        with engine.connect() as conn, conn.begin() as transaction:
+            conn.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
+            conn.execute(sa.text(f'SET LOCAL search_path TO "{schema}"'))
+            conn.execute(
+                sa.text(
+                    "CREATE TABLE agent_dispatches (id TEXT PRIMARY KEY, slot INTEGER UNIQUE, CHECK (slot = 1))"
+                )
+            )
+            conn.execute(sa.text("INSERT INTO agent_dispatches VALUES ('legacy', 1)"))
+            with Operations.context(MigrationContext.configure(conn)):
+                revision.module.upgrade()
+            assert conn.execute(
+                sa.text(
+                    "SELECT id, slot, github_app_id, github_installation_id, github_app_slug, github_bot_id FROM agent_dispatches"
+                )
+            ).one() == ("legacy", 1, None, None, None, None)
+            for assignment in (
+                "github_app_id=1",
+                "github_app_id=0, github_installation_id=2, github_app_slug='ok', github_bot_id=3",
+                "github_app_id=1, github_installation_id=2, github_app_slug='bad slug', github_bot_id=3",
+            ):
+                with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+                    conn.execute(sa.text("UPDATE agent_dispatches SET " + assignment))
+            conn.execute(
+                sa.text(
+                    "UPDATE agent_dispatches SET github_app_id=1, github_installation_id=2, github_app_slug='fixture-app', github_bot_id=3"
+                )
+            )
+            with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+                conn.execute(
+                    sa.text(
+                        "INSERT INTO agent_dispatches (id, slot) VALUES ('other', 1)"
+                    )
+                )
+            transaction.rollback()
     finally:
         engine.dispose()
