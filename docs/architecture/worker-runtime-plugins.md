@@ -100,8 +100,9 @@ For any new adapter test: unsupported runtime/version/capability/role/phase, wro
 The [local E2E guide](../guides/worker-runtime-e2e.md) documents the opt-in runner
 and separates actual production-image conformance, derived fixture execution and
 unverified live services. `scripts/run_worker_runtime_e2e.py` requires a clean
-TL-reviewed HEAD and an explicitly authorized empty disposable Linux daemon. It
-never reads operator credentials or reuses the legacy OAuth volume. Test-only
+TL-reviewed HEAD and an explicitly authorized empty, exclusive disposable Linux
+engine. An existing Docker Desktop/WSL2 engine is eligible only under that
+condition. It never reads operator credentials or reuses the legacy OAuth volume. Test-only
 entrypoints inject local Git/publication and deterministic executor ports while
 retaining the production worker use cases, Controller dispatch, PostgreSQL ledger,
 DockerRuntime admission and typed contracts. Additional fixture-only seccomp denies
@@ -110,3 +111,12 @@ socket creation; production launch networking and security policy are unchanged.
 The existing smoke script remains pending actual Owner-local Probe/Test/timeout
 evidence. Coder offline tests and hosted CI do not establish Docker acceptance:
 **OWNER_LOCAL_E2E_PENDING** until Owner records evidence for the exact reviewed HEAD.
+
+The correction round records all results and recovery intent in one atomic report.
+Unacknowledged creates cannot be settled by an empty inventory; pending work or
+engine pins preserve dependent resources and cause nonzero exit. The production
+timeout requires proof of the intended sleeping workload, a spent budget and
+bounded confirmed stop. The fixed OAuth volume still prevents safe coexistence
+with a real credential volume on a shared engine. A separately approved injected
+credential-volume reference would be required for that convenience; it is not part
+of G3D and no production boundary is changed.

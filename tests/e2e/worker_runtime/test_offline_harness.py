@@ -7,9 +7,12 @@ import socket
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -110,7 +113,7 @@ def test_archive_rejects_unsafe_members_without_writes(tmp_path, name, kind):
 @pytest.mark.parametrize(
     "flag,value",
     [
-        ("--docker-host", "unix:///var/run/docker.sock"),
+        ("--docker-host", "unix:///tmp/../docker.sock"),
         ("--docker-host", "tcp://remote:2375"),
         ("--postgres-image", "postgres:16"),
         ("--expected-head", "invalid"),
@@ -119,7 +122,6 @@ def test_archive_rejects_unsafe_members_without_writes(tmp_path, name, kind):
 def test_runner_refuses_unsafe_options_before_git_or_docker(monkeypatch, flag, value):
     options = {
         "--docker-host": "unix:///var/tmp/disposable/docker.sock",
-        "--daemon-id": "disposable-daemon",
         "--postgres-image": "postgres@sha256:" + "a" * 64,
         "--expected-head": "b" * 40,
     }
@@ -145,8 +147,6 @@ def test_runner_requires_reviewed_clean_head(monkeypatch):
         "--authorize-disposable-engine",
         "--docker-host",
         "unix:///var/tmp/isolated/docker.sock",
-        "--daemon-id",
-        "disposable-daemon",
         "--postgres-image",
         "postgres@sha256:" + "a" * 64,
         "--expected-head",
@@ -203,7 +203,8 @@ def test_cleanup_refuses_foreign_ambiguous_volume_and_retains_evidence(
     tmp_path, monkeypatch
 ):
     engine = harness.Engine(tmp_path, "isolated-daemon")
-    engine.intent("volume", harness.AUTH_VOLUME)
+    item = engine.intent("volume", harness.AUTH_VOLUME)
+    item["id"] = harness.AUTH_VOLUME
     calls = []
 
     def docker(*args, **kwargs):
@@ -219,10 +220,10 @@ def test_cleanup_refuses_foreign_ambiguous_volume_and_retains_evidence(
     monkeypatch.setattr(engine, "docker", docker)
     assert not engine.cleanup()
     assert not any("rm" in call for call in calls)
-    assert engine.report["cleanup"] == "FAIL"
+    assert engine.report["cleanup"] == "NOT VERIFIED"
     assert (
         harness.AUTH_VOLUME
-        in json.loads((tmp_path / "journal.json").read_text())["resources"][0]["name"]
+        in json.loads((tmp_path / "report.json").read_text())["resources"][0]["name"]
     )
 
 
@@ -244,7 +245,7 @@ def test_cleanup_only_removes_independently_owned_resource(tmp_path, monkeypatch
 
     monkeypatch.setattr(engine, "docker", docker)
     assert engine.cleanup()
-    assert removed == [("container", "rm", "-f", "exact-run-owned")]
+    assert removed == [("container", "rm", "-f", "a" * 64)]
     assert item["cleaned"]
 
 
@@ -259,19 +260,15 @@ def test_daemon_change_blocks_mutating_command(tmp_path, monkeypatch):
         calls.append(args)
         return b"different-daemon"
 
+    def reject(daemon_id):
+        assert daemon_id == "isolated-daemon"
+        raise RuntimeContractError("daemon identity changed")
+
+    monkeypatch.setattr(fresh.sandbox, "_assert_daemon", reject)
     monkeypatch.setattr(fresh, "command", command)
-    with pytest.raises(AssertionError, match="identity changed"):
+    with pytest.raises(RuntimeContractError, match="identity changed"):
         method(engine, "volume", "create", "unsafe")
-    assert calls == [
-        [
-            "docker",
-            "--host",
-            "unix:///var/tmp/fixture-only/docker.sock",
-            "info",
-            "--format",
-            "{{.ID}}",
-        ]
-    ]
+    assert calls == []
 
 
 def request(case="success"):
@@ -480,7 +477,7 @@ def test_failure_after_binding_before_any_stage_retains_recovery_evidence(
     with pytest.raises(RuntimeError, match="before first launch"):
         with runtime.bind_engine(dispatch_id):
             raise RuntimeError("before first launch")
-    journal = json.loads((tmp_path / "journal.json").read_text())
+    journal = json.loads((tmp_path / "report.json").read_text())
     assert journal["dispatches"] == [dispatch_id]
     assert runtime.sandbox._engine_path(dispatch_id).exists()
     monkeypatch.setattr(engine, "docker", lambda *args, **kwargs: b"")
@@ -490,3 +487,213 @@ def test_failure_after_binding_before_any_stage_retains_recovery_evidence(
         f"fixture-fences/{dispatch_id}.engine"
     ]
     assert runtime.sandbox._engine_path(dispatch_id).exists()
+
+
+@pytest.mark.parametrize(
+    "kind", ["container", "volume", "network", "image", "worker-stage"]
+)
+def test_unsettled_create_retains_dependencies_despite_empty_inventory(
+    tmp_path, monkeypatch, kind
+):
+    engine = harness.Engine(tmp_path, "isolated-daemon")
+    dependency = engine.intent("container", "postgres-evidence")
+    dependency["id"] = "d" * 64
+    if kind == "worker-stage":
+        uncertain = {"name": "my-wfc-uncertain-code", "id": None}
+        engine.launches.append(uncertain)
+    else:
+        uncertain = engine.intent(kind, "create-timed-out")
+    calls = []
+    monkeypatch.setattr(
+        engine, "docker", lambda *args, **kwargs: calls.append(args) or b""
+    )
+    assert not engine.cleanup()
+    assert calls == []  # even querying empty inventory cannot settle the create
+    report = json.loads((tmp_path / "report.json").read_text())
+    assert report["cleanup"] == report["terminal_state"] == "NOT VERIFIED"
+    assert uncertain["name"] in report["uncertain_creates"]
+    assert not dependency["cleaned"] and not uncertain.get("cleaned")
+    assert dependency["name"] in report["retained_resource_names"]
+
+
+def test_runner_returns_nonzero_for_unsettled_create(tmp_path, monkeypatch):
+    # Exercise the real final status path; all Docker boundaries remain forbidden.
+    with tempfile.TemporaryDirectory(
+        prefix="wfc-e2e-regression-", dir="/var/tmp"
+    ) as directory:
+        scratch = Path(directory)
+        sha = "a" * 40
+        (scratch / "report.json").write_text(
+            json.dumps(dict(source_sha=sha, status="NOT VERIFIED", owner_local=True))
+        )
+        monkeypatch.setattr(harness, "SOURCE", scratch / "source")
+        monkeypatch.setattr(
+            sys, "argv", ["harness", str(scratch), sha, "postgres@sha256:" + "b" * 64]
+        )
+        monkeypatch.setattr(harness.Engine, "preflight", lambda self: None)
+
+        def timeout(engine):
+            engine.intent("container", "create-timed-out")
+            raise TimeoutError("create outcome unknown")
+
+        monkeypatch.setattr(harness, "production_images", timeout)
+        assert harness.main() == 1
+        report = json.loads((scratch / "report.json").read_text())
+        assert report["status"] == "FAIL"
+        assert report["cleanup"] == "NOT VERIFIED"
+        assert not report["resources"][0]["cleaned"]
+
+
+def timeout_observation(**overrides):
+    return dict(
+        id="a" * 64,
+        started_at=datetime.fromtimestamp(time.time() - 9, timezone.utc).isoformat(),
+        observed_at=time.time(),
+        startup_error="",
+        oom_killed=False,
+        running=True,
+        exit_code=0,
+        limit_seconds=9,
+        **overrides,
+    )
+
+
+@pytest.mark.parametrize("running,exit_code", [(True, 0), (False, 124)])
+def test_timeout_requires_acknowledged_running_or_timed_out_workload(
+    tmp_path, running, exit_code
+):
+    marker = tmp_path / "started"
+    marker.write_text("unique-token")
+    observed = timeout_observation()
+    observed.update(running=running, exit_code=exit_code)
+    harness.verify_timeout(
+        marker,
+        "unique-token",
+        observed,
+        RuntimeExecutionError("bounded runtime failure"),
+        9,
+    )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "no-marker",
+        "stale-marker",
+        "no-container",
+        "not-started",
+        "startup-error",
+        "oom",
+        "exit-one",
+        "too-early",
+        "unrelated-error",
+        "admission-delay",
+    ],
+)
+def test_timeout_rejects_false_positives(tmp_path, fault):
+    marker = tmp_path / "started"
+    marker.write_text("unique-token" if fault != "stale-marker" else "old-token")
+    observed, elapsed = timeout_observation(), 9
+    error = RuntimeExecutionError("unrelated failure")
+    if fault == "no-marker":
+        marker.unlink()
+    elif fault == "no-container":
+        observed = {}
+    elif fault == "not-started":
+        observed["started_at"] = "0001-01-01T00:00:00Z"
+    elif fault == "startup-error":
+        observed["startup_error"] = "startup failed"
+    elif fault == "oom":
+        observed["oom_killed"] = True
+    elif fault == "exit-one":
+        observed.update(running=False, exit_code=1)
+    elif fault == "too-early":
+        elapsed = 0.01
+    elif fault == "admission-delay":
+        observed["started_at"] = datetime.fromtimestamp(
+            observed["observed_at"] - 0.01, timezone.utc
+        ).isoformat()
+    elif fault == "unrelated-error":
+        error = ValueError("prelaunch error")
+    with pytest.raises(AssertionError):
+        harness.verify_timeout(marker, "unique-token", observed, error, elapsed)
+
+
+@pytest.mark.parametrize("fault", ["immediate-error", "slow-stop", "none"])
+def test_production_timeout_and_stop_evidence(tmp_path, monkeypatch, fault):
+    engine = harness.Engine(tmp_path, "isolated-daemon")
+    clock, released = [0.0], []
+    monkeypatch.setattr(
+        harness, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock[0])
+    )
+
+    class Runtime:
+        def run_stage(self, claim, stage, mode):
+            if stage.name != "production-timeout":
+                return b"SANDBOX_WRITE_ALLOWED_OUTSIDE_DENIED 1 passed"
+            if fault == "immediate-error":
+                raise RuntimeExecutionError("unrelated startup failure")
+            token = (
+                (stage / "test_fixture.py")
+                .read_text()
+                .split("write_text('")[1]
+                .split("')")[0]
+            )
+            (stage / ".timeout-started").write_text(token)
+            engine.report.setdefault("stages", {})[claim.dispatch_id] = [
+                timeout_observation()
+            ]
+            clock[0] += 9
+            raise RuntimeExecutionError("deadline reached")
+
+        def stop(self, dispatch_id):
+            clock[0] += 20 if fault == "slow-stop" and len(released) == 2 else 1
+
+        def release_engine(self, dispatch_id):
+            released.append(dispatch_id)
+
+    monkeypatch.setattr(harness, "make_runtime", lambda *args: Runtime())
+    if fault == "none":
+        harness.production_stages(engine, {})
+        assert engine.report["checks"]["production-timeout"]["status"] == "PASS"
+        assert len(released) == 3
+    else:
+        with pytest.raises(AssertionError):
+            harness.production_stages(engine, {})
+        assert "production-timeout" not in engine.report["checks"]
+        assert len(released) == 2
+
+
+def test_replay_check_snapshots_mutable_observation_count():
+    observed = [{"stage": "code"}]
+
+    class Replay:
+        def execute(self, task_ids, timeout):
+            observed.append({"stage": "publish"})
+            return False
+
+    with pytest.raises(AssertionError, match="launched a stage"):
+        harness.refuse_replay(Replay(), "E2E", observed)
+    assert len(observed) == 2
+
+
+def test_existing_desktop_socket_still_requires_explicit_authorization(monkeypatch):
+    args = [
+        "runner",
+        "--expected-head",
+        "a" * 40,
+        "--docker-host",
+        "unix:///var/run/docker.sock",
+        "--postgres-image",
+        "postgres@sha256:" + "b" * 64,
+    ]
+    monkeypatch.setattr(sys, "argv", args)
+    monkeypatch.setattr(runner, "git", forbidden)
+    with pytest.raises(SystemExit):
+        runner.main()
+    monkeypatch.setattr(sys, "argv", [*args, "--authorize-disposable-engine"])
+    calls = []
+    monkeypatch.setattr(runner, "git", lambda *args: calls.append(args) or b" M dirty")
+    with pytest.raises(SystemExit):
+        runner.main()
+    assert calls == [("status", "--porcelain", "--untracked-files=normal")]

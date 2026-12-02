@@ -1,147 +1,119 @@
 # Owner-local worker runtime verification
 
-Status: **OWNER_LOCAL_E2E_PENDING**. Coder does not build/run Docker in Commander.
-TL must review the exact committed HEAD before Owner executes it.
-
-## Skeleton and acceptance map
-
-| AC | Implementation boundary | Evidence |
-| --- | --- | --- |
-| AC1 | Runner archives clean HEAD; actual production Dockerfiles build separately | Source SHA, daemon identity, immutable IDs, installed-content and fixed-entrypoint checks |
-| AC2 | Test-only derived entrypoints inject local Git/publication and deterministic executor ports | Production Controller dispatch and execution service, PostgreSQL adapters, DockerRuntime and worker use cases |
-| AC3 | Production admission, workspace/result codec and stage security remain active | Image pins, typed correlation, mount/network inspection, Git commit/handoff and PostgreSQL state |
-| AC4 | Fixture cases select success, failed code/test, timeout and mismatched receipt | Expected failures, retained engine evidence, explicit reconciliation, no publication replay |
-| AC5 | Explicit empty disposable engine, private run directory, exact ownership journal | Bounded commands, nonsecret report, exact cleanup or retained recovery evidence, nonzero failures |
-| AC6 | Offline focused tests, Ruff, full pytest and existing hosted CI | Draft PR exact-HEAD handoff; Docker acceptance remains Owner-local pending |
-
-Production image conformance, derived fixture execution and live external behavior
-are separate evidence. Synthetic GitHub-shaped URLs are inert receipt data. No
-fixture verifies GitHub or a model provider. Fixtures never ship in production
-images. The legacy smoke script remains until its probe/test/timeout coverage is
-actually verified by the replacement.
+**OWNER_LOCAL_E2E_PENDING.** TL must review exact HEAD before Owner runs this
+command. Coder does not build/run Docker in Commander. Owner alone merges after
+reviewing exact-HEAD local evidence. No dependency or daemon installation is part
+of this runner.
 
 ## Prerequisites and one command
 
-Use a trusted Linux/WSL2 checkout with Python 3.11+, Git, Docker CLI and the
-project's existing `test,mcp,postgres` dependencies installed in its selected
-Python environment. No dependency installation is performed by this runner.
-Use an **exclusively owned disposable local Linux daemon**, a dedicated socket
-other than `/var/run/docker.sock` or `/run/docker.sock`, and an Owner-verified daemon
-ID. A different socket name alone does not prove isolation. The daemon must
-support the production seccomp, memory, CPU, PID and swap-limit admission checks.
-Fixture network restrictions support Linux x86_64 and aarch64 only.
+Use trusted Linux/WSL2, Python 3.11+, Git, Docker CLI and the project's existing
+`test,mcp,postgres` dependencies. The Controller remains a Python process on the
+host. Fixture socket restrictions support Linux x86_64 and aarch64 only. Docker
+must enforce the production seccomp, CPU, memory, PID and swap-limit checks.
 
-Before invocation, Owner supplies the exact TL-reviewed 40-character HEAD, the
-verified daemon ID and an approved PostgreSQL **16** registry digest. PostgreSQL
-uses the image's normal entrypoint and data layout; unrelated PG versions are not
-supported. The digest is pulled and its local immutable image ID is recorded.
-No daemon is created or reconfigured by the runner. Build/package downloads are
-permitted during the authorized builds only. This is not a production deployment.
+Owner must dedicate an **exclusively owned, empty, disposable engine** to this run.
+An existing Docker Desktop/WSL2 engine and its usual local socket are permitted
+under that condition; a different socket name does not establish isolation.
+Existing containers (including stopped ones), volumes or nondefault networks cause
+refusal. No engine is installed, configured or destroyed. The runner discovers and
+records the selected daemon ID through production admission, then pins/checks it
+for subsequent operations. A manual `--daemon-id` argument is no longer needed.
 
-From the clean checkout at the reviewed HEAD, run this single command, replacing
-the four uppercase values with the reviewed source and isolated-engine values:
+After TL review, substitute the reviewed HEAD and an Owner-approved **PostgreSQL
+16 registry digest** below. The PG digest is pulled and its immutable local ID is
+recorded. Build/package downloads occur only in this authorized Owner run.
 
 ```sh
 python scripts/run_worker_runtime_e2e.py \
   --expected-head TL_REVIEWED_HEAD \
-  --docker-host unix:///PATH_TO_DISPOSABLE_ENGINE/docker.sock \
-  --daemon-id OWNER_VERIFIED_DISPOSABLE_DAEMON_ID \
+  --docker-host unix:///var/run/docker.sock \
   --postgres-image postgres@sha256:OWNER_APPROVED_POSTGRES_16_DIGEST \
   --authorize-disposable-engine
 ```
 
-Do not run this in Commander. Do not substitute a shared Docker engine or escalate
-privileges to make a failing preflight pass. All containers (including stopped
-ones), volumes and nondefault networks must be absent initially. The preflight
-lists volume **names only**; any existing legacy OAuth volume causes refusal
-without inspecting its contents. A fresh, run-labelled **empty synthetic** volume
-is created only on the explicitly authorized engine. No real OAuth data is read,
-reused or deleted. Use one writer for that disposable daemon for the whole run.
+Select the existing engine's actual local Unix socket if it differs. Do not run
+this in Commander, on a shared engine, or escalate privileges to pass preflight.
+Use one writer for the engine throughout the run.
 
-## What runs and what it proves
+The hardcoded production Code credential-volume name,
+`techlead-review-poc_codex_auth`, still requires isolation. Preflight lists volume
+**names only** and refuses an existing volume without inspecting its contents.
+Only a new run-owned, labelled, **empty synthetic** volume is created. A real OAuth
+volume is never read, reused or deleted. If the ordinary Desktop engine contains
+that volume or other work, this command cannot safely run there in current scope.
 
-The runner refuses dirty tracked/untracked source and a different reviewed HEAD.
-It archives committed files into a private `/var/tmp/wfc-e2e-*` directory and runs
-the archived harness with credential, Git configuration, proxy and database
-environment variables removed. Docker contexts cannot override the explicitly
-selected socket. The daemon ID is checked before fixture operations and production
-DockerRuntime retains its own daemon/image admission and recovery checks.
+A separate production amendment would be needed to support coexistence with the
+real legacy OAuth volume: inject an explicitly approved, validated Code credential
+volume reference instead of enforcing the fixed name in
+`DockerRuntime._docker_bound` and `worker_config.validate_config`, with matching
+admission/ownership regressions. That change is **proposed only**, requires separate
+TL/Owner approval, and is not implemented here. No production test bypass is used.
 
-Both actual production Dockerfiles build from that archived source. The report
-records their distinct immutable IDs, installed import closure, absence of the
-other worker/Controller/database code, fixed entrypoints and nonroot identity.
-It verifies the installed Codex version without a model call, fail-closed invalid
-stage entrypoints and the actual runtime image's Probe/Test/timeout behavior through
-production DockerRuntime. Probe checks the retained sandbox write boundary.
+## Acceptance map and limits
 
-Separate derived images copy only fixture entrypoints, a synthetic Git bundle and
-a fixture-only seccomp restriction. They retain the production installed modules,
-nonroot user and immutable-image admission. No fixture is copied by a production
-Dockerfile. The test-only entrypoints install an additional, inherited Linux
-seccomp filter denying `socket` and `socketpair` before executing any fixture use
-case; failure to install it aborts the fixture. This prevents network calls even
-though production Code/Prepare/Publish launch network settings remain unchanged.
-It does **not** prove production Code/Prepare/Publish are network-disabled.
-Test/Probe continue to require Docker `network=none`. PostgreSQL runs on a separate
-run-owned internal network with only a loopback ephemeral port and tmpfs data.
-No Worker receives PostgreSQL credentials, the host socket or host environment.
+| AC | Runner evidence |
+| --- | --- |
+| AC1 | Clean exact committed source archive; distinct actual production image IDs; installed import closure, tooling/version, fixed entrypoint/user/workdir and invalid-stage checks in one conformance container per image |
+| AC2 | Existing Controller dispatch/execution use cases, PG leadership/ledger/assignment/handoff and DockerRuntime; actual worker use cases with explicitly synthetic external ports in separate derived images |
+| AC3 | Production immutable admission; independently inspected stage image, mounts, nonroot/read-only/capability policy, Test/Probe network none; typed correlation; disposable Git commit/handoff and joined PG state evidence |
+| AC4 | Intended-stage failed Code/Test, timeout, stale/mismatched receipts; immutable replay-count snapshot; retained pin, refused replay and explicit reconciliation/ACKNOWLEDGED state |
+| AC5 | Explicit exclusive-engine authorization; private run scope; acknowledged create IDs; uncertain-create/dependency retention; bounded operations and nonsecret atomic report; nonzero failure |
+| AC6 | Offline regressions, Ruff/full suite and existing hosted CI; same Draft PR; independent TL review and Owner exact-HEAD execution remain required |
 
-Production `RunDispatchPassUseCase`, `AgentExecutionService`, PostgreSQL leadership,
-ledger, assignment reader, task authorization and handoff use case coordinate the
-fixture. Production DockerRuntime runs Prepare → Code → Test → Publish; the harness
-observes the launched immutable image, mounts, nonroot/read-only/capability policy
-and Test/Probe networking before production phase cleanup. Trusted stages receive
-only a synthetic non-key PEM; Code receives only the empty synthetic OAuth volume.
-The real trusted worker use cases receive local filesystem/Git and fake publication
-ports. The real ExecuteAgent use case receives a deterministic executor. The fixture
-version declaration supports the existing codec; it is not Codex inference evidence.
-A GitHub-shaped receipt URL is inert data and is never dereferenced.
+The launcher archives only committed ordinary files into a private
+`/var/tmp/wfc-e2e-*` directory. It strips ambient credentials, PG/Git/proxy settings
+and Docker contexts, then replaces itself with the archived host harness. One
+atomic `report.json` holds both check results and the recovery journal; there is
+no second report or parent supervisor to reconcile.
 
-The fixture produces a deterministic commit and handoff in a disposable bare Git
-remote, then checks the matching HEAD, task state and PostgreSQL evidence. The local
-Controller deliberately has CI tracking disabled by explicit constructor policy;
-it does not contact GitHub or verify real CI. Hosted CI on this implementation's
-Draft PR is separate evidence. Runtime/provider/model/effort telemetry and live
-GitHub publication remain **NOT VERIFIED**.
+Actual production image checks and actual runtime-image Probe/Test/timeout checks
+are separate from derived fixture execution. The latter copies only fixture
+entrypoints, a Git bundle and an additional inherited seccomp restriction denying
+`socket`/`socketpair`. Failure to install that restriction aborts. Production
+Code/Prepare/Publish networking and security policy remain unchanged; fixture
+network denial does **not** establish production network denial. PG uses a private
+internal network, loopback ephemeral port and tmpfs. Workers receive no PG
+credentials, host environment or Docker socket.
 
-Fault cases require failure at the intended stage: failed Code, failed Test,
-Code timeout, stale input SHA and mismatched dispatch receipt. They require a
-BLOCKED ledger row, retained engine pin, no Publish/handoff/runtime evidence, a
-refused second Controller pass, then explicit local reconciliation and
-ACKNOWLEDGED terminal state. Publication is never automatically replayed. This is
-not a Controller crash/host reboot or uncertain remote publication acceptance test.
+Trusted fixture ports use local Git, synthetic identity and fake publication;
+ExecuteAgent receives a deterministic executor. GitHub-shaped receipt URLs are
+inert and never dereferenced. The fixture version supports the existing codec and
+is not Codex inference evidence. Controller CI tracking is explicitly disabled
+for the fixture. Live GitHub/model/effort behavior, Controller crash/reboot recovery,
+uncertain remote publication and full product acceptance remain **NOT VERIFIED**.
+Production Dockerfiles never copy these test fixtures. The legacy smoke script is
+retained until actual replacement Probe/Test/timeout evidence is reviewed.
 
-## Reports, cleanup and recovery
+## Timeout, cleanup and recovery evidence
 
-The command prints the private run directory. Preserve its `report.json` and
-`journal.json` as exact-HEAD Owner evidence. Reports contain PASS/FAIL/NOT VERIFIED,
-source/daemon/image identities, stage mount destinations, exit states, case/ledger
-conclusions and cleanup outcome. They withhold subprocess logs, environment values,
-PEM contents and fixture database credentials. A failure returns nonzero; expected
-faults pass only when the expected stage and recovery assertions succeed.
+The production timeout test writes a unique marker from inside the sleeping pytest
+workload. PASS requires a confirmed container ID/start, that exact marker, no
+startup/OOM failure, a spent runtime budget and a still-running workload or worker
+exit 124. Immediate/prelaunch exceptions and unrelated exits fail. Production stop
+must confirm absence and finish in less than 15 seconds; failures retain the pin.
 
-Fixture commands have bounded timeouts: image builds 900 seconds each, image pull
-300 seconds, ordinary commands 30 seconds, each Controller claim 60 seconds, outer
-runner 3600 seconds. Cleanup has separately bounded commands; the outer bound may
-interrupt cleanup. This is why the ownership journal is written **before** effects.
+Builds are bounded to 900 seconds each, pulls to 300, ordinary commands to 30,
+Controller claims to 60 and total execution to a 3600-second host alarm. Cleanup
+uses separately bounded commands after execution. Preserve the printed run
+directory and `report.json`; it contains source/daemon/image identities, resource
+create receipts, stage observations, case/PG conclusions and cleanup state, without
+subprocess logs, environment values, PEM contents or fixture DB passwords.
 
-Cleanup removes only exact recorded resources whose current IDs and ownership
-labels match this run. Production phase cleanup uses the exact dispatch identities
-and persisted daemon pin. No broad prune, guessed prefix deletion or foreign
-resource removal is allowed. Synthetic source, Git, reports and fence evidence stay
-in the private run directory. Base/downloaded images and builder cache may remain;
-cleanup PASS means the journalled run resources and dispatched containers are gone,
-not that the entire daemon disk is empty.
+Conformance/PG containers use separate create/start calls: immutable create IDs are
+journalled before execution. **No confirmed ID means uncertainty**, even if a
+current inventory is empty; the Docker create may settle later. Any unresolved
+fixture/worker create, retained pin or unconfirmed runtime stop blocks deletion of
+all dependent resources, including PG evidence. The report remains NOT VERIFIED
+for cleanup/terminal state and the command returns nonzero. Acknowledged resources
+are removed only after their identity/ownership match; cleanup stops at its first
+failure and retains remaining dependencies. No prune, guessed cleanup or automatic
+publication replay is permitted.
 
-On interruption or uncertain creation/cleanup, retain the directory and isolated
-engine. Do not rerun publication or relaunch the script on that engine. Inspect the
-recorded daemon ID, exact resource IDs/labels, dispatch names, ledger conclusions
-and fence files. A mismatched resource must remain untouched. Route unresolved
-recovery to TL/Owner; do not repair operator configuration or delete credential
-volumes. Owner may dispose of their dedicated engine after preserving evidence;
-this runner never destroys an engine or performs broad cleanup.
-
-Success is **derived fixture E2E plus production image conformance**, not full
-product/live-service acceptance. Coder hands off as `OWNER_LOCAL_E2E_PENDING` after
-existing hosted CI. TL reviews exact HEAD before Owner runs this command, and only
-Owner can merge after reviewing the exact-HEAD local evidence.
+On failure, preserve the engine and report; do not rerun the script or publication.
+TL/Owner must reconcile the exact recorded resources and pending create outcomes
+on the recorded daemon. Empty inventory alone is insufficient settlement evidence.
+Mismatched/foreign resources stay untouched. Source, Git and fence files remain in
+the private directory; downloaded/base images and build cache may remain too.
+Cleanup PASS covers the recorded run resources and confirmed terminal state, not
+an assertion that the engine's whole disk is empty.

@@ -85,9 +85,6 @@ def main() -> int:
         "--docker-host", required=True, help="Dedicated disposable local unix socket"
     )
     parser.add_argument(
-        "--daemon-id", required=True, help="Owner-verified disposable daemon ID"
-    )
-    parser.add_argument(
         "--postgres-image", required=True, help="Owner-approved postgres@sha256:digest"
     )
     parser.add_argument("--authorize-disposable-engine", action="store_true")
@@ -97,10 +94,7 @@ def main() -> int:
         or sys.platform != "linux"
         or not args.authorize_disposable_engine
         or not re.fullmatch(r"unix:///[A-Za-z0-9_./-]+", args.docker_host)
-        or args.docker_host
-        in {"unix:///var/run/docker.sock", "unix:///run/docker.sock"}
         or ".." in Path(args.docker_host.removeprefix("unix://")).parts
-        or not re.fullmatch(r"[A-Za-z0-9:._-]{8,180}", args.daemon_id)
         or not re.fullmatch(r"postgres@sha256:[a-f0-9]{64}", args.postgres_image)
     ):
         parser.error(
@@ -116,6 +110,7 @@ def main() -> int:
     report = {"source_sha": sha, "status": "NOT VERIFIED", "owner_local": True}
     report_path = scratch / "report.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n")
+    print(f"Nonsecret E2E report and recovery journal: {scratch}", flush=True)
     try:
         archive = scratch / "source.tar"
         archive.write_bytes(git("archive", "--format=tar", sha))
@@ -124,45 +119,37 @@ def main() -> int:
         extract_source(archive, source)
         archive.unlink()
         env = clean_environment()
-        env.update({"DOCKER_HOST": args.docker_host, "PYTHONPATH": str(source / "src")})
-        result = subprocess.run(
+        env.update(
+            {
+                "DOCKER_HOST": args.docker_host,
+                "PYTHONPATH": os.pathsep.join(
+                    (str(source / "src"), str(source / "tests"))
+                ),
+            }
+        )
+        # Replace this launcher: the archived host harness owns execution,
+        # its alarm and its single report/recovery journal.
+        os.execve(
+            sys.executable,
             [
                 sys.executable,
                 str(source / "tests/e2e/worker_runtime/harness.py"),
-                "--scratch",
                 str(scratch),
-                "--source-sha",
                 sha,
-                "--daemon-id",
-                args.daemon_id,
-                "--postgres-image",
                 args.postgres_image,
             ],
-            env=env,
-            timeout=3600,
+            env,
         )
-        return result.returncode
-    except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
-        # Do not expose subprocess stderr, environment values or exception payloads.
-        try:
-            report = json.loads(report_path.read_text())
-        except (OSError, ValueError):
-            pass
-        report_path.write_text(
-            json.dumps(
-                {
-                    **report,
-                    "status": "FAIL",
-                    "wrapper_failure": True,
-                    "recovery": "Inspect retained journal and last active check; no automatic replay or broad cleanup",
-                },
-                indent=2,
-            )
-            + "\n"
-        )
+    except (
+        OSError,
+        ValueError,
+        subprocess.SubprocessError,
+        KeyboardInterrupt,
+    ) as error:
+        # execve has not started the harness, so no Docker effects need recovery.
+        report.update(status="FAIL", failure_type=type(error).__name__)
+        report_path.write_text(json.dumps(report, indent=2) + "\n")
         return 1
-    finally:
-        print(f"Nonsecret E2E report and recovery journal: {scratch}")
 
 
 if __name__ == "__main__":

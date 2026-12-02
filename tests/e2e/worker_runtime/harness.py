@@ -1,23 +1,26 @@
 """Owner-only fixture harness. No Docker operations occur at import time.
 
-Production adapters are invoked unchanged; subclasses observe launch evidence only.
+Production adapters retain their launch policy; the subclass journals and observes launches.
 All external service ports in the derived images are explicitly synthetic.
 """
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import importlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
+
+from agent_workflow.infrastructure.runtime import sandbox
 
 SOURCE = Path(__file__).resolve().parents[3]
 AUTH_VOLUME = "techlead-review-poc_codex_auth"
@@ -54,81 +57,55 @@ def require(condition: bool, reason: str) -> None:
 
 
 class Engine:
-    def __init__(self, scratch: Path, daemon_id: str, *, source_sha: str | None = None):
+    def __init__(
+        self, scratch: Path, daemon_id: str | None, *, source_sha: str | None = None
+    ):
         self.scratch, self.daemon_id = scratch, daemon_id
         self.host = os.environ.get("DOCKER_HOST", "")
         self.run_id = uuid.uuid4().hex
         self.resources: list[dict] = []
         self.dispatches: list[str] = []
-        self.report: dict = {
-            "status": "NOT VERIFIED",
-            "source_sha": source_sha,
-            "owner_local": True,
-            "daemon_id": daemon_id,
-            "run_id": self.run_id,
-            "production_images": {},
-            "derived_images": {},
-            "checks": {
-                name: "NOT VERIFIED"
-                for name in (
-                    "preflight",
-                    "production-images",
-                    "production-probe",
-                    "production-test",
-                    "production-timeout",
-                    "derived-images",
-                    "postgres",
-                    *CASES,
-                    "two_worker_fixture",
-                )
-            },
-            "live_github": "NOT VERIFIED",
-            "live_model": "NOT VERIFIED",
-            "fixture_network": "Test-only entrypoints deny socket creation with additional seccomp; production networking is unchanged",
-            "cleanup": "NOT VERIFIED",
-        }
+        self.launches: list[dict] = []
+        # One atomic report is also the recovery journal; no duplicated documents.
+        self.report = dict(
+            status="NOT VERIFIED",
+            owner_local=True,
+            source_sha=source_sha,
+            daemon_id=daemon_id,
+            docker_host=self.host,
+            run_id=self.run_id,
+            resources=self.resources,
+            dispatches=self.dispatches,
+            launches=self.launches,
+            checks={},
+            production_images={},
+            derived_images={},
+            live_services="NOT VERIFIED",
+            cleanup="NOT VERIFIED",
+        )
         self.save()
 
     def save(self):
-        # Atomic journals survive a process interruption; no command output or DSN.
-        for name, data in (
-            (
-                "journal",
-                {
-                    "daemon_id": self.daemon_id,
-                    "docker_host": self.host,
-                    "run_id": self.run_id,
-                    "source_sha": self.report["source_sha"],
-                    "resources": self.resources,
-                    "dispatches": self.dispatches,
-                },
-            ),
-            ("report", self.report),
-        ):
-            target = self.scratch / (name + ".json")
-            temporary = target.with_suffix(".tmp")
-            temporary.write_text(json.dumps(data, indent=2) + "\n")
-            temporary.replace(target)
+        temporary = self.scratch / "report.tmp"
+        temporary.write_text(json.dumps(self.report, indent=2) + "\n")
+        temporary.replace(self.scratch / "report.json")
 
     def docker(self, *args: str, timeout=30) -> bytes:
-        # Pin endpoint through sanitized DOCKER_HOST; reject daemon changes before effects.
-        actual = (
-            command(
-                ["docker", "--host", self.host, "info", "--format", "{{.ID}}"],
-                timeout=10,
-            )
-            .decode()
-            .strip()
-        )
-        require(actual == self.daemon_id, "daemon identity changed; retain journal")
-        return command(["docker", "--host", self.host, *args], timeout=timeout)
+        # Reuse production endpoint binding, capability/identity validation and
+        # environment filtering; only long build/pull timeouts are fixture-owned.
+        with sandbox._bind_host(self.host):
+            sandbox._assert_daemon(self.daemon_id)
+            argv, env = sandbox._docker_invocation(["docker", *args])
+            return command(argv, env=env, timeout=timeout)
 
     def preflight(self):
-        from agent_workflow.infrastructure.runtime.sandbox import _require_engine
-
+        detected = sandbox._require_engine()
         require(
-            _require_engine() == self.daemon_id, "production engine admission failed"
+            self.daemon_id in (None, detected), "production engine admission failed"
         )
+        self.daemon_id = detected
+        self.report["daemon_id"] = detected
+        self.save()
         # Nothing from another run, including stopped containers/anonymous volumes.
         require(
             not self.docker("container", "ls", "-aq").strip(),
@@ -165,15 +142,8 @@ class Engine:
         return rows[0]
 
     def owned(self, item: dict, metadata: dict):
-        labels = (
-            metadata.get("Labels")
-            if item["kind"] in {"volume", "network"}
-            else metadata["Config"].get("Labels")
-        )
-        require(
-            (labels or {}).get(LABEL) == self.run_id,
-            "foreign resource; retain and stop",
-        )
+        labels = metadata.get("Labels") or metadata.get("Config", {}).get("Labels", {})
+        require(labels.get(LABEL) == self.run_id, "foreign resource; retain and stop")
         actual = metadata.get("Id", metadata.get("Name"))
         require(item["id"] is None or actual == item["id"], "resource identity changed")
         return actual
@@ -223,34 +193,36 @@ class Engine:
         key: str,
         args: list[str],
         *,
-        options: list[str] = (),
+        options=(),
+        detach=False,
         timeout=30,
     ) -> bytes:
-        name = f"wfc-e2e-{self.run_id}-{key}"
-        item = self.intent("container", name)
-        try:
-            return self.docker(
-                "run",
+        """Acknowledge create by immutable ID BEFORE starting, avoiding run ambiguity."""
+        item = self.intent("container", f"wfc-e2e-{self.run_id}-{key}")
+        identifier = (
+            self.docker(
+                "create",
                 "--name",
-                name,
+                item["name"],
                 "--label",
                 f"{LABEL}={self.run_id}",
                 "--pull=never",
                 *options,
                 image,
                 *args,
-                timeout=timeout,
             )
-        finally:
-            # Failed creates are retained as intents; no guessed cleanup.
-            if (
-                name
-                in self.docker("container", "ls", "-a", "--format", "{{.Names}}")
-                .decode()
-                .splitlines()
-            ):
-                item["id"] = self.owned(item, self.inspect("container", name))
-                self.save()
+            .decode()
+            .strip()
+        )
+        require(
+            bool(re.fullmatch(r"[a-f0-9]{64}", identifier)), "create ID not confirmed"
+        )
+        item["id"] = identifier
+        self.save()
+        self.owned(item, self.inspect("container", identifier))
+        return self.docker(
+            "start", *(() if detach else ("-a",)), identifier, timeout=timeout
+        )
 
     def inventory(self, kind: str) -> list[str]:
         argv = {
@@ -262,55 +234,64 @@ class Engine:
         return self.docker(*argv).decode().splitlines()
 
     def cleanup(self):
-        failures = []
-        for item in reversed(self.resources):
-            if item["cleaned"]:
-                continue
-            try:
-                kind, name = item["kind"], item["name"]
-                if name not in self.inventory(kind):
-                    item["cleaned"] = True
-                    self.save()
-                    continue
-                self.owned(item, self.inspect(kind, name))
-                operation = (
-                    [kind, "rm", name]
-                    if kind != "container"
-                    else ["container", "rm", "-f", name]
-                )
-                self.docker(*operation)
-                require(
-                    name not in self.inventory(kind), "resource cleanup unconfirmed"
-                )
-                item["cleaned"] = True
-                self.save()
-            except Exception:
-                failures.append(item["name"])
+        # An empty inventory cannot settle a timed-out create: it may arrive later.
+        # Keep ALL dependencies (including PG evidence) until Owner reconciliation.
+        pending = [
+            item["name"]
+            for item in (*self.resources, *self.launches)
+            if item["id"] is None and not item.get("cleaned")
+        ]
+        pins = [
+            str(path.relative_to(self.scratch))
+            for folder in ("production-fences", "fixture-fences")
+            for dispatch_id in self.dispatches
+            if (path := self.scratch / folder / (dispatch_id + ".engine")).exists()
+        ]
+        self.report.update(
+            uncertain_creates=pending,
+            retained_engine_pins=pins,
+            cleanup="NOT VERIFIED",
+            terminal_state="NOT VERIFIED",
+        )
+        self.save()
         try:
+            require(not pending and not pins, "unsettled effects; retain dependencies")
             existing = (
-                self.docker("container", "ls", "-a", "--format", "{{.Names}}")
+                self.docker("container", "ls", "-aq", "--no-trunc")
                 .decode()
                 .splitlines()
             )
-            for dispatch_id in self.dispatches:
-                for stage in ("prepare", "code", "test", "publish", "probe"):
-                    exact_name = f"my-wfc-{dispatch_id}-{stage}"
-                    if exact_name in existing:
-                        failures.append(exact_name)
+            require(
+                not any(item["id"] in existing for item in self.launches),
+                "runtime stop unconfirmed",
+            )
+            for item in reversed(self.resources):
+                if item["cleaned"]:
+                    continue
+                kind, name = item["kind"], item["name"]
+                if name in self.inventory(kind):
+                    self.owned(item, self.inspect(kind, name))
+                    self.docker(
+                        kind,
+                        "rm",
+                        *(("-f",) if kind == "container" else ()),
+                        item["id"] if kind == "container" else name,
+                    )
+                    require(
+                        name not in self.inventory(kind), "resource cleanup unconfirmed"
+                    )
+                item["cleaned"] = True  # only an acknowledged create can reach here
+                self.save()
+            self.report.update(cleanup="PASS", terminal_state="PASS")
+            return True
         except Exception:
-            failures.append("runtime-container-inventory-unconfirmed")
-        pins = [
-            str(path.relative_to(self.scratch))
-            for name in ("production-fences", "fixture-fences")
-            for dispatch_id in self.dispatches
-            if (path := self.scratch / name / (dispatch_id + ".engine")).exists()
-        ]
-        self.report["retained_engine_pins"] = pins
-        self.report["terminal_state"] = "NOT VERIFIED" if failures or pins else "PASS"
-        self.report["cleanup"] = "FAIL" if failures else "PASS"
-        self.report["retained_resource_names"] = failures
-        self.save()
-        return not failures and not pins
+            # Stop at the first failure: do not remove dependencies of uncertain work.
+            return False
+        finally:
+            self.report["retained_resource_names"] = [
+                item["name"] for item in self.resources if not item["cleaned"]
+            ]
+            self.save()
 
 
 def seed_repository(root: Path) -> str:
@@ -344,6 +325,12 @@ def seed_repository(root: Path) -> str:
 
 
 def production_images(engine: Engine) -> tuple[str, str]:
+    from agent_workflow.infrastructure.runtime.sandbox import (
+        SandboxPolicy,
+        _local_image,
+        docker_security_args,
+    )
+
     pins = []
     for key, module, interpreter, other in (
         (
@@ -360,82 +347,45 @@ def production_images(engine: Engine) -> tuple[str, str]:
         ),
     ):
         image = engine.build(SOURCE / f"docker/{key}.Dockerfile", SOURCE, key)
-        metadata = engine.inspect("image", image)
-        from agent_workflow.infrastructure.runtime.sandbox import _local_image
-
+        config = engine.inspect("image", image)["Config"]
         require(
             _local_image(image, builtin_worker=True) == image,
             "production image admission differs",
         )
-        config = metadata["Config"]
         require(
-            config["Entrypoint"] == [interpreter, "-m", module],
-            "fixed production entrypoint differs",
+            config["Entrypoint"] == [interpreter, "-m", module]
+            and config["User"] == "10001:10001"
+            and config["WorkingDir"] == "/workspace",
+            "production entrypoint/user/workdir differs",
         )
-        require(
-            config["User"] == "10001:10001" and config["WorkingDir"] == "/workspace",
-            "production user/workdir differs",
-        )
-        # Execute every packaged import using the production image, not a fixture image.
-        script = (
-            "import pathlib,importlib; root=pathlib.Path('/opt/worker-src'); "
-            "files=list(root.rglob('*.py')); assert files; "
-            f"assert not any('{other}' in str(p) or '/database/' in str(p) or '/controller' in str(p) for p in files); "
-            "assert not pathlib.Path('/opt/fixture').exists(); "
-            "[importlib.import_module('.'.join((p.relative_to(root).with_suffix('').parts[:-1] "
-            "if p.name=='__init__.py' else p.relative_to(root).with_suffix('').parts))) for p in files]"
-        )
+        # One offline conformance process per actual image, instead of several
+        # separately managed import/tooling/version/invalid-entrypoint containers.
+        script = f"""
+import importlib, pathlib, shutil, subprocess, sys
+root = pathlib.Path('/opt/worker-src')
+files = list(root.rglob('*.py'))
+assert files and not pathlib.Path('/opt/fixture').exists()
+assert not any('{other}' in str(p) or '/database/' in str(p) or '/controller' in str(p) for p in files)
+for path in files:
+    parts = path.relative_to(root).with_suffix('').parts
+    importlib.import_module('.'.join(parts[:-1] if path.name == '__init__.py' else parts))
+assert subprocess.run([sys.executable, '-m', '{module}', 'invalid-stage'], capture_output=True, timeout=10).returncode != 0
+if '{key}' == 'agent-runtime':
+    assert subprocess.run(['codex', '--version'], capture_output=True, check=True, timeout=10).stdout.strip() == b'codex-cli 0.161.0'
+else:
+    assert not any(shutil.which(p) for p in ('node', 'npm', 'codex', 'pytest'))
+"""
         engine.run(
             image,
-            key + "-imports",
+            key + "-conformance",
             ["-c", script],
             options=[
+                *docker_security_args(SandboxPolicy()),
                 "--network=none",
-                "--read-only",
-                "--cap-drop=ALL",
-                "--security-opt=no-new-privileges:true",
                 "--entrypoint",
                 interpreter,
             ],
         )
-        if key == "agent-runtime":
-            version = engine.run(
-                image,
-                "codex-version",
-                ["--version"],
-                options=["--network=none", "--read-only", "--entrypoint", "codex"],
-            )
-            require(
-                version.strip() == b"codex-cli 0.161.0",
-                "installed Codex version differs",
-            )
-        else:
-            engine.run(
-                image,
-                "trusted-tooling",
-                [
-                    "-c",
-                    "import shutil; assert not any(shutil.which(p) for p in ('node','npm','codex','pytest'))",
-                ],
-                options=["--network=none", "--read-only", "--entrypoint", interpreter],
-            )
-        try:
-            engine.run(
-                image,
-                key + "-invalid-stage",
-                ["invalid-stage"],
-                options=["--network=none", "--read-only"],
-            )
-        except RuntimeError:
-            rejected = engine.inspect(
-                "container", f"wfc-e2e-{engine.run_id}-{key}-invalid-stage"
-            )
-            require(
-                rejected["State"]["ExitCode"] != 0 and not rejected["State"]["Error"],
-                "production invalid stage did not execute/fail closed",
-            )
-        else:
-            raise AssertionError("production entrypoint accepted invalid stage")
         engine.report["production_images"][key] = {
             "id": image,
             "entrypoint_contents": "PASS",
@@ -471,7 +421,6 @@ def postgres(engine: Engine, reference: str) -> str:
         "postgres",
         [],
         options=[
-            "-d",
             "--network",
             network_name,
             "--publish",
@@ -485,7 +434,7 @@ def postgres(engine: Engine, reference: str) -> str:
             "--tmpfs",
             "/var/lib/postgresql/data:rw,nosuid,nodev,size=512m",
         ],
-        timeout=30,
+        detach=True,
     )
     metadata = engine.inspect("container", name)
     bindings = metadata["NetworkSettings"]["Ports"]["5432/tcp"]
@@ -494,34 +443,24 @@ def postgres(engine: Engine, reference: str) -> str:
         "PG port is not private loopback",
     )
     dsn = f"postgresql+psycopg://fixture:{password}@127.0.0.1:{int(bindings[0]['HostPort'])}/workflow_test"
-    from sqlalchemy import create_engine, text
+    import psycopg
 
-    database = create_engine(
-        dsn, connect_args={"connect_timeout": 2}, hide_parameters=True
-    )
-    try:
-        for attempt in range(30):
-            try:
-                with database.connect() as connection:
-                    require(
-                        connection.execute(text("SELECT 1")).scalar_one() == 1,
-                        "PG readiness",
-                    )
-                    version = int(
-                        connection.execute(text("SHOW server_version_num")).scalar_one()
-                    )
-                    require(
-                        160000 <= version < 170000, "fixture requires PostgreSQL 16"
-                    )
-                break
-            except Exception:
-                if attempt == 29:
-                    raise RuntimeError(
-                        "disposable PostgreSQL readiness timed out"
-                    ) from None
-                time.sleep(1)
-    finally:
-        database.dispose()
+    for attempt in range(30):
+        try:
+            with psycopg.connect(
+                dsn.replace("postgresql+psycopg:", "postgresql:"), connect_timeout=2
+            ) as connection:
+                version = int(
+                    connection.execute("SHOW server_version_num").fetchone()[0]
+                )
+            require(160000 <= version < 170000, "fixture requires PostgreSQL 16")
+            break
+        except psycopg.OperationalError:
+            if attempt == 29:
+                raise RuntimeError(
+                    "disposable PostgreSQL readiness timed out"
+                ) from None
+            time.sleep(1)
     env = dict(os.environ, PG_MIGRATOR_DSN=dsn)
     command(
         [sys.executable, "-m", "alembic", "upgrade", "head"],
@@ -603,8 +542,22 @@ def observe_stage(engine: Engine, runtime, claim, stage: Path, mode: str):
     require(mounts["/workspace"]["Source"] == str(stage), "workspace source changed")
     if mode in {"test", "probe"}:
         require(host["NetworkMode"] == "none", "test/probe network isolation differs")
+    launch = next(item for item in reversed(engine.launches) if item["name"] == name)
+    launch["id"] = data["Id"]
     record = {
         "stage": mode,
+        "id": data["Id"],
+        "started_at": data["State"]["StartedAt"],
+        "observed_at": time.time(),
+        "startup_error": data["State"]["Error"],
+        "oom_killed": data["State"]["OOMKilled"],
+        "limit_seconds": int(
+            next(
+                value.split("=", 1)[1]
+                for value in data["Config"]["Env"]
+                if value.startswith("WFC_RUNTIME_SECONDS=")
+            )
+        ),
         "image_id": data["Image"],
         "mount_destinations": sorted(mounts),
         "network": host["NetworkMode"],
@@ -635,6 +588,9 @@ def make_runtime(engine: Engine, config: dict, ledger, guard, state: Path):
             if claim.dispatch_id not in engine.dispatches:
                 engine.dispatches.append(claim.dispatch_id)
                 engine.save()  # persist exact identities BEFORE any launch
+            engine.launches.append(
+                {"name": f"my-wfc-{claim.dispatch_id}-{mode}", "id": None}
+            )
             engine.report["active_stage"] = {
                 "dispatch_id": claim.dispatch_id,
                 "stage": mode,
@@ -652,11 +608,49 @@ def make_runtime(engine: Engine, config: dict, ledger, guard, state: Path):
     )
 
 
+def verify_timeout(
+    marker: Path, token: str, observed: dict, error: Exception | None, elapsed: float
+) -> float:
+    from agent_workflow.application.exceptions import RuntimeExecutionError
+
+    require(
+        isinstance(error, (RuntimeExecutionError, TimeoutError)),
+        "expected a runtime timeout failure",
+    )
+    require(
+        marker.is_file() and marker.read_text() == token,
+        "intended timeout workload did not start",
+    )
+    require(
+        bool(observed.get("id"))
+        and not observed.get("started_at", "0001").startswith("0001"),
+        "worker did not launch",
+    )
+    require(
+        not observed["startup_error"] and not observed["oom_killed"],
+        "unrelated container failure",
+    )
+    require(
+        observed["running"] or observed["exit_code"] == 124,
+        "worker exited without timeout",
+    )
+    # Admission/startup delay must not masquerade as time spent executing.
+    started_at = datetime.fromisoformat(
+        observed["started_at"].replace("Z", "+00:00")
+    ).timestamp()
+    execution_age = observed["observed_at"] - started_at
+    require(
+        1 <= observed["limit_seconds"] <= 10
+        and observed["limit_seconds"] - 0.5 <= execution_age <= elapsed + 0.5
+        and elapsed < 25,
+        "timeout did not reach its execution budget",
+    )
+    return execution_age
+
+
 def production_stages(engine: Engine, config: dict):
     from agent_workflow.application.dispatch.ports import DispatchClaim
-    from agent_workflow.application.exceptions import RuntimeExecutionError
     from agent_workflow.domain.dispatch.identity import DispatchIdentity
-    from agent_workflow.domain.exceptions import BusinessRuleError
 
     class StandaloneDispatch:
         def is_pre_launch(self, dispatch_id):
@@ -674,56 +668,95 @@ def production_stages(engine: Engine, config: dict):
     )
     for mode in ("probe", "test", "timeout"):
         engine.report["active_check"] = "production-" + mode
-        engine.save()
         stage = engine.scratch / ("production-" + mode)
         stage.mkdir(mode=0o777)
         stage.chmod(0o777)
+        token = uuid.uuid4().hex
+        marker = stage / ".timeout-started"
         if mode != "probe":
+            workload = (
+                "def test_timeout():\n    from pathlib import Path\n    import time\n"
+                f"    Path('.timeout-started').write_text('{token}')\n    time.sleep(60)\n"
+            )
             (stage / "test_fixture.py").write_text(
-                "def test_fixture():\n    assert 1 + 1 == 2\n"
-                if mode == "test"
-                else "def test_timeout():\n    import time\n    time.sleep(30)\n"
+                workload
+                if mode == "timeout"
+                else "def test_fixture():\n    assert 1 + 1 == 2\n"
             )
         claim = DispatchClaim(
             uuid.uuid4().hex,
             "PRODUCTION",
             "0" * 40,
-            time.time() + (3 if mode == "timeout" else 60),
+            time.time() + (10 if mode == "timeout" else 60),
             0,
             identity=DispatchIdentity(1, 2, "fixture-app", 123),
         )
+        started = time.monotonic()
+        error, result, execution_age = None, b"", None
         try:
+            try:
+                result = runtime.run_stage(
+                    claim, stage, "test" if mode == "timeout" else mode
+                )
+            except Exception as caught:
+                error = caught
             if mode == "timeout":
-                started = time.monotonic()
-                try:
-                    runtime.run_stage(claim, stage, "test")
-                except (TimeoutError, BusinessRuleError, RuntimeExecutionError):
-                    require(time.monotonic() - started < 25, "timeout was not bounded")
-                else:
-                    raise AssertionError("timeout stage completed unexpectedly")
+                observations = engine.report.get("stages", {}).get(
+                    claim.dispatch_id, []
+                )
+                execution_age = verify_timeout(
+                    marker,
+                    token,
+                    observations[-1] if observations else {},
+                    error,
+                    time.monotonic() - started,
+                )
             else:
-                result = runtime.run_stage(claim, stage, mode)
-                if mode == "probe":
-                    require(
-                        b"SANDBOX_WRITE_ALLOWED_OUTSIDE_DENIED" in result,
-                        "production probe receipt missing",
+                require(error is None, "production stage failed")
+                require(
+                    (
+                        b"SANDBOX_WRITE_ALLOWED_OUTSIDE_DENIED"
+                        if mode == "probe"
+                        else b"1 passed"
                     )
-                else:
-                    require(b"1 passed" in result, "production test did not run")
+                    in result,
+                    "production stage receipt missing",
+                )
         finally:
-            runtime.stop(claim.dispatch_id)
+            stop_started = time.monotonic()
+            runtime.stop(
+                claim.dispatch_id
+            )  # production stop verifies exact-name absence
+            require(time.monotonic() - stop_started < 15, "runtime stop exceeded bound")
         runtime.release_engine(claim.dispatch_id)
-        engine.report["checks"]["production-" + mode] = "PASS"
+        engine.report["checks"]["production-" + mode] = {
+            "status": "PASS",
+            "stop_seconds": time.monotonic() - stop_started,
+            "workload_age_seconds": execution_age,
+        }
         engine.save()
 
 
+def refuse_replay(dispatch, task_id: str, observed: list) -> None:
+    count = len(observed)  # snapshot BEFORE the call; observed is mutable
+    require(
+        dispatch.execute({task_id}, timeout=60) is False, "blocked dispatch replayed"
+    )
+    require(len(observed) == count, "fault replay launched a stage")
+
+
 def run_cases(engine: Engine, config: dict, dsn: str, base: str):
+    import unittest
+
+    import pytest
+    from pg_task_fixtures import authorize_task
     from sqlalchemy import text
 
     from agent_workflow.app_config import AppConfig
     from agent_workflow.application.dispatch.run_dispatch_pass import (
         RunDispatchPassUseCase,
     )
+    from agent_workflow.application.exceptions import RuntimeExecutionError
     from agent_workflow.application.runtime.dtos import RuntimeSpec
     from agent_workflow.application.runtime.ports import RuntimeAdapters
     from agent_workflow.application.runtime.services.agent_execution import (
@@ -735,7 +768,6 @@ def run_cases(engine: Engine, config: dict, dsn: str, base: str):
     from agent_workflow.composition.review_deps import (
         create_get_review_context_use_case,
     )
-    from agent_workflow.composition.task_deps import create_authorize_task_use_case
     from agent_workflow.composition.task_handoff_deps import PostgresHandoffProvider
     from agent_workflow.domain.dispatch.identity import DispatchIdentity
     from agent_workflow.infrastructure.database.repositories.dispatch_ledger import (
@@ -752,42 +784,45 @@ def run_cases(engine: Engine, config: dict, dsn: str, base: str):
         worker_assignment_payload,
     )
     from agent_workflow.infrastructure.runtime.workspace import RuntimeWorkspace
-    from agent_workflow.interfaces.cli.task_spec import ProvisionTaskSpec
 
+    check = unittest.TestCase()  # assertions remain active under Python -O
     identity = DispatchIdentity(1, 2, "fixture-app", 123)
     with PostgresFactory.open(AppConfig(pg_runtime_dsn=dsn)) as factory:
         ledger = PostgresDispatchLedger(
             factory, role="dev", phase="code", identity=identity
         )
+        assignments = GetCoderAssignmentUseCase(
+            create_get_review_context_use_case(factory)
+        )
         for case in CASES:
             engine.report["active_check"] = case
             engine.save()
-            task_id = "E2E-" + case
-            branch = "codex/" + task_id
-            spec = ProvisionTaskSpec(
-                task_id=task_id,
-                title="Disposable fixture",
-                description=case,
-                acceptance_criteria=["synthetic deterministic fixture"],
-                definition_of_done="fixture only",
-                repository="builacviet/agent-workflow",
-                branch=branch,
-                base_sha=base,
-                requested_effort="medium",
-                risk_level="LOW",
-                require_verified_effort=False,
-                context_paths=["handoff.md"],
-                synthetic=True,
+            task_id, branch = "E2E-" + case, "codex/E2E-" + case
+            authorize_task(
+                factory,
+                dict(
+                    task_id=task_id,
+                    title="Disposable fixture",
+                    description=case,
+                    acceptance_criteria=["synthetic deterministic fixture"],
+                    definition_of_done="fixture only",
+                    repository="builacviet/agent-workflow",
+                    branch=branch,
+                    base_sha=base,
+                    requested_effort="medium",
+                    risk_level="LOW",
+                    require_verified_effort=False,
+                    context_paths=["handoff.md"],
+                    synthetic=True,
+                ),
             )
-            with create_authorize_task_use_case(factory) as authorize:
-                authorize.execute(spec.to_command())
             worktree = engine.scratch / task_id
             worktree.mkdir()
-            config["tasks"][task_id] = {
-                "worktree": str(worktree),
-                "write_paths": ["answer.py", "handoff.md"],
-                "handoff_path": "handoff.md",
-            }
+            config["tasks"][task_id] = dict(
+                worktree=str(worktree),
+                write_paths=["answer.py", "handoff.md"],
+                handoff_path="handoff.md",
+            )
             leadership = PostgresLeadershipLock(factory, LeadershipDomain.CONTROLLER)
             runtime = make_runtime(
                 engine,
@@ -809,176 +844,91 @@ def run_cases(engine: Engine, config: dict, dsn: str, base: str):
                 handoff_provider=PostgresHandoffProvider(factory),
                 require_ci_tracking=False,
             )
-            dispatch = RunDispatchPassUseCase(
-                leadership,
-                ledger,
-                GetCoderAssignmentUseCase(create_get_review_context_use_case(factory)),
-                service,
-            )
-            caught = None
+            dispatch = RunDispatchPassUseCase(leadership, ledger, assignments, service)
             started = time.monotonic()
-            try:
-                require(
-                    dispatch.execute({task_id}, timeout=60),
-                    "Controller did not claim fixture",
-                )
-            except Exception as error:
-                caught = type(
-                    error
-                ).__name__  # never record potentially secret exception content
-            with factory.transaction() as connection:
-                row = (
-                    connection.execute(
-                        text(
-                            "SELECT dispatch_id, status, slot, result_sha FROM agent_dispatches WHERE task_id=:task"
-                        ),
-                        {"task": task_id},
-                    )
-                    .mappings()
-                    .one()
-                )
-                task = (
-                    connection.execute(
-                        text(
-                            "SELECT status, current_head_sha FROM tasks WHERE task_id=:task"
-                        ),
-                        {"task": task_id},
-                    )
-                    .mappings()
-                    .one()
-                )
-                evidence = (
-                    connection.execute(
-                        text(
-                            "SELECT input_sha, published_head_sha, observed_image_id FROM agent_execution_evidence WHERE dispatch_id=:dispatch"
-                        ),
-                        {"dispatch": row["dispatch_id"]},
-                    )
-                    .mappings()
-                    .all()
-                )
-            elapsed = time.monotonic() - started
-            dispatch_id = row["dispatch_id"]
-            stage = worktree / ".runtime/dispatch" / dispatch_id
-            observed = engine.report.get("stages", {}).get(dispatch_id, [])
             if case == "success":
-                require(caught is None, "success flow raised")
-                require(
-                    row["status"] == "DONE" and row["slot"] is None,
-                    "dispatch not terminal",
-                )
-                require(
-                    task["status"] == "READY_IN_REVIEW"
-                    and task["current_head_sha"] == row["result_sha"],
-                    "handoff state mismatch",
-                )
-                require(
-                    len(evidence) == 1
-                    and evidence[0]["input_sha"] == base
-                    and evidence[0]["published_head_sha"] == row["result_sha"]
-                    and evidence[0]["observed_image_id"]
-                    == config["agent_runtime_image_id"],
-                    "PG runtime evidence mismatch",
-                )
-                require(
-                    [item["stage"] for item in observed]
-                    == ["prepare", "code", "test", "publish"],
-                    "success stage sequence differs",
-                )
-                head = (
-                    command(
-                        [
-                            "git",
-                            "-c",
-                            "safe.directory=" + str(stage / "remote.git"),
-                            "-C",
-                            str(stage / "remote.git"),
-                            "rev-parse",
-                            "refs/heads/" + branch,
-                        ]
+                check.assertTrue(dispatch.execute({task_id}, timeout=60))
+            else:
+                with pytest.raises((RuntimeExecutionError, TimeoutError)):
+                    dispatch.execute({task_id}, timeout=60)
+            elapsed = time.monotonic() - started
+            with factory.transaction() as connection:
+                state = (
+                    connection.execute(
+                        text("""
+                    SELECT d.dispatch_id, d.status, d.slot, d.result_sha,
+                           t.status AS task_status, t.current_head_sha,
+                           e.input_sha, e.published_head_sha, e.observed_image_id
+                    FROM agent_dispatches d JOIN tasks t ON t.task_id=d.task_id
+                    LEFT JOIN agent_execution_evidence e ON e.dispatch_id=d.dispatch_id
+                    WHERE d.task_id=:task
+                """),
+                        {"task": task_id},
                     )
+                    .mappings()
+                    .one()
+                )
+            dispatch_id = state["dispatch_id"]
+            observed = engine.report.get("stages", {}).get(dispatch_id, [])
+            stages = [item["stage"] for item in observed]
+            if case == "success":
+                check.assertEqual(
+                    (state["status"], state["slot"], state["task_status"]),
+                    ("DONE", None, "READY_IN_REVIEW"),
+                )
+                check.assertEqual(stages, ["prepare", "code", "test", "publish"])
+                check.assertEqual(
+                    (state["input_sha"], state["observed_image_id"]),
+                    (base, config["agent_runtime_image_id"]),
+                )
+                check.assertEqual(state["result_sha"], state["current_head_sha"])
+                check.assertEqual(state["result_sha"], state["published_head_sha"])
+                remote = worktree / ".runtime/dispatch" / dispatch_id / "remote.git"
+                git = ["git", "-c", "safe.directory=" + str(remote), "-C", str(remote)]
+                head = (
+                    command([*git, "rev-parse", "refs/heads/" + branch])
                     .decode()
                     .strip()
                 )
-                require(head == row["result_sha"], "disposable remote/head mismatch")
-                handoff = command(
-                    [
-                        "git",
-                        "-c",
-                        "safe.directory=" + str(stage / "remote.git"),
-                        "-C",
-                        str(stage / "remote.git"),
-                        "show",
-                        head + ":handoff.md",
-                    ]
-                ).decode()
-                require(
-                    task_id in handoff and base in handoff and "exit 0" in handoff,
-                    "handoff contents differ",
-                )
-                require(
-                    not runtime.sandbox._engine_path(dispatch_id).exists(),
-                    "terminal engine pin retained",
-                )
+                check.assertEqual(head, state["result_sha"])
+                handoff = command([*git, "show", head + ":handoff.md"]).decode()
+                for required in (task_id, base, "exit 0"):
+                    check.assertIn(required, handoff)
             else:
-                require(caught is not None, "fault flow unexpectedly succeeded")
-                expected_stages = (
+                check.assertEqual(
+                    stages,
                     ["prepare", "code", "test"]
                     if case == "failed-test"
-                    else ["prepare", "code"]
+                    else ["prepare", "code"],
                 )
-                require(
-                    [item["stage"] for item in observed] == expected_stages,
-                    "fault occurred at the wrong stage",
+                check.assertEqual(observed[0]["exit_code"], 0)
+                check.assertEqual(
+                    (state["status"], state["slot"], state["result_sha"]),
+                    ("BLOCKED", 1, None),
                 )
-                require(observed[0]["exit_code"] == 0, "fixture preparation failed")
+                check.assertIsNone(state["current_head_sha"])
+                check.assertIsNone(state["input_sha"])
                 if case == "timeout":
                     require(
-                        50 <= elapsed < 100,
-                        "code timeout was not observed within its bound",
+                        50 <= elapsed < 100 and observed[-1]["running"],
+                        "Code workload did not time out",
                     )
                 else:
-                    require(
-                        observed[-1]["exit_code"] != 0 and not observed[-1]["running"],
-                        "expected worker failure not observed",
-                    )
-                require(
-                    row["status"] == "BLOCKED"
-                    and row["slot"] == 1
-                    and row["result_sha"] is None,
-                    "fault dispatch not blocked",
-                )
-                require(
-                    task["current_head_sha"] is None and not evidence,
-                    "fault produced handoff/evidence",
-                )
-                require(
-                    not any(item["stage"] == "publish" for item in observed),
-                    "fault reached publication",
-                )
-                require(
-                    runtime.sandbox._engine_path(dispatch_id).exists(),
-                    "recovery pin missing",
-                )
-                # A second Controller pass must not replay the blocked slot.
-                replacement_lock = PostgresLeadershipLock(
+                    check.assertNotEqual(observed[-1]["exit_code"], 0)
+                    check.assertFalse(observed[-1]["running"])
+                check.assertTrue(runtime.sandbox._engine_path(dispatch_id).exists())
+                replacement = PostgresLeadershipLock(
                     factory, LeadershipDomain.CONTROLLER
                 )
-                require(
-                    not RunDispatchPassUseCase(
-                        replacement_lock, ledger, dispatch._assignment, service
-                    ).execute({task_id}, timeout=60),
-                    "blocked dispatch replayed",
+                refuse_replay(
+                    RunDispatchPassUseCase(replacement, ledger, assignments, service),
+                    task_id,
+                    observed,
                 )
-                require(
-                    len(engine.report["stages"][dispatch_id]) == len(observed),
-                    "fault replay launched a stage",
-                )
-                # Explicit local reconciliation, no retry of uncertain publication.
                 recovery_lock = PostgresLeadershipLock(
                     factory, LeadershipDomain.CONTROLLER
                 )
-                require(recovery_lock.try_acquire(), "recovery leadership unavailable")
+                check.assertTrue(recovery_lock.try_acquire())
                 recovery = make_runtime(
                     engine,
                     config,
@@ -992,10 +942,6 @@ def run_cases(engine: Engine, config: dict, dsn: str, base: str):
                     recovery.release_engine(dispatch_id)
                 finally:
                     recovery_lock.release()
-                require(
-                    not recovery.sandbox._engine_path(dispatch_id).exists(),
-                    "reconciled pin remains",
-                )
                 with factory.transaction() as connection:
                     recovered = connection.execute(
                         text(
@@ -1003,57 +949,39 @@ def run_cases(engine: Engine, config: dict, dsn: str, base: str):
                         ),
                         {"dispatch": dispatch_id},
                     ).one()
-                require(
-                    tuple(recovered) == ("ACKNOWLEDGED", None),
-                    "recovery ledger not terminal",
-                )
-            engine.report["checks"][case] = {
-                "status": "PASS",
-                "dispatch_id": dispatch_id,
-                "expected_failure": case != "success",
-                "error_type": caught,
-                "elapsed_seconds": round(elapsed, 2),
-                "initial_dispatch_status": row["status"],
-                "task_status": task["status"],
-                "published_head_sha": row["result_sha"],
-                "runtime_evidence_count": len(evidence),
-                "recovery": "terminal pin absent"
-                if case == "success"
-                else "BLOCKED pin retained, replay refused, reconciled and ACKNOWLEDGED",
-            }
+                check.assertEqual(tuple(recovered), ("ACKNOWLEDGED", None))
+            check.assertFalse(runtime.sandbox._engine_path(dispatch_id).exists())
+            engine.report["checks"][case] = dict(
+                status="PASS",
+                state=dict(state),
+                elapsed_seconds=elapsed,
+                reconciled=case != "success",
+            )
             engine.save()
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scratch", required=True, type=Path)
-    parser.add_argument("--source-sha", required=True)
-    parser.add_argument("--daemon-id", required=True)
-    parser.add_argument("--postgres-image", required=True)
-    args = parser.parse_args()
-    host = os.environ.get("DOCKER_HOST", "")
-    if (
-        not re.fullmatch(r"unix:///[A-Za-z0-9_./-]+", host)
-        or host in {"unix:///var/run/docker.sock", "unix:///run/docker.sock"}
-        or os.environ.get("DOCKER_CONTEXT")
-        or args.scratch.resolve() != args.scratch
-        or SOURCE != args.scratch / "source"
-        or args.scratch.parent != Path("/var/tmp")
-        or not args.scratch.name.startswith("wfc-e2e-")
-        or args.scratch.stat().st_mode & 0o077
-        or not re.fullmatch(r"[a-f0-9]{40}", args.source_sha)
-        or not re.fullmatch(r"postgres@sha256:[a-f0-9]{64}", args.postgres_image)
-    ):
-        parser.error(
-            "invoke the reviewed Owner runner; unsafe internal harness arguments"
-        )
-    authorization = json.loads((args.scratch / "report.json").read_text())
-    if (
-        authorization.get("owner_local") is not True
-        or authorization.get("source_sha") != args.source_sha
-    ):
-        parser.error("missing runner authorization artifact")
-    engine = Engine(args.scratch, args.daemon_id, source_sha=args.source_sha)
+    scratch, source_sha, postgres_image = sys.argv[1:]
+    scratch = Path(scratch)
+    require(
+        SOURCE == scratch / "source"
+        and scratch.parent == Path("/var/tmp")
+        and scratch.stat().st_mode & 0o077 == 0,
+        "invoke the private archived runner",
+    )
+    authorization = json.loads((scratch / "report.json").read_text())
+    require(
+        authorization
+        == {"source_sha": source_sha, "status": "NOT VERIFIED", "owner_local": True},
+        "missing runner authorization",
+    )
+    engine = Engine(scratch, None, source_sha=source_sha)
+
+    def expired(signum, frame):
+        raise TimeoutError("Owner execution budget exceeded")
+
+    previous_alarm_handler = signal.signal(signal.SIGALRM, expired)
+    signal.alarm(3600)
     failed = False
     try:
         engine.report["active_check"] = "host-dependencies"
@@ -1069,14 +997,12 @@ def main() -> int:
         engine.report["active_check"] = "derived-images"
         fixture_context = engine.scratch / "fixture-build"
         fixture_context.mkdir()
-        for name in (
-            "runtime_fixture.py",
-            "deny_network.py",
-            "trusted_fixture.py",
-            "runtime.Dockerfile",
-            "trusted.Dockerfile",
-        ):
-            shutil.copyfile(Path(__file__).parent / name, fixture_context / name)
+        shutil.copytree(
+            Path(__file__).parent,
+            fixture_context,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
         seed = engine.scratch / "seed"
         base = seed_repository(seed)
         command(
@@ -1090,26 +1016,22 @@ def main() -> int:
                 "HEAD",
             ]
         )
-        trusted_fixture = engine.build(
-            fixture_context / "trusted.Dockerfile",
-            fixture_context,
-            "trusted-fixture",
-            parent=trusted,
+        trusted_fixture, runtime_fixture = [
+            engine.build(
+                fixture_context / (worker + ".Dockerfile"),
+                fixture_context,
+                worker + "-fixture",
+                parent=parent,
+            )
+            for worker, parent in (("trusted", trusted), ("runtime", runtime))
+        ]
+        engine.report["derived_images"] = dict(
+            trusted_git=trusted_fixture, agent_runtime=runtime_fixture
         )
-        runtime_fixture = engine.build(
-            fixture_context / "runtime.Dockerfile",
-            fixture_context,
-            "runtime-fixture",
-            parent=runtime,
-        )
-        engine.report["derived_images"] = {
-            "trusted_git": trusted_fixture,
-            "agent_runtime": runtime_fixture,
-        }
         engine.report["checks"]["derived-images"] = "PASS"
         engine.volume()
         engine.report["active_check"] = "postgres"
-        dsn = postgres(engine, args.postgres_image)
+        dsn = postgres(engine, postgres_image)
         engine.report["checks"]["postgres"] = "PASS"
         run_cases(
             engine, runtime_config(engine, trusted_fixture, runtime_fixture), dsn, base
@@ -1123,6 +1045,8 @@ def main() -> int:
             "Do not rerun publication. Inspect this run's journal and fences on the recorded isolated daemon. Never prune or touch foreign resources."
         )
     finally:
+        signal.alarm(0)  # cleanup has separately bounded commands
+        signal.signal(signal.SIGALRM, previous_alarm_handler)
         # Never delete a legacy volume that we did not create and independently own.
         cleaned = engine.cleanup()
         engine.report["status"] = "FAIL" if failed or not cleaned else "PASS"
