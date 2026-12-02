@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -587,8 +588,10 @@ def observe_stage(engine: Engine, runtime, claim, stage: Path, mode: str):
     if trusted:
         expected.add("/run/.secret/coder-app.pem")
         require(
-            mounts.get("/run/.secret/coder-app.pem", {}).get("RW") is False,
-            "PEM not read only",
+            mounts.get("/run/.secret/coder-app.pem", {}).get("RW") is False
+            and mounts["/run/.secret/coder-app.pem"]["Source"]
+            == str(Path(runtime.config["pem"]).resolve()),
+            "PEM source or read-only policy differs",
         )
     if mode == "code":
         expected.add("/home/coder/.codex")
@@ -620,6 +623,14 @@ def make_runtime(engine: Engine, config: dict, ledger, guard, state: Path):
     from agent_workflow.infrastructure.runtime.sandbox import SandboxManager
 
     class ObservedRuntime(DockerRuntime):
+        def bind_engine(self, dispatch_id):
+            # Workspace preparation can fail after binding but before the first stage.
+            # Journal the claim before even that pin can be written.
+            if dispatch_id not in engine.dispatches:
+                engine.dispatches.append(dispatch_id)
+                engine.save()
+            return super().bind_engine(dispatch_id)
+
         def run_stage(self, claim, stage, mode, prompt="", *, code_plan=None):
             if claim.dispatch_id not in engine.dispatches:
                 engine.dispatches.append(claim.dispatch_id)
@@ -1045,6 +1056,10 @@ def main() -> int:
     engine = Engine(args.scratch, args.daemon_id, source_sha=args.source_sha)
     failed = False
     try:
+        engine.report["active_check"] = "host-dependencies"
+        for module in ("pydantic", "sqlalchemy", "psycopg", "alembic"):
+            importlib.import_module(module)
+        engine.report["checks"]["host-dependencies"] = "PASS"
         engine.report["active_check"] = "preflight"
         engine.preflight()
         engine.report["active_check"] = "production-images"

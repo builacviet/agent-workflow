@@ -452,3 +452,41 @@ def test_archive_extracts_only_ordinary_committed_content(tmp_path):
     target = destination / "nested/tool.py"
     assert target.read_bytes() == b"pass"
     assert target.stat().st_mode & 0o7777 == 0o755
+
+
+def test_failure_after_binding_before_any_stage_retains_recovery_evidence(
+    tmp_path, monkeypatch
+):
+    from agent_workflow.infrastructure.runtime import docker_runtime
+
+    class Dispatch:
+        def is_pre_launch(self, dispatch_id):
+            return False
+
+        def retire_pre_launch(self, dispatch_id):
+            pass
+
+    engine = harness.Engine(tmp_path, "isolated-daemon")
+    monkeypatch.setattr(
+        docker_runtime,
+        "_selected_host",
+        lambda: "unix:///var/tmp/fixture-only/docker.sock",
+    )
+    monkeypatch.setattr(docker_runtime, "_require_engine", lambda: "isolated-daemon")
+    runtime = harness.make_runtime(
+        engine, {}, Dispatch(), lambda: True, tmp_path / "fixture-fences"
+    )
+    dispatch_id = "c" * 32
+    with pytest.raises(RuntimeError, match="before first launch"):
+        with runtime.bind_engine(dispatch_id):
+            raise RuntimeError("before first launch")
+    journal = json.loads((tmp_path / "journal.json").read_text())
+    assert journal["dispatches"] == [dispatch_id]
+    assert runtime.sandbox._engine_path(dispatch_id).exists()
+    monkeypatch.setattr(engine, "docker", lambda *args, **kwargs: b"")
+    assert not engine.cleanup()
+    assert engine.report["terminal_state"] == "NOT VERIFIED"
+    assert engine.report["retained_engine_pins"] == [
+        f"fixture-fences/{dispatch_id}.engine"
+    ]
+    assert runtime.sandbox._engine_path(dispatch_id).exists()
