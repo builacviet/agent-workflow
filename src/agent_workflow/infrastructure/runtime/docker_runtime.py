@@ -13,6 +13,7 @@ from pathlib import Path
 
 from agent_workflow.application.dispatch.ports import DispatchClaim
 from agent_workflow.application.exceptions import (
+    InvalidApplicationRequestError,
     RuntimeAdmissionError,
     RuntimeContractError,
 )
@@ -41,7 +42,12 @@ from agent_workflow.infrastructure.runtime.sandbox import (
     _selected_host,
     docker_security_args,
 )
-from agent_workflow.infrastructure.runtime.worker_config import validate_image_ids
+from agent_workflow.infrastructure.runtime.worker_config import (
+    CODEX_AUTH_PURPOSE_LABEL,
+    LEGACY_CODEX_AUTH_VOLUME,
+    validate_codex_auth_volume,
+    validate_image_ids,
+)
 from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
 
 
@@ -340,10 +346,34 @@ class DockerRuntime:
             args += _environment(code_plan.env if mode == "code" and code_plan else ())
         if mode == "code":
             self._validate_code_plan(code_plan)
-            volume = self.config.get("codex_auth_volume")
-            if volume != "techlead-review-poc_codex_auth":
-                raise RuntimeAdmissionError("dedicated POC Codex auth volume required")
-            sandbox.docker_command(["docker", "volume", "inspect", volume])
+            try:
+                volume = validate_codex_auth_volume(
+                    self.config.get("codex_auth_volume")
+                )
+            except InvalidApplicationRequestError:
+                raise RuntimeAdmissionError(
+                    "approved Codex auth volume name required"
+                ) from None
+            # Inspect only this existing named volume; Docker must never provision it.
+            raw = sandbox.docker_command(["docker", "volume", "inspect", volume])
+            try:
+                rows = json.loads(raw)
+                metadata = rows[0] if isinstance(rows, list) and len(rows) == 1 else {}
+                valid = (
+                    isinstance(metadata, dict)
+                    and metadata.get("Name") == volume
+                    and metadata.get("Driver") == "local"
+                    and metadata.get("Options") in (None, {})
+                    and (
+                        volume == LEGACY_CODEX_AUTH_VOLUME
+                        or isinstance(metadata.get("Labels"), dict)
+                        and metadata["Labels"].get(CODEX_AUTH_PURPOSE_LABEL) == "codex"
+                    )
+                )
+            except (ValueError, TypeError):
+                valid = False
+            if not valid:
+                raise RuntimeAdmissionError("Codex auth volume metadata differs")
             args += [
                 "--mount",
                 f"type=volume,src={volume},dst=/home/coder/.codex",

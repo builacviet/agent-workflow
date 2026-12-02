@@ -28,6 +28,22 @@ WINDOWS_DEVICES = {"con", "prn", "aux", "nul"} | {
 }
 
 
+LEGACY_CODEX_AUTH_VOLUME = "techlead-review-poc_codex_auth"
+CODEX_AUTH_PURPOSE_LABEL = "org.agent-workflow.credential"
+
+
+def validate_codex_auth_volume(value: object) -> str:
+    """Accept only explicit project credential-volume names, never mount syntax."""
+    if not isinstance(value, str) or (
+        value != LEGACY_CODEX_AUTH_VOLUME
+        and not re.fullmatch(
+            r"agent-workflow-codex-auth-[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?", value
+        )
+    ):
+        raise InvalidApplicationRequestError("approved Codex auth volume name required")
+    return value
+
+
 def safe_path(value: str) -> str:
     path = PurePosixPath(value)
     if (
@@ -101,10 +117,7 @@ def validate_config(config: dict, *, require_database: bool = True) -> None:
         independent_path(profile)
         if hashlib.sha256(profile.read_bytes()).hexdigest() != config["seccomp_sha256"]:
             raise InvalidApplicationRequestError("seccomp profile digest mismatch")
-        if config.get("codex_auth_volume") != "techlead-review-poc_codex_auth":
-            raise InvalidApplicationRequestError(
-                "dedicated POC Codex auth volume required"
-            )
+        validate_codex_auth_volume(config.get("codex_auth_volume"))
     validate_image_ids(config)
     if not isinstance(config.get("model"), str) or not config["model"].strip():
         raise InvalidApplicationRequestError("operator-selected model required")

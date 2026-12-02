@@ -94,3 +94,37 @@ Live Docker conformance remains unverified.
 An additional approved coding runtime should require **only** a version-compatible adapter, approved manifest/image/configuration and contract tests. Domain/Application business decisions and Controller orchestration do not gain provider-specific conditionals.
 
 For any new adapter test: unsupported runtime/version/capability/role/phase, wrong image, malicious output, secret env value, timeout, cancellation, execution recovery, independent evidence and unchanged Code/Test isolation. Role expansion and new execution backend remain separate approved tasks; neither is required by R0.
+
+## G3D Owner-local verification harness
+
+The [local E2E guide](../guides/worker-runtime-e2e.md) documents the opt-in runner
+and separates actual production-image conformance, derived fixture execution and
+unverified live services. `scripts/run_worker_runtime_e2e.py` requires a clean
+TL-reviewed HEAD and `--authorize-local-e2e` on a trusted local Linux daemon,
+including an occupied Docker Desktop/WSL2 engine. Foreign resources are allowed;
+only exact run-owned resources can be removed. It never reads operator credentials
+or inspects/reuses the legacy OAuth volume. Test-only
+entrypoints inject local Git/publication and deterministic executor ports while
+retaining the production worker use cases, Controller dispatch, PostgreSQL ledger,
+DockerRuntime admission and typed contracts. Additional fixture-only seccomp denies
+socket creation; production launch networking and security policy are unchanged.
+
+The existing smoke script remains pending actual Owner-local Probe/Test/timeout
+evidence. Coder offline tests and hosted CI do not establish Docker acceptance:
+**OWNER_LOCAL_E2E_PENDING** until Owner records evidence for the exact reviewed HEAD.
+
+The correction round records all results and recovery intent in one atomic report.
+Unacknowledged creates cannot be settled by an empty inventory; pending work or
+engine pins preserve dependent resources and cause nonzero exit. The production
+timeout requires proof of the intended sleeping workload, a spent budget and
+bounded confirmed stop. The approved shared-engine amendment validates the sole
+trusted `codex_auth_volume` setting in configuration and Code admission. Exact
+legacy names remain compatible; new `agent-workflow-codex-auth-<safe suffix>`
+names require the credential purpose label, local driver and no driver options.
+Production inspects exact existing metadata only and never provisions volumes.
+The harness creates a unique synthetic labelled volume, verifies ownership before
+Code, and guards dispatch launch/stop/reconcile by recorded immutable IDs, image,
+private workspace and stage metadata. Uncertain observations preserve dependencies.
+Trusted Docker administrators remain the boundary; hostile concurrent API writers
+are outside this guarantee. See the guide for WSL2 usage and separate trusted
+operator credential provisioning.

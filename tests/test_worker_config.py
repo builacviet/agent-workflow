@@ -269,3 +269,53 @@ def test_shared_worker_credentials_validate_resolved_target_of_relative_alias(
     assert validate_worker_app_credentials(
         1, 2, Path("alias.key"), "fixture-app", 123
     ) == target.resolve(strict=True)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "techlead-review-poc_codex_auth",
+        "agent-workflow-codex-auth-owner",
+        "agent-workflow-codex-auth-e2e-012abc",
+    ],
+)
+def test_explicit_project_auth_volume_names(config, name):
+    from agent_workflow.infrastructure.runtime.worker_config import (
+        validate_codex_auth_volume,
+    )
+
+    assert validate_codex_auth_volume(name) == name
+    config["codex_auth_volume"] = name
+    validate_config(config)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        None,
+        1,
+        [],
+        "",
+        "other-project-auth",
+        "workflow-console-v2-codex-auth",
+        "/tmp/auth",
+        "../auth",
+        "auth:/mount",
+        "agent-workflow-codex-auth-A",
+        "agent-workflow-codex-auth-",
+        "agent-workflow-codex-auth-a,readonly",
+        "agent-workflow-codex-auth-a b",
+        "agent-workflow-codex-auth-a\n",
+        "agent-workflow-codex-auth-" + "a" * 65,
+    ],
+)
+def test_auth_volume_name_rejects_untrusted_mount_syntax(config, name):
+    from agent_workflow.infrastructure.runtime.worker_config import (
+        validate_codex_auth_volume,
+    )
+
+    with pytest.raises(InvalidApplicationRequestError):
+        validate_codex_auth_volume(name)
+    config["codex_auth_volume"] = name
+    with pytest.raises(InvalidApplicationRequestError):
+        validate_config(config)

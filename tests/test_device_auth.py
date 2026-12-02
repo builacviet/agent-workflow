@@ -63,6 +63,11 @@ def test_only_code_gets_device_auth_mount(tmp_path, monkeypatch, mode):
     monkeypatch.setattr(sandbox, "_local_image", lambda image, **_: image)
 
     def command(args):
+        if args[:3] == ["docker", "volume", "inspect"]:
+            commands.append(args)
+            return json.dumps(
+                [{"Name": args[-1], "Driver": "local", "Options": None}]
+            ).encode()
         if args[:3] == ["docker", "container", "inspect"]:
             pin = (
                 config["trusted_git_image_id"]

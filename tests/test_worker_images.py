@@ -146,6 +146,10 @@ def host(tmp_path, monkeypatch):
 
     def command(args):
         commands.append(args)
+        if args[:3] == ["docker", "volume", "inspect"]:
+            return json.dumps(
+                [{"Name": args[-1], "Driver": "local", "Options": None}]
+            ).encode()
         if args[:3] == ["docker", "container", "inspect"]:
             return (
                 TRUSTED if args[-1].endswith(("prepare", "publish")) else RUNTIME
@@ -399,3 +403,73 @@ def test_custom_runtime_selection_retains_fixed_test_probe_image(host, tmp_path,
     args = launch.call_args.args[0]
     assert args[-2:] == [RUNTIME, mode]
     assert "--network=none" in args
+
+
+@pytest.mark.parametrize(
+    "name", ["techlead-review-poc_codex_auth", "agent-workflow-codex-auth-owner"]
+)
+@pytest.mark.parametrize(
+    "fault", [None, "name", "driver", "options", "purpose", "ambiguous", "malformed"]
+)
+def test_code_requires_exact_existing_credential_metadata(
+    host, tmp_path, monkeypatch, name, fault
+):
+    runtime, claim, launch, _, _ = host
+    runtime.config["codex_auth_volume"] = name
+    metadata = {
+        "Name": name,
+        "Driver": "local",
+        "Options": None,
+        "Labels": {"org.agent-workflow.credential": "codex"},
+    }
+    if fault == "name":
+        metadata["Name"] = "foreign"
+    if fault == "driver":
+        metadata["Driver"] = "nfs"
+    if fault == "options":
+        metadata["Options"] = {"device": "/host"}
+    if fault == "purpose":
+        metadata["Labels"] = None
+    rows = [metadata, metadata] if fault == "ambiguous" else [metadata]
+    calls = []
+
+    def command(args):
+        calls.append(args)
+        if args[:3] == ["docker", "volume", "inspect"]:
+            return b"invalid" if fault == "malformed" else json.dumps(rows).encode()
+        return RUNTIME.encode()
+
+    monkeypatch.setattr(sandbox, "docker_command", command)
+    plan = RuntimePlan(("code",), (("WFC_CODEX_MODEL", "gpt-6-luna"),))
+    valid = (
+        fault is None or fault == "purpose" and name == "techlead-review-poc_codex_auth"
+    )
+    if valid:
+        runtime._docker_bound(claim, tmp_path, "code", "", plan)
+        assert (
+            f"type=volume,src={name},dst=/home/coder/.codex" in launch.call_args.args[0]
+        )
+    else:
+        with pytest.raises(RuntimeAdmissionError, match="metadata"):
+            runtime._docker_bound(claim, tmp_path, "code", "", plan)
+        launch.assert_not_called()
+    assert calls[0] == ["docker", "volume", "inspect", name]
+    assert all("create" not in call for call in calls)
+
+
+@pytest.mark.parametrize(
+    "name", [None, 12, "foreign", "/path", "agent-workflow-codex-auth-a,readonly"]
+)
+def test_invalid_volume_name_rejected_before_inspect_or_launch(host, tmp_path, name):
+    runtime, claim, launch, _, commands = host
+    runtime.config["codex_auth_volume"] = name
+    with pytest.raises(RuntimeAdmissionError, match="volume name"):
+        runtime._docker_bound(
+            claim,
+            tmp_path,
+            "code",
+            "",
+            RuntimePlan(("code",), (("WFC_CODEX_MODEL", "gpt-6-luna"),)),
+        )
+    assert commands == []
+    launch.assert_not_called()
