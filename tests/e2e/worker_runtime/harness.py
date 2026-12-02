@@ -475,25 +475,39 @@ else:
 
 
 def postgres(engine: Engine, reference: str) -> str:
+    def step(name: str) -> None:
+        engine.report["postgres_step"] = name
+        engine.save()
+
+    step("pull_image")
     engine.docker("pull", reference, timeout=300)
     image = engine.inspect("image", reference)["Id"]
     engine.report["postgres_image_id"] = image
     password = uuid.uuid4().hex  # disposable fixture only; never written to reports
     name = f"wfc-e2e-{engine.run_id}-postgres"
     network_name = f"wfc-e2e-{engine.run_id}-pg"
+    step("create_bridge_network")
+    require(
+        network_name not in engine.inventory("network"), "PG network name collision"
+    )
     network = engine.intent("network", network_name)
     engine.docker(
         "network",
         "create",
-        "--internal",
+        "--driver",
+        "bridge",
         "--label",
         f"{LABEL}={engine.run_id}",
         network_name,
     )
     metadata = engine.inspect("network", network_name)
     network["id"] = engine.owned(network, metadata)
-    require(metadata["Internal"] is True, "PG network is not internal")
-    engine.save()
+    step("verify_bridge_network")
+    require(
+        metadata.get("Driver") == "bridge" and metadata.get("Internal") is False,
+        "PG network must be a non-internal bridge",
+    )
+    step("start_postgres")
     engine.run(
         image,
         "postgres",
@@ -514,15 +528,35 @@ def postgres(engine: Engine, reference: str) -> str:
         ],
         detach=True,
     )
+    step("verify_loopback_binding")
     metadata = engine.inspect("container", name)
-    bindings = metadata["NetworkSettings"]["Ports"]["5432/tcp"]
+    settings = metadata["NetworkSettings"]
     require(
-        len(bindings) == 1 and bindings[0]["HostIp"] == "127.0.0.1",
+        set(settings.get("Networks", {})) == {network_name},
+        "PG container network differs",
+    )
+    bindings = (settings.get("Ports") or {}).get("5432/tcp")
+    require(
+        isinstance(bindings, list) and len(bindings) == 1,
+        "PG port binding is missing or ambiguous",
+    )
+    binding = bindings[0]
+    require(
+        isinstance(binding, dict) and binding.get("HostIp") == "127.0.0.1",
         "PG port is not private loopback",
     )
-    dsn = f"postgresql+psycopg://fixture:{password}@127.0.0.1:{int(bindings[0]['HostPort'])}/workflow_test"
+    port = binding.get("HostPort")
+    require(
+        isinstance(port, str)
+        and port.isascii()
+        and port.isdecimal()
+        and 1 <= int(port) <= 65535,
+        "PG host port is invalid",
+    )
+    dsn = f"postgresql+psycopg://fixture:{password}@127.0.0.1:{port}/workflow_test"
     import psycopg
 
+    step("wait_for_postgres")
     for attempt in range(30):
         try:
             with psycopg.connect(
@@ -531,6 +565,7 @@ def postgres(engine: Engine, reference: str) -> str:
                 version = int(
                     connection.execute("SHOW server_version_num").fetchone()[0]
                 )
+            step("verify_server_version")
             require(160000 <= version < 170000, "fixture requires PostgreSQL 16")
             break
         except psycopg.OperationalError:
@@ -539,6 +574,7 @@ def postgres(engine: Engine, reference: str) -> str:
                     "disposable PostgreSQL readiness timed out"
                 ) from None
             time.sleep(1)
+    step("migrate_schema")
     env = dict(os.environ, PG_MIGRATOR_DSN=dsn)
     command(
         [sys.executable, "-m", "alembic", "upgrade", "head"],
@@ -546,6 +582,7 @@ def postgres(engine: Engine, reference: str) -> str:
         env=env,
         timeout=60,
     )
+    step("ready")
     return dsn
 
 

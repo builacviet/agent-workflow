@@ -86,8 +86,12 @@ are separate from derived fixture execution. The latter copies only fixture
 entrypoints, a Git bundle and an additional inherited seccomp restriction denying
 `socket`/`socketpair`. Failure to install that restriction aborts. Production
 Code/Prepare/Publish networking and security policy remain unchanged; fixture
-network denial does **not** establish production network denial. PG uses a private
-internal network, loopback ephemeral port and tmpfs. Workers receive no PG
+network denial does **not** establish production network denial. PG uses a
+run-owned non-internal bridge network, a dynamically allocated host port bound
+only to 127.0.0.1, and tmpfs. Internal networks do not support this published
+port on Docker Desktop. The bridge is not an egress isolation boundary.
+The harness verifies the network and loopback binding before connecting and
+records the current PostgreSQL setup step in the report. Workers receive no PG
 credentials, host environment or Docker socket.
 
 Trusted fixture ports use local Git, synthetic identity and fake publication;

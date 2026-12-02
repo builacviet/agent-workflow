@@ -291,6 +291,111 @@ def test_cleanup_refuses_foreign_ambiguous_volume_and_retains_evidence(
     )
 
 
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "network_collision",
+        "internal",
+        "empty",
+        "null",
+        "wildcard",
+        "extra",
+        "port",
+        "network",
+    ],
+)
+def test_postgres_requires_owned_bridge_and_exact_loopback_binding(
+    tmp_path, monkeypatch, fault
+):
+    from unittest.mock import MagicMock
+
+    import psycopg
+
+    engine = harness.Engine(tmp_path, "fixture-daemon")
+    network = f"wfc-e2e-{engine.run_id}-pg"
+    image = "sha256:" + "a" * 64
+    calls = []
+    options_seen = []
+    bindings = [{"HostIp": "127.0.0.1", "HostPort": "49152"}]
+    if fault == "empty":
+        bindings = []
+    elif fault == "null":
+        bindings = None
+    elif fault == "wildcard":
+        bindings[0]["HostIp"] = "0.0.0.0"
+    elif fault == "extra":
+        bindings.append({"HostIp": "::", "HostPort": "49152"})
+    elif fault == "port":
+        bindings[0]["HostPort"] = "0"
+
+    def docker(*args, **kwargs):
+        calls.append(args)
+        if args[:2] == ("network", "ls"):
+            return (network if fault == "network_collision" else "foreign").encode()
+        return b""
+
+    def inspect(kind, name):
+        if kind == "image":
+            return {"Id": image}
+        if kind == "network":
+            return {
+                "Id": "b" * 64,
+                "Driver": "bridge",
+                "Internal": fault == "internal",
+                "Labels": {harness.LABEL: engine.run_id},
+            }
+        return {
+            "NetworkSettings": {
+                "Ports": {"5432/tcp": bindings},
+                "Networks": {("foreign" if fault == "network" else network): {}},
+            }
+        }
+
+    def run(image_id, key, args, *, options, detach):
+        assert image_id == image and key == "postgres" and detach
+        options_seen.extend(options)
+
+    connect = MagicMock()
+    connect.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (
+        160001,
+    )
+    migrate = MagicMock(return_value=b"")
+    monkeypatch.setattr(engine, "docker", docker)
+    monkeypatch.setattr(engine, "inspect", inspect)
+    monkeypatch.setattr(engine, "run", run)
+    monkeypatch.setattr(psycopg, "connect", connect)
+    monkeypatch.setattr(harness, "command", migrate)
+    if fault:
+        with pytest.raises(AssertionError):
+            harness.postgres(engine, "postgres@sha256:" + "c" * 64)
+        connect.assert_not_called()
+        migrate.assert_not_called()
+        expected = (
+            "create_bridge_network"
+            if fault == "network_collision"
+            else "verify_bridge_network"
+            if fault == "internal"
+            else "verify_loopback_binding"
+        )
+        assert engine.report["postgres_step"] == expected
+        if fault == "network_collision":
+            assert not engine.resources
+    else:
+        dsn = harness.postgres(engine, "postgres@sha256:" + "c" * 64)
+        assert "@127.0.0.1:49152/workflow_test" in dsn
+        connect.assert_called_once()
+        migrate.assert_called_once()
+        assert engine.report["postgres_step"] == "ready"
+    if fault != "network_collision":
+        create = next(c for c in calls if c[:2] == ("network", "create"))
+        assert "--internal" not in create
+        assert create[create.index("--driver") + 1] == "bridge"
+    if options_seen:
+        assert options_seen[options_seen.index("--publish") + 1] == "127.0.0.1::5432"
+    assert "POSTGRES_PASSWORD" not in json.dumps(engine.report)
+
+
 def test_build_refuses_existing_run_tag_before_mutation(tmp_path, monkeypatch):
     engine = harness.Engine(tmp_path, "shared-daemon")
     tag = f"wfc-e2e-{engine.run_id}:trusted-git"
