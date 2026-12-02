@@ -837,7 +837,16 @@ def test_pg_once_runs_native_dev_stages(
                 f"type=volume,src={volume},dst=/home/coder/.codex",
             ]
             assert f"WFC_CODEX_MODEL={config['model']}" in args
-            assert json.loads(prompt.split("\n", 1)[1]) == assignment
+            from agent_workflow.contracts.agent_runtime import (
+                ExecuteAgentResponse,
+                decode_request,
+                encode_response,
+            )
+
+            wire = decode_request(prompt)
+            assert json.loads(wire.prompt.split("\n", 1)[1]) == assignment
+            assert wire.input_sha == base_sha
+            assert wire.spec.model == config["model"]
             assert not any(
                 path.name in {".git", ".secret", ".codex"} for path in source.rglob("*")
             )
@@ -845,6 +854,16 @@ def test_pg_once_runs_native_dev_stages(
             (source / "src" / "value.txt").write_bytes(b"after\n")
             if fault == "outside_allowlist":
                 (source / "outside.txt").write_bytes(b"unexpected\n")
+            return encode_response(
+                ExecuteAgentResponse(
+                    wire.version,
+                    wire.dispatch_id,
+                    wire.input_sha,
+                    wire.spec,
+                    "0.161.0",
+                    0,
+                )
+            ).encode()
         else:
             assert mode == "test" and "--network=none" in args
             assert mounts == [f"type=bind,src={source},dst=/workspace"]

@@ -5,6 +5,7 @@ import json
 import runpy
 import sys
 import time
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -85,7 +86,9 @@ def test_only_code_gets_device_auth_mount(tmp_path, monkeypatch, mode):
             claim.input_sha,
             frozenset({"workspace-write"}),
         )
-        runtime.run_code(claim, tmp_path, registry.plan(request), "", None)
+        runtime.run_code(
+            claim, tmp_path, registry.plan(request), request, "opaque prompt", None
+        )
     else:
         runtime.run_stage(
             claim,
@@ -121,15 +124,38 @@ def test_entry_uses_file_login_without_api_key(tmp_path, monkeypatch, logged_in)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("CODEX_HOME", str(auth))
     monkeypatch.setenv("WFC_CODEX_MODEL", "fixture")
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        StringIO(
+            json.dumps(
+                {
+                    "version": 1,
+                    "dispatch_id": "a" * 32,
+                    "input_sha": "b" * 40,
+                    "spec": {
+                        "runtime": "codex",
+                        "provider": "openai",
+                        "model": "fixture",
+                        "effort": None,
+                    },
+                    "role": "dev",
+                    "prompt": "opaque",
+                    "deadline": time.time() + 60,
+                }
+            )
+        ),
+    )
     monkeypatch.setenv("CODEX_API_KEY", "synthetic-disallowed")
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic-disallowed")
     monkeypatch.setattr(sys, "argv", ["entry", "code"])
     calls = []
 
     def run(args, **kwargs):
-        import os
-
-        assert "CODEX_API_KEY" not in os.environ and "OPENAI_API_KEY" not in os.environ
+        assert (
+            "CODEX_API_KEY" not in kwargs["env"]
+            and "OPENAI_API_KEY" not in kwargs["env"]
+        )
         calls.append(args)
         return SimpleNamespace(returncode=0)
 
@@ -143,7 +169,7 @@ def test_entry_uses_file_login_without_api_key(tmp_path, monkeypatch, logged_in)
         assert result.value.code == 0
         assert 'cli_auth_credentials_store="file"' in calls[0]
     else:
-        assert "Device login missing" in str(result.value)
+        assert result.value.code == 1
         assert not calls
 
 

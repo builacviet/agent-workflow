@@ -133,8 +133,10 @@ class FakeRuntime:
     def assert_engine(self, dispatch_id):
         self._call("engine")
 
-    def run_code(self, claim, source, plan, prompt, approved_image_id):
+    def run_code(self, claim, source, plan, request, prompt, approved_image_id):
         self._call("code")
+        assert request.dispatch_id == claim.dispatch_id
+        assert request.input_sha == claim.input_sha
         return b"", None
 
     def source_digest(self, source):

@@ -1,0 +1,235 @@
+"""Controller to worker CLI roundtrip and strict pre-launch/receipt rejection."""
+
+import json
+import runpy
+import sys
+from dataclasses import asdict, replace
+from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from agent_workflow.application.dispatch.ports import DispatchClaim
+from agent_workflow.application.exceptions import RuntimeContractError
+from agent_workflow.application.runtime.dtos import RuntimeRequest, RuntimeSpec
+from agent_workflow.contracts import agent_runtime as wire
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
+from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
+from agent_workflow.infrastructure.runtime.docker_runtime import DockerRuntime
+from agent_workflow.infrastructure.runtime.registry import RuntimeRegistry
+from agent_workflow.infrastructure.runtime.sandbox import SandboxManager
+from agent_workflow.workers.agent_runtime.infrastructure import codex_executor
+
+
+@pytest.fixture
+def boundary(tmp_path, monkeypatch):
+    from agent_workflow.infrastructure.runtime import docker_runtime
+
+    monkeypatch.setattr(docker_runtime.time, "time", lambda: 100)
+    runtime = DockerRuntime(
+        {"model": "gpt-6-luna"},
+        dispatch=Mock(),
+        leadership_guard=lambda: True,
+        sandbox=SandboxManager(tmp_path / "fences"),
+    )
+    claim = DispatchClaim(
+        "a" * 32, "TASK", "b" * 40, 150, 0, DispatchIdentity(1, 2, "fixture-app", 123)
+    )
+    request = RuntimeRequest(
+        RuntimeSpec("codex", "openai", "gpt-6-luna"),
+        "dev",
+        "code",
+        claim.dispatch_id,
+        claim.input_sha,
+    )
+    launch = Mock(return_value=b"typed receipt")
+    monkeypatch.setattr(runtime, "run_stage", launch)
+    return runtime, claim, request, launch
+
+
+def receipt(request):
+    return wire.ExecuteAgentResponse(
+        1,
+        request.dispatch_id,
+        request.input_sha,
+        wire.AgentSpec(**asdict(request.spec)),
+        "0.161.0",
+        0,
+    )
+
+
+def test_controller_to_entrypoint_to_executor_to_registry(
+    boundary, tmp_path, monkeypatch
+):
+    runtime, claim, request, launch = boundary
+    registry = RuntimeRegistry((CodexCLIPlugin(),))
+    auth = tmp_path / "auth"
+    auth.mkdir()
+    (auth / "auth.json").write_text("{}")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("CODEX_HOME", str(auth))
+    monkeypatch.setenv("WFC_CODEX_MODEL", request.spec.model)
+    monkeypatch.setenv("WFC_RUNTIME_SECONDS", "40")
+    process = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(codex_executor.subprocess, "run", process)
+    output, errors = StringIO(), StringIO()
+
+    def run_stage(claim_arg, source, mode, payload, *, code_plan):
+        assert claim_arg is claim and mode == "code"
+        decoded = wire.decode_request(payload)
+        assert decoded.deadline <= claim.deadline
+        assert decoded.spec == receipt(request).spec
+        assert code_plan == registry.plan(request)
+        monkeypatch.setattr(sys, "stdin", StringIO(payload))
+        monkeypatch.setattr(sys, "stdout", output)
+        monkeypatch.setattr(sys, "stderr", errors)
+        monkeypatch.setattr(sys, "argv", ["coder_entry", "code"])
+        with pytest.raises(SystemExit) as result:
+            runpy.run_path(
+                str(Path(__file__).resolve().parents[1] / "docker/coder_entry.py"),
+                run_name="__main__",
+            )
+        assert result.value.code == 0
+        return output.getvalue().encode()
+
+    monkeypatch.setattr(runtime, "run_stage", run_stage)
+    payload, image = runtime.run_code(
+        claim, tmp_path, registry.plan(request), request, "opaque λ\nprompt", None
+    )
+    result = registry.result(request, payload, observed_image_id=image)
+    assert result.telemetry == "UNVERIFIED"
+    assert result.observed_model is result.observed_effort is None
+    assert result.observed_image_id is None
+    assert errors.getvalue() == ""
+    assert process.call_args.kwargs["input"] == "opaque λ\nprompt"
+    assert process.call_args.kwargs["timeout"] == 40
+    assert "opaque" not in output.getvalue()
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "dispatch",
+        "input",
+        "role",
+        "phase",
+        "model",
+        "provider",
+        "effort",
+        "plan",
+        "oversize",
+        "blank",
+        "shape",
+    ],
+)
+def test_reject_before_launch(boundary, tmp_path, mutation):
+    runtime, claim, request, launch = boundary
+    plan = CodexCLIPlugin().plan(request)
+    prompt = "opaque"
+    if mutation in {"dispatch", "input", "role", "phase"}:
+        field, value = {
+            "dispatch": ("dispatch_id", "c" * 32),
+            "input": ("input_sha", "c" * 40),
+            "role": ("role", "qc"),
+            "phase": ("phase", "test"),
+        }[mutation]
+        request = replace(request, **{field: value})
+    elif mutation in {"model", "provider", "effort"}:
+        request = replace(request, spec=replace(request.spec, **{mutation: "other"}))
+    elif mutation == "plan":
+        plan = replace(plan, env=(("WFC_CODEX_MODEL", "other"),))
+    elif mutation == "oversize":
+        prompt = "λ" * wire.MAX_REQUEST_CHARS
+    elif mutation == "blank":
+        prompt = " \n"
+    else:
+        request = asdict(request)
+    with pytest.raises(RuntimeContractError):
+        runtime.run_code(claim, tmp_path, plan, request, prompt, None)
+    launch.assert_not_called()
+
+
+def test_unicode_character_limit_and_operation_deadline(
+    boundary, tmp_path, monkeypatch
+):
+    runtime, claim, request, launch = boundary
+    from agent_workflow.infrastructure.runtime import docker_runtime
+
+    monkeypatch.setattr(docker_runtime, "operation_timeout", lambda _: 5)
+    runtime.run_code(
+        claim, tmp_path, CodexCLIPlugin().plan(request), request, "λ" * 200000, None
+    )
+    decoded = wire.decode_request(launch.call_args.args[3])
+    assert decoded.prompt == "λ" * 200000
+    assert decoded.deadline == 105
+    base = wire.encode_request(replace(decoded, prompt="x"))
+    exact = replace(decoded, prompt="λ" * (wire.MAX_REQUEST_CHARS - len(base) + 1))
+    assert len(wire.encode_request(exact)) == wire.MAX_REQUEST_CHARS
+    with pytest.raises(ValueError):
+        wire.encode_request(replace(exact, prompt=exact.prompt + "λ"))
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "dispatch_id",
+        "input_sha",
+        "spec",
+        "declared_runtime_version",
+        "exit_code",
+        "bool",
+        "float",
+        "version",
+        "missing",
+        "extra",
+        "duplicate",
+        "nested_duplicate",
+        "malformed",
+        "noisy",
+        "oversize",
+        "raw",
+        "utf8",
+    ],
+)
+def test_strict_receipt(boundary, mutation):
+    _, _, request, _ = boundary
+    data = asdict(receipt(request))
+    if mutation in {
+        "dispatch_id",
+        "input_sha",
+        "declared_runtime_version",
+        "exit_code",
+        "version",
+    }:
+        data[mutation] = {
+            "dispatch_id": "c" * 32,
+            "input_sha": "c" * 40,
+            "declared_runtime_version": "wrong",
+            "exit_code": 1,
+            "version": 2,
+        }[mutation]
+    elif mutation == "spec":
+        data["spec"]["model"] = "wrong"
+    elif mutation in {"bool", "float"}:
+        data["exit_code"] = False if mutation == "bool" else 0.0
+    elif mutation == "missing":
+        del data["input_sha"]
+    elif mutation == "extra":
+        data["observed_model"] = "fabricated"
+    payload = json.dumps(data)
+    if mutation == "duplicate":
+        payload = payload.replace('"version":', '"version": 1, "version":')
+    elif mutation == "nested_duplicate":
+        payload = payload.replace('"model":', '"model": "other", "model":')
+    elif mutation in {"malformed", "noisy", "oversize", "raw"}:
+        payload = {
+            "malformed": "{",
+            "noisy": "log\n" + payload,
+            "oversize": " " * (wire.MAX_RESPONSE_CHARS + 1),
+            "raw": "old CLI output",
+        }[mutation]
+    output = b"\xff" if mutation == "utf8" else payload.encode()
+    with pytest.raises(RuntimeContractError, match="invalid Codex receipt"):
+        RuntimeRegistry((CodexCLIPlugin(),)).result(request, output)

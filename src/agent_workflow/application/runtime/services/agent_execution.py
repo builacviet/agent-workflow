@@ -178,7 +178,7 @@ class AgentExecutionService:
         engine.assert_engine(dispatch_id)
         with _phase(engine, dispatch_id):
             output, observed_image_id = engine.run_code(
-                claim, source, plan, prompt, approved_image_id
+                claim, source, plan, request, prompt, approved_image_id
             )
             runtime_result = self._registry.result(
                 request, output, observed_image_id=observed_image_id
