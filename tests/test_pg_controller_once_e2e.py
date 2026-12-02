@@ -797,6 +797,9 @@ def test_pg_once_runs_native_dev_stages(
             ].encode()
         if args[:3] == ["docker", "volume", "inspect"]:
             assert args == ["docker", "volume", "inspect", volume]
+            return json.dumps(
+                [{"Name": volume, "Driver": "local", "Options": None}]
+            ).encode()
         else:
             assert args[:-1] == ["docker", "container", "ls", "-aq", "--filter"]
             assert args[-1].startswith(f"name=^/my-wfc-{dispatch_id}-")

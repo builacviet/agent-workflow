@@ -19,12 +19,13 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 from agent_workflow.budget import cleanup_budget
 from agent_workflow.infrastructure.runtime import sandbox
 
 SOURCE = Path(__file__).resolve().parents[3]
-AUTH_VOLUME = "techlead-review-poc_codex_auth"
+PURPOSE_LABEL = "org.agent-workflow.credential"
 LABEL = "org.agent-workflow.e2e.run"
 CASES = (
     "success",
@@ -64,6 +65,7 @@ class Engine:
         self.scratch, self.daemon_id = scratch, daemon_id
         self.host = os.environ.get("DOCKER_HOST", "")
         self.run_id = uuid.uuid4().hex
+        self.auth_volume = f"agent-workflow-codex-auth-e2e-{self.run_id}"
         self.resources: list[dict] = []
         self.dispatches: list[str] = []
         self.launches: list[dict] = []
@@ -75,6 +77,7 @@ class Engine:
             daemon_id=daemon_id,
             docker_host=self.host,
             run_id=self.run_id,
+            auth_volume=self.auth_volume,
             resources=self.resources,
             dispatches=self.dispatches,
             launches=self.launches,
@@ -107,27 +110,7 @@ class Engine:
         self.daemon_id = detected
         self.report["daemon_id"] = detected
         self.save()
-        # Nothing from another run, including stopped containers/anonymous volumes.
-        require(
-            not self.docker("container", "ls", "-aq").strip(),
-            "engine is not empty: containers",
-        )
-        volumes = self.docker("volume", "ls", "-q").decode().splitlines()
-        require(
-            AUTH_VOLUME not in volumes,
-            "legacy OAuth volume exists; never inspect/read/delete it",
-        )
-        require(not volumes, "engine is not empty: volumes")
-        networks = [
-            json.loads(line)
-            for line in self.docker("network", "ls", "--format", "{{json .}}")
-            .decode()
-            .splitlines()
-        ]
-        require(
-            all(row["Name"] in {"bridge", "host", "none"} for row in networks),
-            "engine has foreign networks",
-        )
+        # Trusted shared daemon: foreign inventory is allowed and never inspected.
         self.report["checks"]["preflight"] = "PASS"
         self.save()
 
@@ -145,6 +128,15 @@ class Engine:
     def owned(self, item: dict, metadata: dict):
         labels = metadata.get("Labels") or metadata.get("Config", {}).get("Labels", {})
         require(labels.get(LABEL) == self.run_id, "foreign resource; retain and stop")
+        if item["kind"] == "volume":
+            require(
+                item["name"] == self.auth_volume
+                and metadata.get("Name") == self.auth_volume
+                and metadata.get("Driver") == "local"
+                and metadata.get("Options") in (None, {})
+                and labels.get(PURPOSE_LABEL) == "codex",
+                "synthetic credential volume metadata differs",
+            )
         actual = metadata.get("Id", metadata.get("Name"))
         require(item["id"] is None or actual == item["id"], "resource identity changed")
         return actual
@@ -152,14 +144,21 @@ class Engine:
     def volume(self):
         # Recheck immediately before create; never use Docker's implicit volume creation.
         require(
-            AUTH_VOLUME not in self.docker("volume", "ls", "-q").decode().splitlines(),
+            self.auth_volume
+            not in self.docker("volume", "ls", "-q").decode().splitlines(),
             "OAuth volume appeared",
         )
-        item = self.intent("volume", AUTH_VOLUME)
+        item = self.intent("volume", self.auth_volume)
         self.docker(
-            "volume", "create", "--label", f"{LABEL}={self.run_id}", AUTH_VOLUME
+            "volume",
+            "create",
+            "--label",
+            f"{LABEL}={self.run_id}",
+            "--label",
+            f"{PURPOSE_LABEL}=codex",
+            self.auth_volume,
         )
-        item["id"] = self.owned(item, self.inspect("volume", AUTH_VOLUME))
+        item["id"] = self.owned(item, self.inspect("volume", self.auth_volume))
         self.save()
 
     def build(
@@ -485,7 +484,7 @@ def runtime_config(engine: Engine, trusted: str, runtime: str) -> dict:
         "app_slug": "fixture-app",
         "bot_id": 123,
         "pem": str(pem),
-        "codex_auth_volume": AUTH_VOLUME,
+        "codex_auth_volume": engine.auth_volume,
         "runtime": "codex",
         "model": "gpt-6.1-sol",
         "seccomp_profile": str(profile),
@@ -494,20 +493,39 @@ def runtime_config(engine: Engine, trusted: str, runtime: str) -> dict:
     }
 
 
-def observe_stage(engine: Engine, runtime, claim, stage: Path, mode: str):
+def observe_stage(
+    engine: Engine, runtime, claim, stage: Path, mode: str, *, metadata=None
+):
     name = f"my-wfc-{claim.dispatch_id}-{mode}"
-    names = (
-        engine.docker("container", "ls", "-a", "--format", "{{.Names}}")
-        .decode()
-        .splitlines()
-    )
-    if name not in names:
+    if metadata is None and name not in engine.inventory("container"):
         return
-    data = engine.inspect("container", name)
+    data = engine.inspect("container", name) if metadata is None else metadata
     trusted = mode in {"prepare", "publish"}
-    expected_image = runtime.config[
-        "trusted_git_image_id" if trusted else "agent_runtime_image_id"
-    ]
+    key = "trusted_git" if trusted else "agent_runtime"
+    expected_image = runtime.config[key + "_image_id"]
+    derived = engine.report["derived_images"].get(key) == expected_image
+    entrypoint = (
+        [
+            "python3" if trusted else "python",
+            "/opt/fixture/"
+            + ("trusted_fixture.py" if trusted else "runtime_fixture.py"),
+        ]
+        if derived
+        else [
+            "python3" if trusted else "python",
+            "-m",
+            "agent_workflow.workers."
+            + ("trusted_git.cli" if trusted else "agent_runtime.interfaces.cli"),
+        ]
+    )
+    require(
+        bool(re.fullmatch(r"[a-f0-9]{64}", data.get("Id", "")))
+        and data.get("Name") == "/" + name
+        and data.get("Config", {}).get("Labels", {}).get("my-wfc.phase") == "3.1"
+        and data.get("Path") == entrypoint[0]
+        and data.get("Args") == [*entrypoint[1:], mode],
+        "worker identity or stage metadata differs",
+    )
     require(data["Image"] == expected_image, "observed image mismatch")
     host = data["HostConfig"]
     require(
@@ -536,7 +554,7 @@ def observe_stage(engine: Engine, runtime, claim, stage: Path, mode: str):
     if mode == "code":
         expected.add("/home/coder/.codex")
         require(
-            mounts.get("/home/coder/.codex", {}).get("Name") == AUTH_VOLUME,
+            mounts.get("/home/coder/.codex", {}).get("Name") == engine.auth_volume,
             "unexpected OAuth volume",
         )
     require(set(mounts) == expected, "stage has unexpected mounts")
@@ -544,6 +562,10 @@ def observe_stage(engine: Engine, runtime, claim, stage: Path, mode: str):
     if mode in {"test", "probe"}:
         require(host["NetworkMode"] == "none", "test/probe network isolation differs")
     launch = next(item for item in reversed(engine.launches) if item["name"] == name)
+    require(launch["id"] in (None, data["Id"]), "worker identity changed")
+    require(launch["workspace"] == str(stage), "worker workspace ownership changed")
+    if metadata is not None:
+        return  # Recovery validation must not append/rewrite launch evidence.
     launch["id"] = data["Id"]
     record = {
         "stage": mode,
@@ -572,24 +594,90 @@ def observe_stage(engine: Engine, runtime, claim, stage: Path, mode: str):
     engine.save()
 
 
+def guard_dispatch(
+    engine: Engine, runtime, dispatch_id: str, *, launching: str | None = None
+):
+    """Check names only first; inspect only acknowledged run launches on recovery."""
+    require(dispatch_id in engine.dispatches, "dispatch is not run-owned")
+    names = engine.inventory("container")
+    prefix = sandbox._dispatch_prefix(dispatch_id)
+    require(
+        not any(name == prefix or name.startswith(prefix + "-") for name in names),
+        "unexpected custom sandbox; retain and stop",
+    )
+    for mode in ("prepare", "code", "test", "probe", "publish"):
+        name = f"my-wfc-{dispatch_id}-{mode}"
+        launches = [item for item in engine.launches if item["name"] == name]
+        if launching == mode:
+            require(not launches and name not in names, "dispatch name collision")
+            continue
+        require(
+            not any(item["id"] is None for item in launches),
+            "unsettled worker create; retain recovery evidence",
+        )
+        if name in names:
+            require(len(launches) == 1, "foreign dispatch container; retain and stop")
+            launch = launches[0]
+            data = engine.inspect("container", name)
+            require(data.get("Id") == launch["id"], "worker identity changed")
+            # Reuse the exact image/mount/stage checks used on first observation.
+            observe_stage(
+                engine,
+                runtime,
+                SimpleNamespace(dispatch_id=dispatch_id),
+                Path(launch["workspace"]),
+                mode,
+                metadata=data,
+            )
+
+
 def make_runtime(engine: Engine, config: dict, ledger, guard, state: Path):
     from agent_workflow.infrastructure.runtime.docker_runtime import DockerRuntime
     from agent_workflow.infrastructure.runtime.sandbox import SandboxManager
 
     class ObservedRuntime(DockerRuntime):
+        def stop(self, dispatch_id):
+            with cleanup_budget():
+                guard_dispatch(engine, self, dispatch_id)
+                return super().stop(dispatch_id)
+
+        def reconcile(self, dispatch_id):
+            with cleanup_budget():
+                guard_dispatch(engine, self, dispatch_id)
+                return super().reconcile(dispatch_id)
+
         def bind_engine(self, dispatch_id):
             # Workspace preparation can fail after binding but before the first stage.
             # Journal the claim before even that pin can be written.
             if dispatch_id not in engine.dispatches:
                 engine.dispatches.append(dispatch_id)
                 engine.save()
+            guard_dispatch(engine, self, dispatch_id)
             return super().bind_engine(dispatch_id)
 
         def run_stage(self, claim, stage, mode, prompt="", *, code_plan=None):
             if claim.dispatch_id not in engine.dispatches:
                 engine.dispatches.append(claim.dispatch_id)
                 engine.save()  # persist exact identities BEFORE any launch
-            launch = {"name": f"my-wfc-{claim.dispatch_id}-{mode}", "id": None}
+            require(
+                stage.resolve().is_relative_to(engine.scratch.resolve())
+                and stage == stage.resolve(),
+                "workspace is outside private run scope",
+            )
+            guard_dispatch(engine, self, claim.dispatch_id, launching=mode)
+            if mode == "code":
+                item = next(
+                    item
+                    for item in engine.resources
+                    if item["kind"] == "volume" and item["name"] == engine.auth_volume
+                )
+                require(item["id"] is not None, "credential volume create unsettled")
+                engine.owned(item, engine.inspect("volume", engine.auth_volume))
+            launch = {
+                "name": f"my-wfc-{claim.dispatch_id}-{mode}",
+                "id": None,
+                "workspace": str(stage),
+            }
             engine.launches.append(launch)
             engine.report["active_stage"] = {
                 "dispatch_id": claim.dispatch_id,
@@ -1058,7 +1146,7 @@ def main() -> int:
         engine.report["failure_type"] = type(error).__name__
         engine.report["checks"][engine.report.get("active_check", "unknown")] = "FAIL"
         engine.report["recovery"] = (
-            "Do not rerun publication. Inspect this run's journal and fences on the recorded isolated daemon. Never prune or touch foreign resources."
+            "Do not rerun publication. Inspect this run's journal and fences on the recorded trusted daemon. Never prune or touch foreign resources."
         )
     finally:
         signal.alarm(0)  # cleanup has separately bounded commands

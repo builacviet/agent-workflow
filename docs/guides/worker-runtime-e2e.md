@@ -12,13 +12,12 @@ Use trusted Linux/WSL2, Python 3.11+, Git, Docker CLI and the project's existing
 host. Fixture socket restrictions support Linux x86_64 and aarch64 only. Docker
 must enforce the production seccomp, CPU, memory, PID and swap-limit checks.
 
-Owner must dedicate an **exclusively owned, empty, disposable engine** to this run.
-An existing Docker Desktop/WSL2 engine and its usual local socket are permitted
-under that condition; a different socket name does not establish isolation.
-Existing containers (including stopped ones), volumes or nondefault networks cause
-refusal. No engine is installed, configured or destroyed. The runner discovers and
-records the selected daemon ID through production admission, then pins/checks it
-for subsequent operations. A manual `--daemon-id` argument is no longer needed.
+Use an existing **trusted local Linux Docker daemon**, including Docker Desktop
+with WSL2 integration. Foreign containers, networks and volumes are allowed. The
+runner creates a unique run scope and checks exact ownership before cleanup; it
+does not inspect foreign resources beyond inventory names/IDs. No daemon is
+installed, configured or destroyed. Production engine admission records the daemon
+ID and subsequent operations check it. A manual `--daemon-id` is unnecessary.
 
 After TL review, substitute the reviewed HEAD and an Owner-approved **PostgreSQL
 16 registry digest** below. The PG digest is pulled and its immutable local ID is
@@ -29,26 +28,39 @@ python scripts/run_worker_runtime_e2e.py \
   --expected-head TL_REVIEWED_HEAD \
   --docker-host unix:///var/run/docker.sock \
   --postgres-image postgres@sha256:OWNER_APPROVED_POSTGRES_16_DIGEST \
-  --authorize-disposable-engine
+  --authorize-local-e2e
 ```
 
-Select the existing engine's actual local Unix socket if it differs. Do not run
-this in Commander, on a shared engine, or escalate privileges to pass preflight.
-Use one writer for the engine throughout the run.
+On WSL2, run from the Linux checkout with the existing Docker Desktop WSL
+integration enabled, using its actual local Unix socket (usually the one above).
+The Python environment must already contain the project dependencies. Do not run
+this inside Commander or grant it Docker access. The authorization flag permits
+only this fixture run; it grants no permission over other applications' resources.
 
-The hardcoded production Code credential-volume name,
-`techlead-review-poc_codex_auth`, still requires isolation. Preflight lists volume
-**names only** and refuses an existing volume without inspecting its contents.
-Only a new run-owned, labelled, **empty synthetic** volume is created. A real OAuth
-volume is never read, reused or deleted. If the ordinary Desktop engine contains
-that volume or other work, this command cannot safely run there in current scope.
+The harness creates `agent-workflow-codex-auth-e2e-<run_id>`, an empty synthetic
+volume carrying both its run label and `org.agent-workflow.credential=codex`.
+Names must be absent before creation. Metadata and ownership are checked after
+creation and immediately before Code. The real legacy OAuth volume and other
+foreign volumes are never inspected, mounted, reused or deleted by this harness.
 
-A separate production amendment would be needed to support coexistence with the
-real legacy OAuth volume: inject an explicitly approved, validated Code credential
-volume reference instead of enforcing the fixed name in
-`DockerRuntime._docker_bound` and `worker_config.validate_config`, with matching
-admission/ownership regressions. That change is **proposed only**, requires separate
-TL/Owner approval, and is not implemented here. No production test bypass is used.
+Production operators continue to provide the sole explicit `codex_auth_volume`
+setting. Accepted names are exact legacy `techlead-review-poc_codex_auth`, or
+`agent-workflow-codex-auth-` followed by 1–64 lowercase letters/digits/hyphens,
+starting and ending with a letter/digit. A trusted administrator must provision
+an existing local-driver volume with no driver options; namespaced volumes also
+require `org.agent-workflow.credential=codex`. Legacy volumes retain compatibility
+without that label. Credential provisioning/login is separate operator work;
+this runner never performs it or migrates credentials. Production inspects only
+configured volume metadata and fails closed before launch; it never implicitly
+creates volumes. Only Code receives that mount.
+
+Docker administrators are trusted. These checks do not protect against a hostile
+concurrent Docker API writer replacing resources between observation and use.
+Avoid concurrent management of this run's names, tags and dispatches. Container
+collision checks precede launch; recovery checks confirmed immutable IDs, expected
+image, private workspace, stage entrypoint/arguments and isolation. Unexpected
+custom sandbox names are refused. Production stop semantics remain unchanged;
+the fixture adds ownership guards before stop/reconcile.
 
 ## Acceptance map and limits
 
@@ -58,7 +70,7 @@ TL/Owner approval, and is not implemented here. No production test bypass is use
 | AC2 | Existing Controller dispatch/execution use cases, PG leadership/ledger/assignment/handoff and DockerRuntime; actual worker use cases with explicitly synthetic external ports in separate derived images |
 | AC3 | Production immutable admission; independently inspected stage image, mounts, nonroot/read-only/capability policy, Test/Probe network none; typed correlation; disposable Git commit/handoff and joined PG state evidence |
 | AC4 | Intended-stage failed Code/Test, timeout, stale/mismatched receipts; immutable replay-count snapshot; retained pin, refused replay and explicit reconciliation/ACKNOWLEDGED state |
-| AC5 | Explicit exclusive-engine authorization; private run scope; acknowledged create IDs; uncertain-create/dependency retention; bounded operations and nonsecret atomic report; nonzero failure |
+| AC5 | Explicit local-E2E authorization and shared-daemon ownership checks; private run scope; acknowledged create IDs; uncertain-create/dependency retention; bounded operations and nonsecret atomic report; nonzero failure |
 | AC6 | Offline regressions, Ruff/full suite and existing hosted CI; same Draft PR; independent TL review and Owner exact-HEAD execution remain required |
 
 The launcher archives only committed ordinary files into a private
@@ -110,7 +122,7 @@ are removed only after their identity/ownership match; cleanup stops at its firs
 failure and retains remaining dependencies. No prune, guessed cleanup or automatic
 publication replay is permitted.
 
-On failure, preserve the engine and report; do not rerun the script or publication.
+On failure, preserve the run resources and report; do not rerun the script or publication.
 TL/Owner must reconcile the exact recorded resources and pending create outcomes
 on the recorded daemon. Empty inventory alone is insufficient settlement evidence.
 Mismatched/foreign resources stay untouched. Source, Git and fence files remain in

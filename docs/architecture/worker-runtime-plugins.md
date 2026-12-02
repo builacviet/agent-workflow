@@ -100,9 +100,10 @@ For any new adapter test: unsupported runtime/version/capability/role/phase, wro
 The [local E2E guide](../guides/worker-runtime-e2e.md) documents the opt-in runner
 and separates actual production-image conformance, derived fixture execution and
 unverified live services. `scripts/run_worker_runtime_e2e.py` requires a clean
-TL-reviewed HEAD and an explicitly authorized empty, exclusive disposable Linux
-engine. An existing Docker Desktop/WSL2 engine is eligible only under that
-condition. It never reads operator credentials or reuses the legacy OAuth volume. Test-only
+TL-reviewed HEAD and `--authorize-local-e2e` on a trusted local Linux daemon,
+including an occupied Docker Desktop/WSL2 engine. Foreign resources are allowed;
+only exact run-owned resources can be removed. It never reads operator credentials
+or inspects/reuses the legacy OAuth volume. Test-only
 entrypoints inject local Git/publication and deterministic executor ports while
 retaining the production worker use cases, Controller dispatch, PostgreSQL ledger,
 DockerRuntime admission and typed contracts. Additional fixture-only seccomp denies
@@ -116,7 +117,14 @@ The correction round records all results and recovery intent in one atomic repor
 Unacknowledged creates cannot be settled by an empty inventory; pending work or
 engine pins preserve dependent resources and cause nonzero exit. The production
 timeout requires proof of the intended sleeping workload, a spent budget and
-bounded confirmed stop. The fixed OAuth volume still prevents safe coexistence
-with a real credential volume on a shared engine. A separately approved injected
-credential-volume reference would be required for that convenience; it is not part
-of G3D and no production boundary is changed.
+bounded confirmed stop. The approved shared-engine amendment validates the sole
+trusted `codex_auth_volume` setting in configuration and Code admission. Exact
+legacy names remain compatible; new `agent-workflow-codex-auth-<safe suffix>`
+names require the credential purpose label, local driver and no driver options.
+Production inspects exact existing metadata only and never provisions volumes.
+The harness creates a unique synthetic labelled volume, verifies ownership before
+Code, and guards dispatch launch/stop/reconcile by recorded immutable IDs, image,
+private workspace and stage metadata. Uncertain observations preserve dependencies.
+Trusted Docker administrators remain the boundary; hostile concurrent API writers
+are outside this guarantee. See the guide for WSL2 usage and separate trusted
+operator credential provisioning.

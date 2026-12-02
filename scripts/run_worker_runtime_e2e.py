@@ -82,23 +82,23 @@ def main() -> int:
         "--expected-head", required=True, help="Exact HEAD reviewed by TL"
     )
     parser.add_argument(
-        "--docker-host", required=True, help="Dedicated disposable local unix socket"
+        "--docker-host", required=True, help="Trusted shared local Unix socket"
     )
     parser.add_argument(
         "--postgres-image", required=True, help="Owner-approved postgres@sha256:digest"
     )
-    parser.add_argument("--authorize-disposable-engine", action="store_true")
+    parser.add_argument("--authorize-local-e2e", action="store_true")
     args = parser.parse_args()
     if (
         not re.fullmatch(r"[a-f0-9]{40}", args.expected_head)
         or sys.platform != "linux"
-        or not args.authorize_disposable_engine
+        or not args.authorize_local_e2e
         or not re.fullmatch(r"unix:///[A-Za-z0-9_./-]+", args.docker_host)
         or ".." in Path(args.docker_host.removeprefix("unix://")).parts
         or not re.fullmatch(r"postgres@sha256:[a-f0-9]{64}", args.postgres_image)
     ):
         parser.error(
-            "explicit isolated Linux engine authorization and immutable PostgreSQL digest required"
+            "explicit local Linux E2E authorization and immutable PostgreSQL digest required"
         )
     if git("status", "--porcelain", "--untracked-files=normal").strip():
         parser.error("commit the reviewed implementation and use a clean worktree")

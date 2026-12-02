@@ -131,7 +131,7 @@ def test_runner_refuses_unsafe_options_before_git_or_docker(monkeypatch, flag, v
         "argv",
         [
             "runner",
-            "--authorize-disposable-engine",
+            "--authorize-local-e2e",
             *[part for pair in options.items() for part in pair],
         ],
     )
@@ -144,7 +144,7 @@ def test_runner_refuses_unsafe_options_before_git_or_docker(monkeypatch, flag, v
 def test_runner_requires_reviewed_clean_head(monkeypatch):
     options = [
         "runner",
-        "--authorize-disposable-engine",
+        "--authorize-local-e2e",
         "--docker-host",
         "unix:///var/tmp/isolated/docker.sock",
         "--postgres-image",
@@ -163,24 +163,16 @@ def test_runner_requires_reviewed_clean_head(monkeypatch):
         runner.main()
 
 
-@pytest.mark.parametrize("volumes", [harness.AUTH_VOLUME + "\n", "foreign-volume\n"])
-def test_preflight_never_inspects_or_reuses_existing_volume(
-    tmp_path, monkeypatch, volumes
+def test_shared_preflight_permits_foreign_resources_without_inspection(
+    tmp_path, monkeypatch
 ):
     from agent_workflow.infrastructure.runtime import sandbox
 
-    engine = harness.Engine(tmp_path, "isolated-daemon")
-    monkeypatch.setattr(sandbox, "_require_engine", lambda: "isolated-daemon")
-    calls = []
-
-    def docker(*args, **kwargs):
-        calls.append(args)
-        return volumes.encode() if args[:2] == ("volume", "ls") else b""
-
-    monkeypatch.setattr(engine, "docker", docker)
-    with pytest.raises(AssertionError):
-        engine.preflight()
-    assert calls == [("container", "ls", "-aq"), ("volume", "ls", "-q")]
+    engine = harness.Engine(tmp_path, "shared-daemon")
+    monkeypatch.setattr(sandbox, "_require_engine", lambda: "shared-daemon")
+    # Any inventory/inspect/mutation is unnecessary for shared-engine admission.
+    engine.preflight()
+    assert engine.report["checks"]["preflight"] == "PASS"
     assert engine.resources == []
 
 
@@ -190,7 +182,7 @@ def test_volume_race_refuses_before_create(tmp_path, monkeypatch):
 
     def docker(*args, **kwargs):
         calls.append(args)
-        return harness.AUTH_VOLUME.encode()
+        return engine.auth_volume.encode()
 
     monkeypatch.setattr(engine, "docker", docker)
     with pytest.raises(AssertionError, match="appeared"):
@@ -203,17 +195,17 @@ def test_cleanup_refuses_foreign_ambiguous_volume_and_retains_evidence(
     tmp_path, monkeypatch
 ):
     engine = harness.Engine(tmp_path, "isolated-daemon")
-    item = engine.intent("volume", harness.AUTH_VOLUME)
-    item["id"] = harness.AUTH_VOLUME
+    item = engine.intent("volume", engine.auth_volume)
+    item["id"] = engine.auth_volume
     calls = []
 
     def docker(*args, **kwargs):
         calls.append(args)
         if args[:2] == ("volume", "ls"):
-            return harness.AUTH_VOLUME.encode()
+            return engine.auth_volume.encode()
         if args[:2] == ("volume", "inspect"):
             return json.dumps(
-                [{"Name": harness.AUTH_VOLUME, "Labels": {harness.LABEL: "foreign"}}]
+                [{"Name": engine.auth_volume, "Labels": {harness.LABEL: "foreign"}}]
             ).encode()
         return b""
 
@@ -222,7 +214,7 @@ def test_cleanup_refuses_foreign_ambiguous_volume_and_retains_evidence(
     assert not any("rm" in call for call in calls)
     assert engine.report["cleanup"] == "NOT VERIFIED"
     assert (
-        harness.AUTH_VOLUME
+        engine.auth_volume
         in json.loads((tmp_path / "report.json").read_text())["resources"][0]["name"]
     )
 
@@ -474,6 +466,7 @@ def test_failure_after_binding_before_any_stage_retains_recovery_evidence(
         engine, {}, Dispatch(), lambda: True, tmp_path / "fixture-fences"
     )
     dispatch_id = "c" * 32
+    monkeypatch.setattr(engine, "docker", lambda *args, **kwargs: b"")
     with pytest.raises(RuntimeError, match="before first launch"):
         with runtime.bind_engine(dispatch_id):
             raise RuntimeError("before first launch")
@@ -692,22 +685,47 @@ def test_expired_dispatch_observes_stage_without_extending_execution(
     calls = []
 
     def subprocess_run(args, **kwargs):
-        assert budget.operation_timeout(30) == 30
+        if now[0] > 1000:
+            assert budget.operation_timeout(30) == 30
+        else:
+            assert 0 < budget.operation_timeout(30) <= 1
         assert args[:3] == ["docker", "--host", engine.host]
         calls.append(args[3:5])
         if args[3] == "info":
             output = b'"isolated-daemon" "linux" true true true true ["name=seccomp,profile=builtin"]'
         elif args[3:5] == ["container", "ls"]:
-            if observation_fails:
+            if observation_fails and now[0] > 1000:
                 raise subprocess.CalledProcessError(1, args)
-            output = name.encode()
+            output = name.encode() if now[0] > 1000 else b""
+        elif args[3:5] == ["volume", "inspect"]:
+            output = json.dumps(
+                [
+                    {
+                        "Name": engine.auth_volume,
+                        "Driver": "local",
+                        "Options": None,
+                        "Labels": {
+                            fresh.LABEL: engine.run_id,
+                            fresh.PURPOSE_LABEL: "codex",
+                        },
+                    }
+                ]
+            ).encode()
         elif args[3:5] == ["container", "inspect"]:
             output = json.dumps(
                 [
                     {
                         "Id": "c" * 64,
                         "Image": image,
+                        "Name": "/" + name,
+                        "Path": "python",
+                        "Args": [
+                            "-m",
+                            "agent_workflow.workers.agent_runtime.interfaces.cli",
+                            "code",
+                        ],
                         "Config": {
+                            "Labels": {"my-wfc.phase": "3.1"},
                             "User": "10001:10001",
                             "Env": ["WFC_RUNTIME_SECONDS=1"],
                         },
@@ -726,7 +744,7 @@ def test_expired_dispatch_observes_stage_without_extending_execution(
                             {
                                 "Type": "volume",
                                 "Destination": "/home/coder/.codex",
-                                "Name": fresh.AUTH_VOLUME,
+                                "Name": engine.auth_volume,
                             },
                         ],
                         "State": {
@@ -744,6 +762,8 @@ def test_expired_dispatch_observes_stage_without_extending_execution(
         return SimpleNamespace(stdout=output)
 
     monkeypatch.setattr(subprocess, "run", subprocess_run)
+    item = engine.intent("volume", engine.auth_volume)
+    item["id"] = engine.auth_volume
     controller = fresh.make_runtime(
         engine,
         {"agent_runtime_image_id": image},
@@ -797,9 +817,226 @@ def test_existing_desktop_socket_still_requires_explicit_authorization(monkeypat
     monkeypatch.setattr(runner, "git", forbidden)
     with pytest.raises(SystemExit):
         runner.main()
-    monkeypatch.setattr(sys, "argv", [*args, "--authorize-disposable-engine"])
+    monkeypatch.setattr(sys, "argv", [*args, "--authorize-local-e2e"])
     calls = []
     monkeypatch.setattr(runner, "git", lambda *args: calls.append(args) or b" M dirty")
     with pytest.raises(SystemExit):
         runner.main()
     assert calls == [("status", "--porcelain", "--untracked-files=normal")]
+
+
+def test_synthetic_volume_created_with_both_labels_and_rechecked(tmp_path, monkeypatch):
+    engine = harness.Engine(tmp_path, "shared")
+    calls = []
+    metadata = {
+        "Name": engine.auth_volume,
+        "Driver": "local",
+        "Options": None,
+        "Labels": {harness.LABEL: engine.run_id, harness.PURPOSE_LABEL: "codex"},
+    }
+
+    def docker(*args, **kwargs):
+        calls.append(args)
+        if args[:2] == ("volume", "ls"):
+            return b"techlead-review-poc_codex_auth\nforeign\n"
+        if args[:2] == ("volume", "inspect"):
+            return json.dumps([metadata]).encode()
+        return engine.auth_volume.encode()
+
+    monkeypatch.setattr(engine, "docker", docker)
+    engine.volume()
+    assert calls[1] == (
+        "volume",
+        "create",
+        "--label",
+        f"{harness.LABEL}={engine.run_id}",
+        "--label",
+        f"{harness.PURPOSE_LABEL}=codex",
+        engine.auth_volume,
+    )
+    assert calls[2] == ("volume", "inspect", engine.auth_volume)
+    assert engine.resources[0]["id"] == engine.auth_volume
+    metadata["Labels"][harness.PURPOSE_LABEL] = "foreign"
+    with pytest.raises(AssertionError, match="metadata"):
+        engine.owned(engine.resources[0], metadata)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["my-wfc-{id}-code", "my-wfc-{id}-publish", "my-wfc-sandbox-{id}-code-" + "b" * 32],
+)
+def test_dispatch_collisions_refuse_without_foreign_inspection(
+    tmp_path, monkeypatch, name
+):
+    from unittest.mock import Mock
+
+    from agent_workflow.infrastructure.runtime.docker_runtime import DockerRuntime
+
+    engine = harness.Engine(tmp_path, "shared")
+    dispatch_id = "a" * 32
+    engine.dispatches.append(dispatch_id)
+    name = name.format(id=dispatch_id)
+    calls = []
+    monkeypatch.setattr(
+        engine, "docker", lambda *args, **kwargs: calls.append(args) or name.encode()
+    )
+    runtime = harness.make_runtime(
+        engine, {}, Mock(), lambda: True, tmp_path / "fences"
+    )
+    stop = Mock()
+    monkeypatch.setattr(DockerRuntime, "stop", stop)
+    with pytest.raises(AssertionError):
+        runtime.stop(dispatch_id)
+    with pytest.raises(AssertionError):
+        runtime.reconcile(dispatch_id)
+    with pytest.raises(AssertionError):
+        runtime.bind_engine(dispatch_id)
+    with pytest.raises(AssertionError):
+        runtime.run_stage(SimpleNamespace(dispatch_id=dispatch_id), tmp_path, "code")
+    stop.assert_not_called()
+    assert all(call[:2] == ("container", "ls") for call in calls)
+    assert engine.launches == []
+
+
+def test_worker_changed_id_blocks_stop_and_keeps_dependencies(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from agent_workflow.infrastructure.runtime.docker_runtime import DockerRuntime
+
+    engine = harness.Engine(tmp_path, "shared")
+    dispatch_id = "a" * 32
+    engine.dispatches.append(dispatch_id)
+    name = f"my-wfc-{dispatch_id}-test"
+    engine.launches.append({"name": name, "id": "b" * 64, "workspace": str(tmp_path)})
+    calls = []
+
+    def docker(*args, **kwargs):
+        calls.append(args)
+        return (
+            json.dumps([{"Id": "c" * 64}]).encode()
+            if args[1] == "inspect"
+            else name.encode()
+        )
+
+    monkeypatch.setattr(engine, "docker", docker)
+    runtime = harness.make_runtime(
+        engine, {}, Mock(), lambda: True, tmp_path / "fences"
+    )
+    stop = Mock()
+    monkeypatch.setattr(DockerRuntime, "stop", stop)
+    with pytest.raises(AssertionError, match="identity changed"):
+        runtime.stop(dispatch_id)
+    stop.assert_not_called()
+    assert not any("rm" in call for call in calls)
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "image", "workspace", "stage", "label", "user"]
+)
+def test_recovery_rechecks_stage_ownership_without_rewriting_evidence(
+    tmp_path, monkeypatch, fault
+):
+    from unittest.mock import Mock
+
+    engine = harness.Engine(tmp_path, "shared")
+    dispatch_id = "a" * 32
+    name = f"my-wfc-{dispatch_id}-test"
+    image = "sha256:" + "b" * 64
+    engine.dispatches.append(dispatch_id)
+    engine.launches.append({"name": name, "id": "c" * 64, "workspace": str(tmp_path)})
+    metadata = {
+        "Id": "c" * 64,
+        "Name": "/" + name,
+        "Image": image,
+        "Path": "python",
+        "Args": ["-m", "agent_workflow.workers.agent_runtime.interfaces.cli", "test"],
+        "Config": {"User": "10001:10001", "Labels": {"my-wfc.phase": "3.1"}},
+        "HostConfig": {
+            "ReadonlyRootfs": True,
+            "CapDrop": ["ALL"],
+            "SecurityOpt": ["no-new-privileges:true"],
+            "NetworkMode": "none",
+        },
+        "Mounts": [
+            {"Type": "bind", "Source": str(tmp_path), "Destination": "/workspace"}
+        ],
+    }
+    if fault == "image":
+        metadata["Image"] = "sha256:" + "d" * 64
+    if fault == "workspace":
+        metadata["Mounts"][0]["Source"] = "/foreign"
+    if fault == "stage":
+        metadata["Args"][-1] = "code"
+    if fault == "label":
+        metadata["Config"]["Labels"] = {}
+    if fault == "user":
+        metadata["Config"]["User"] = "0:0"
+    calls = []
+
+    def docker(*args, **kwargs):
+        calls.append(args)
+        if args[:2] == ("container", "ls"):
+            return (name + "\nforeign\nCommander\n").encode()
+        assert args == ("container", "inspect", name)
+        return json.dumps([metadata]).encode()
+
+    monkeypatch.setattr(engine, "docker", docker)
+    runtime = harness.make_runtime(
+        engine,
+        {"agent_runtime_image_id": image},
+        Mock(),
+        lambda: True,
+        tmp_path / "fences",
+    )
+    before = json.dumps(engine.report, sort_keys=True)
+    if fault:
+        with pytest.raises(AssertionError):
+            harness.guard_dispatch(engine, runtime, dispatch_id)
+    else:
+        harness.guard_dispatch(engine, runtime, dispatch_id)
+    assert json.dumps(engine.report, sort_keys=True) == before
+    assert (
+        len(calls) == 2
+    )  # no foreign inspect or mutation, and no appended observations
+
+
+def test_code_rechecks_synthetic_volume_ownership_before_launch(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from agent_workflow.infrastructure.runtime.docker_runtime import DockerRuntime
+
+    engine = harness.Engine(tmp_path, "shared")
+    item = engine.intent("volume", engine.auth_volume)
+    item["id"] = engine.auth_volume
+    calls = []
+
+    def docker(*args, **kwargs):
+        calls.append(args)
+        if args[:2] == ("container", "ls"):
+            return b"foreign\n"
+        assert args == ("volume", "inspect", engine.auth_volume)
+        return json.dumps(
+            [
+                {
+                    "Name": engine.auth_volume,
+                    "Driver": "local",
+                    "Options": None,
+                    "Labels": {
+                        harness.LABEL: "another-run",
+                        harness.PURPOSE_LABEL: "codex",
+                    },
+                }
+            ]
+        ).encode()
+
+    monkeypatch.setattr(engine, "docker", docker)
+    launch = Mock()
+    monkeypatch.setattr(DockerRuntime, "run_stage", launch)
+    runtime = harness.make_runtime(
+        engine, {}, Mock(), lambda: True, tmp_path / "fences"
+    )
+    with pytest.raises(AssertionError, match="foreign resource"):
+        runtime.run_stage(SimpleNamespace(dispatch_id="a" * 32), tmp_path, "code")
+    launch.assert_not_called()
+    assert engine.launches == []
+    assert item["cleaned"] is False
