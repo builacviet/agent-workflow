@@ -33,6 +33,19 @@ def clean_environment() -> dict[str, str]:
     }
 
 
+def harness_environment(scratch: Path) -> dict[str, str]:
+    """Provide writable Docker CLI state without borrowing the operator's home."""
+    home = scratch / "home"
+    home.mkdir(mode=0o700)
+    docker_config = home / ".docker"
+    docker_config.mkdir(mode=0o700)
+    return {
+        **clean_environment(),
+        "HOME": str(home),
+        "DOCKER_CONFIG": str(docker_config),
+    }
+
+
 def git(*args: str) -> bytes:
     return subprocess.run(
         ["git", "-C", str(ROOT), *args],
@@ -118,7 +131,7 @@ def main() -> int:
         source.mkdir()
         extract_source(archive, source)
         archive.unlink()
-        env = clean_environment()
+        env = harness_environment(scratch)
         env.update(
             {
                 "DOCKER_HOST": args.docker_host,

@@ -84,6 +84,78 @@ def test_ambient_secrets_never_reach_archived_child(monkeypatch):
     assert "do-not-propagate" not in env.values()
 
 
+def test_harness_environment_has_private_writable_docker_state(tmp_path, monkeypatch):
+
+    for name in (
+        "HOME",
+        "DOCKER_CONFIG",
+        "BUILDX_CONFIG",
+        "DOCKER_AUTH_CONFIG",
+        "XDG_CONFIG_HOME",
+        "GITHUB_TOKEN",
+    ):
+        monkeypatch.setenv(name, "/foreign/credentials")
+    env = runner.harness_environment(tmp_path)
+    assert env["HOME"] == str(tmp_path / "home")
+    assert env["DOCKER_CONFIG"] == str(tmp_path / "home/.docker")
+    assert set(env) == set(runner.clean_environment()) | {"DOCKER_CONFIG"}
+    assert "/foreign/credentials" not in env.values()
+    for name in ("HOME", "DOCKER_CONFIG"):
+        path = Path(env[name])
+        assert path.stat().st_mode & 0o777 == 0o700
+        assert list(path.iterdir()) == (
+            [Path(env["DOCKER_CONFIG"])] if name == "HOME" else []
+        )
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import os,pathlib; pathlib.Path(os.environ['DOCKER_CONFIG'], 'buildx').mkdir()",
+        ],
+        env=env,
+        check=True,
+    )
+    assert (tmp_path / "home/.docker/buildx").is_dir()
+
+
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (
+            subprocess.CalledProcessError(
+                1,
+                ["secret-argv"],
+                stderr=b"mkdir /nonexistent: permission denied secret-stderr",
+            ),
+            {"reason": "permission_denied", "exit_code": 1},
+        ),
+        (
+            subprocess.CalledProcessError(42, ["secret-argv"], stderr=b"secret-stderr"),
+            {"reason": "nonzero_exit", "exit_code": 42},
+        ),
+        (
+            subprocess.TimeoutExpired(["secret-argv"], 30, output=b"secret-stdout"),
+            {"reason": "timeout", "timeout_seconds": 30},
+        ),
+        (
+            OSError(2, "secret-stderr", "secret-path"),
+            {"reason": "os_error", "errno": 2},
+        ),
+    ],
+)
+def test_command_failure_diagnostics_never_include_raw_output(
+    monkeypatch, error, expected
+):
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(harness.FixtureCommandError) as caught:
+        harness.command(["secret-argv"])
+    assert caught.value.diagnostic == expected
+    assert "secret" not in str(caught.value) + json.dumps(caught.value.diagnostic)
+
+
 @pytest.mark.parametrize(
     "name,kind",
     [
@@ -875,7 +947,7 @@ def test_expired_dispatch_observes_stage_without_extending_execution(
     report = json.loads((tmp_path / "report.json").read_text())
     if observation_fails:
         assert report["launches"][0]["id"] is None
-        assert report["launches"][0]["observation_error"] == "RuntimeError"
+        assert report["launches"][0]["observation_error"] == "FixtureCommandError"
         assert not engine.cleanup()
         assert engine.report["cleanup"] == "NOT VERIFIED"
     else:

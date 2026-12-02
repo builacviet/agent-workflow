@@ -75,7 +75,9 @@ the fixture adds ownership guards before stop/reconcile.
 
 The launcher archives only committed ordinary files into a private
 `/var/tmp/wfc-e2e-*` directory. It strips ambient credentials, PG/Git/proxy settings
-and Docker contexts, then replaces itself with the archived host harness. One
+and Docker contexts, creates an empty private writable HOME and DOCKER_CONFIG
+inside that run directory for Docker CLI/Buildx state (never the operator's
+credentials), then replaces itself with the archived host harness. One
 atomic `report.json` holds both check results and the recovery journal; there is
 no second report or parent supervisor to reconcile.
 
@@ -111,6 +113,9 @@ uses separately bounded commands after execution. Preserve the printed run
 directory and `report.json`; it contains source/daemon/image identities, resource
 create receipts, stage observations, case/PG conclusions and cleanup state, without
 subprocess logs, environment values, PEM contents or fixture DB passwords.
+A failed fixture subprocess records only a fixed diagnostic category and, when
+available, its exit code, timeout, OS errno and Docker operation. Raw output
+remains withheld; Docker Desktop build history may provide local build details.
 
 Conformance/PG containers use separate create/start calls: immutable create IDs are
 journalled before execution. **No confirmed ID means uncertainty**, even if a

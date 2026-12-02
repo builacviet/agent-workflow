@@ -37,6 +37,14 @@ CASES = (
 )
 
 
+class FixtureCommandError(RuntimeError):
+    """Bounded nonsecret diagnostics; never retain argv or raw subprocess output."""
+
+    def __init__(self, reason: str, **details):
+        super().__init__("bounded fixture command failed; output withheld")
+        self.diagnostic = {"reason": reason, **details}
+
+
 def command(
     args: list[str], *, cwd: Path | None = None, timeout: int = 30, env=None
 ) -> bytes:
@@ -49,8 +57,25 @@ def command(
             check=True,
             timeout=timeout,
         ).stdout
-    except (OSError, subprocess.SubprocessError):
-        raise RuntimeError("bounded fixture command failed; output withheld") from None
+    except subprocess.TimeoutExpired:
+        raise FixtureCommandError("timeout", timeout_seconds=timeout) from None
+    except subprocess.CalledProcessError as error:
+        # Classify only fixed error markers; never copy arbitrary output to report.
+        stderr = (error.stderr or b"").lower()
+        reason = "nonzero_exit"
+        if b"permission denied" in stderr:
+            reason = "permission_denied"
+        elif b"no such file or directory" in stderr:
+            reason = "missing_path"
+        elif b"no such host" in stderr or b"network is unreachable" in stderr:
+            reason = "network_resolution_or_connectivity"
+        elif b"manifest unknown" in stderr:
+            reason = "image_manifest_unavailable"
+        raise FixtureCommandError(reason, exit_code=error.returncode) from None
+    except OSError as error:
+        raise FixtureCommandError("os_error", errno=error.errno) from None
+    except subprocess.SubprocessError:
+        raise FixtureCommandError("subprocess_error") from None
 
 
 def require(condition: bool, reason: str) -> None:
@@ -100,7 +125,25 @@ class Engine:
         with sandbox._bind_host(self.host):
             sandbox._assert_daemon(self.daemon_id)
             argv, env = sandbox._docker_invocation(["docker", *args])
-            return command(argv, env=env, timeout=timeout)
+            try:
+                return command(argv, env=env, timeout=timeout)
+            except FixtureCommandError as error:
+                error.diagnostic["operation"] = (
+                    args[0]
+                    if args[0]
+                    in {
+                        "build",
+                        "pull",
+                        "create",
+                        "start",
+                        "image",
+                        "volume",
+                        "network",
+                        "container",
+                    }
+                    else "docker_command"
+                )
+                raise
 
     def preflight(self):
         detected = sandbox._require_engine()
@@ -1179,6 +1222,8 @@ def main() -> int:
     except BaseException as error:
         failed = True
         engine.report["failure_type"] = type(error).__name__
+        if isinstance(error, FixtureCommandError):
+            engine.report["command_failure"] = error.diagnostic
         engine.report["checks"][engine.report.get("active_check", "unknown")] = "FAIL"
         engine.report["recovery"] = (
             "Do not rerun publication. Inspect this run's journal and fences on the recorded trusted daemon. Never prune or touch foreign resources."
