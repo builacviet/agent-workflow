@@ -1395,3 +1395,202 @@ def test_controller_local_validation_and_shared_credentials_have_no_worker_depen
         in {"read_bytes", "read_text", "open", "token", "api", "request_json"}
         for node in ast.walk(ast.parse(leaf.read_text()))
     )
+
+
+# G3A additive gate: independent of the existing policy/exemptions and helpers.
+_AGENT_WORKER = "agent_workflow.workers.agent_runtime"
+_AGENT_CONTRACT = "agent_workflow.contracts"
+
+
+def agent_runtime_imports(source: str, package: str) -> set[str]:
+    """Resolve parent aliases too, including aliases absent from the source tree."""
+    found = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = resolve_name("." * node.level + (node.module or ""), package)
+            found.add(base)
+            found.update(f"{base}.{alias.name}" for alias in node.names)
+    return found
+
+
+def agent_runtime_boundary_violations(
+    module: str, source: str, package: str
+) -> set[str]:
+    import sys
+
+    found = agent_runtime_imports(source, package)
+    if module.startswith(_AGENT_CONTRACT):
+        allowed = ()
+    elif module.startswith(_AGENT_WORKER):
+        allowed = (_AGENT_CONTRACT, "agent_workflow.application.exceptions")
+        if module.startswith(_AGENT_WORKER + ".application"):
+            allowed += (_AGENT_WORKER + ".application",)
+        elif module.startswith(_AGENT_WORKER + ".interfaces"):
+            allowed += (
+                _AGENT_WORKER + ".application",
+                _AGENT_WORKER + ".interfaces",
+                _AGENT_WORKER + ".composition.dependencies",
+            )
+        else:
+            allowed += (_AGENT_WORKER + ".application",)
+    else:
+        # Controller code may consume the contract, never worker implementation.
+        return {
+            name
+            for name in found
+            if name == "agent_workflow.workers" or name.startswith(_AGENT_WORKER)
+        }
+    return {
+        name
+        for name in found
+        if name.split(".")[0]
+        in {"subprocess", "socket", "sqlite3", "urllib", "http", "os", "pathlib"}
+        or (
+            name.split(".")[0] not in sys.stdlib_module_names
+            and not any(
+                name == prefix or name.startswith(prefix + ".") for prefix in allowed
+            )
+        )
+    }
+
+
+def agent_runtime_composition_calls(source: str) -> set[str]:
+    """Composition can construct the Use Case; no other calls are needed in G3A."""
+    tree = ast.parse(source)
+    aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            aliases.update(
+                {
+                    alias.asname or alias.name: f"{node.module}.{alias.name}"
+                    for alias in node.names
+                }
+            )
+    violations = set()
+    constructor = _AGENT_WORKER + ".application.use_cases.execute_agent.ExecuteAgent"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = ast.unparse(node.func)
+            if aliases.get(name, name) != constructor:
+                violations.add(name)
+    return violations
+
+
+def test_agent_runtime_boundaries_and_composition_are_enforced():
+    for path in source_files():
+        parts = path.relative_to(SOURCE).with_suffix("").parts
+        module = ".".join(parts[:-1] if path.name == "__init__.py" else parts)
+        package = module if path.name == "__init__.py" else module.rpartition(".")[0]
+        source = path.read_text(encoding="utf-8")
+        assert not agent_runtime_boundary_violations(module, source, package), path
+        if module.startswith(_AGENT_WORKER + ".composition"):
+            assert not agent_runtime_composition_calls(source), path
+
+
+@pytest.mark.parametrize(
+    "module,source",
+    [
+        (_AGENT_CONTRACT + ".agent_runtime", "import pydantic"),
+        (
+            _AGENT_CONTRACT + ".agent_runtime",
+            "from agent_workflow import application as a",
+        ),
+        (_AGENT_WORKER + ".application.ports", "from .. import composition as deps"),
+        (
+            _AGENT_WORKER + ".application.ports",
+            "from ..interfaces import main as entry",
+        ),
+        (_AGENT_WORKER + ".application.ports", "from ..infrastructure import provider"),
+        (
+            _AGENT_WORKER + ".application.ports",
+            "from agent_workflow import infrastructure as i",
+        ),
+        (
+            _AGENT_WORKER + ".application.ports",
+            "from .... import application as controller",
+        ),
+        (
+            _AGENT_WORKER + ".application.ports",
+            "import agent_workflow.application.runtime.dtos",
+        ),
+        (
+            _AGENT_WORKER + ".interfaces.main",
+            "from .. import infrastructure as adapters",
+        ),
+        (
+            _AGENT_WORKER + ".interfaces.main",
+            "from agent_workflow.infrastructure import runtime",
+        ),
+        (
+            _AGENT_WORKER + ".interfaces.main",
+            "from agent_workflow.workers import trusted_git",
+        ),
+        (_AGENT_WORKER + ".application.ports", "import sqlalchemy as db"),
+        (_AGENT_WORKER + ".application.ports", "import docker as host"),
+        (_AGENT_WORKER + ".interfaces.main", "import subprocess"),
+        (
+            "agent_workflow.infrastructure.runtime.worker_payload",
+            "from agent_workflow.workers import agent_runtime as worker",
+        ),
+        (
+            "agent_workflow.infrastructure.runtime.worker_payload",
+            "from ...workers.agent_runtime.interfaces import main",
+        ),
+    ],
+)
+def test_agent_runtime_gate_detects_forbidden_imports(module, source):
+    assert agent_runtime_boundary_violations(module, source, module.rpartition(".")[0])
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "use_case.execute(request)",
+        "from worker import execute as run\nrun(request)",
+        "invoke = app.execute\ninvoke(request)",
+        "getattr(app, 'execute')(request)",
+    ],
+)
+def test_agent_runtime_gate_detects_composition_execution(source):
+    assert agent_runtime_composition_calls(source)
+
+
+def test_agent_runtime_gate_accepts_di_and_shared_stdlib():
+    assert not agent_runtime_boundary_violations(
+        _AGENT_CONTRACT + ".agent_runtime",
+        "from dataclasses import dataclass\nimport re",
+        _AGENT_CONTRACT,
+    )
+    assert not agent_runtime_boundary_violations(
+        _AGENT_WORKER + ".interfaces.main",
+        "from ..application.use_cases.execute_agent import ExecuteAgent\n"
+        "from ..composition.dependencies import create_execute_agent",
+        _AGENT_WORKER + ".interfaces",
+    )
+    assert not agent_runtime_composition_calls(
+        "from agent_workflow.workers.agent_runtime.application.use_cases.execute_agent "
+        "import ExecuteAgent as Factory\napp = Factory(executor)"
+    )
+
+
+def test_agent_runtime_import_graph_has_no_cycles():
+    modules = {}
+    for path in source_files():
+        parts = path.relative_to(SOURCE).with_suffix("").parts
+        name = ".".join(parts[:-1] if path.name == "__init__.py" else parts)
+        if name.startswith((_AGENT_WORKER, _AGENT_CONTRACT)):
+            modules[name] = path
+    edges = {
+        name: (
+            agent_runtime_imports(
+                path.read_text(encoding="utf-8"),
+                name if path.name == "__init__.py" else name.rpartition(".")[0],
+            )
+            & modules.keys()
+        )
+        - {name}
+        for name, path in modules.items()
+    }
+    assert not runtime_dependency_cycles(edges)
