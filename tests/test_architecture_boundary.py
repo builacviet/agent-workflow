@@ -157,7 +157,7 @@ def injected_runtime(config, state, ledger, sandbox_manager, *, plugins=()):
             runtime, RuntimeWorkspace(config)
         ),
         runtime_spec=lambda: runtime_spec_from_config(config),
-        registry=RuntimeRegistry((CodexCLIPlugin(), *plugins)),
+        registry=RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64), *plugins)),
         assignment_payload=worker_assignment_payload,
         dispatch=ledger,
         ci=Mock(),
@@ -211,6 +211,8 @@ def test_dispatch_pass_only_launches_phases_and_receives_result(
             "provider": "openai" if runtime_name == "codex" else "fixture",
             "effort": effort,
             "runtime_image": "synthetic-image",
+            "trusted_git_image_id": "sha256:" + "1" * 64,
+            "agent_runtime_image_id": "sha256:" + "2" * 64,
         },
         service,
         ledger,
@@ -341,7 +343,13 @@ def recovery_dispatch(tmp_path):
     service = BoundaryState()
     service.provision_task(spec())
     service.provision_task(spec("NEXT"))
-    config = {"database": str(database), "tasks": {"TEST": {}}, "model": "gpt-6-luna"}
+    config = {
+        "database": str(database),
+        "tasks": {"TEST": {}},
+        "model": "gpt-6-luna",
+        "trusted_git_image_id": "sha256:" + "1" * 64,
+        "agent_runtime_image_id": "sha256:" + "2" * 64,
+    }
     return config, service, BoundaryLedger(service)
 
 
@@ -777,7 +785,13 @@ def test_network_disabled_test_launch_overrides_proxy_defaults(
     service = BoundaryState()
     ledger = BoundaryLedger(service)
     runtime, _ = injected_runtime(
-        {"image": "fixture"}, service, ledger, isolated_sandbox_state
+        {
+            "trusted_git_image_id": "sha256:" + "1" * 64,
+            "agent_runtime_image_id": "sha256:" + "2" * 64,
+        },
+        service,
+        ledger,
+        isolated_sandbox_state,
     )
     dispatch = "a" * 32
     host = "unix:///fixture.sock"
@@ -799,6 +813,10 @@ def test_network_disabled_test_launch_overrides_proxy_defaults(
         assert all("synthetic-canary" not in arg for arg in invocation)
         return b"synthetic test output"
 
+    monkeypatch.setattr(sandbox, "_local_image", lambda image, **_: image)
+    monkeypatch.setattr(
+        sandbox, "docker_command", lambda _: ("sha256:" + "2" * 64).encode()
+    )
     monkeypatch.setattr(sandbox, "run_container", run)
     assert (
         runtime.run_stage(

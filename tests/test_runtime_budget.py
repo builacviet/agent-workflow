@@ -52,7 +52,7 @@ def test_wall_clock_rollback_does_not_extend_budget(monkeypatch):
 def test_docker_runtime_missing_image_is_an_admission_error(tmp_path):
     from unittest.mock import Mock
 
-    from agent_workflow.application.exceptions import RuntimeAdmissionError
+    from agent_workflow.application.exceptions import InvalidApplicationRequestError
     from agent_workflow.infrastructure.runtime.docker_runtime import DockerRuntime
     from agent_workflow.infrastructure.runtime.sandbox import SandboxManager
 
@@ -63,8 +63,8 @@ def test_docker_runtime_missing_image_is_an_admission_error(tmp_path):
         sandbox=SandboxManager(tmp_path / "sandbox-fences"),
     )
     with pytest.raises(
-        RuntimeAdmissionError,
-        match="explicit sandbox image required for runtime plugin",
+        InvalidApplicationRequestError,
+        match="distinct immutable worker image IDs required",
     ):
         runtime.validate_image("sha256:" + "a" * 64)
 

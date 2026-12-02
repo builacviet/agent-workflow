@@ -122,7 +122,8 @@ def config(tmp_path, monkeypatch):
         "seccomp_profile": str(profile),
         "seccomp_sha256": hashlib.sha256(b"{}").hexdigest(),
         "codex_auth_volume": "techlead-review-poc_codex_auth",
-        "image": "fixture-image",
+        "trusted_git_image_id": "sha256:" + "1" * 64,
+        "agent_runtime_image_id": "sha256:" + "2" * 64,
         "model": "gpt-6-luna",
     }
 
@@ -307,7 +308,7 @@ def test_unsafe_config_before_resources(config, monkeypatch, unsafe):
     elif unsafe == "worktree":
         config["tasks"]["T"]["worktree"] = "relative"
     elif unsafe == "image":
-        config["image"] = "unsafe image"
+        config["agent_runtime_image_id"] = "unsafe image"
     elif unsafe == "runtime":
         config["runtime"] = "unregistered"
     elif unsafe == "model":
@@ -337,7 +338,7 @@ def test_invalid_explicit_sandbox_path_fails_before_resources(config, monkeypatc
 def test_pg_validation_never_inspects_sqlite_database(config):
     config["database"] = object()
     dispatch_deps.validate_dispatch_worker_config(
-        config, RuntimeRegistry((CodexCLIPlugin(),))
+        config, RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),))
     )
 
 
@@ -787,6 +788,13 @@ def test_pg_once_runs_native_dev_stages(
 
     def fake_docker_command(args):
         assert held and engine_pin.is_file()
+        if args[:3] == ["docker", "container", "inspect"]:
+            mode = stage_calls[-1]
+            return config[
+                "trusted_git_image_id"
+                if mode in {"prepare", "publish"}
+                else "agent_runtime_image_id"
+            ].encode()
         if args[:3] == ["docker", "volume", "inspect"]:
             assert args == ["docker", "volume", "inspect", volume]
         else:
@@ -801,7 +809,14 @@ def test_pg_once_runs_native_dev_stages(
         mode = args[-1]
         stage_calls.append(mode)
         assert held and remaining > 0
-        assert args[-2] == config["image"]
+        assert (
+            args[-2]
+            == config[
+                "trusted_git_image_id"
+                if mode in {"prepare", "publish"}
+                else "agent_runtime_image_id"
+            ]
+        )
         mounts = [args[i + 1] for i, arg in enumerate(args) if arg == "--mount"]
         source = stage / "source"
         if mode in {"prepare", "publish"}:
@@ -873,6 +888,7 @@ def test_pg_once_runs_native_dev_stages(
                 (source / "src" / "value.txt").write_bytes(b"mutated\n")
         return b""
 
+    monkeypatch.setattr(sandbox, "_local_image", lambda image, **_: image)
     monkeypatch.setattr(sandbox, "docker_command", fake_docker_command)
     monkeypatch.setattr(sandbox, "run_container", run_stage)
     app_config = AppConfig(pg_runtime_dsn=DSN, sandbox_state_dir=tmp_path / "fences")
@@ -929,7 +945,7 @@ def test_pg_once_runs_native_dev_stages(
             "codex",
         )
         assert events.evidence.call_args.args[-4:] == (
-            None,
+            config["agent_runtime_image_id"],
             "UNVERIFIED",
             tested_digest,
             pushed_sha,
@@ -993,7 +1009,7 @@ def test_controller_preflight_does_not_construct_publication_client_or_authentic
     validate = Mock(wraps=worker_config.validate_worker_app_credentials)
     monkeypatch.setattr(worker_config, "validate_worker_app_credentials", validate)
     worker_config.validate_dispatch_worker_config(
-        config, RuntimeRegistry((CodexCLIPlugin(),))
+        config, RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),))
     )
     validate.assert_called_once_with(1, 2, Path(config["pem"]), "fixture-app", 123)
 
@@ -1084,12 +1100,12 @@ def test_controller_preserves_credential_path_separation_and_error_mapping(
     }
     if controller_only_allowed:
         dispatch_deps.validate_dispatch_worker_config(
-            config, RuntimeRegistry((CodexCLIPlugin(),))
+            config, RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),))
         )
     else:
         with pytest.raises(InvalidApplicationRequestError) as error:
             dispatch_deps.validate_dispatch_worker_config(
-                config, RuntimeRegistry((CodexCLIPlugin(),))
+                config, RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),))
             )
         assert str(error.value) == "invalid PostgreSQL dispatch Worker configuration"
         assert error.value.__suppress_context__

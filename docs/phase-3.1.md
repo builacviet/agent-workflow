@@ -1,5 +1,7 @@
 # Phase 3.1: worker owns GitHub, WFC owns workflow state
 
+> **Retired POC — historical record only.** Do not use the commands or configuration below to deploy Agent Workflow. See the [current Worker Runtime guide](architecture/worker-runtime-plugins.md) for the G3C image contract and [dispatch recovery](guides/dispatch-recovery.md) for current PostgreSQL evidence. Historical procedures are preserved for provenance, not operational instructions.
+
 Historical Phase 3.1 architecture: approved 2026-11-05 and merged as [Phase 3.1 PR #5](https://github.com/builacviet/agent-workflow/pull/5), squash `e09a054e96d56cec1e24590e959bff3ec1a990e3`. Requested effort high; actual model/effort unverified. This replaces older Controller-push/MCP-remote-verifier instructions. **Merge is not evidence a deployment is live or production-approved**; operator activation and actual environment remain separate checks.
 
 The DEVELOPMENT Controller now runs through the PostgreSQL Bootstrap with

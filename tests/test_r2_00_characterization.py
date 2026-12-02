@@ -70,7 +70,9 @@ class SyntheticRuntimeAdapter:
 
 
 def test_runtime_adapter_contract_is_replaceable_without_provider_fallback():
-    registry = RuntimeRegistry((CodexCLIPlugin(), SyntheticRuntimeAdapter()))
+    registry = RuntimeRegistry(
+        (CodexCLIPlugin("sha256:" + "2" * 64), SyntheticRuntimeAdapter())
+    )
     request = RuntimeRequest(
         spec=RuntimeSpec("synthetic", "fixture", "fixture-model"),
         role="dev",

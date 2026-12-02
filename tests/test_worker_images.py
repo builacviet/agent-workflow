@@ -1,0 +1,401 @@
+"""Offline image closure, fixed dispatch and independent pin evidence."""
+
+import ast
+import importlib
+import json
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from agent_workflow.application.dispatch.ports import DispatchClaim
+from agent_workflow.application.exceptions import (
+    InvalidApplicationRequestError,
+    RuntimeAdmissionError,
+    RuntimeContractError,
+)
+from agent_workflow.application.runtime.dtos import (
+    RuntimePlan,
+    RuntimeRequest,
+    RuntimeSpec,
+)
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
+from agent_workflow.infrastructure.runtime import docker_runtime, sandbox
+from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
+from agent_workflow.infrastructure.runtime.registry import RuntimeRegistry
+from agent_workflow.infrastructure.runtime.worker_config import validate_image_ids
+
+ROOT = Path(__file__).resolve().parents[1]
+TRUSTED = "sha256:" + "1" * 64
+RUNTIME = "sha256:" + "2" * 64
+PINS = {"trusted_git_image_id": TRUSTED, "agent_runtime_image_id": RUNTIME}
+
+
+@pytest.mark.parametrize("worker", ["trusted-git", "agent-runtime"])
+def test_copy_import_closure_is_independent(worker, tmp_path):
+    """Import every packaged module using only the exact Docker COPY closure."""
+    recipe = (ROOT / f"docker/{worker}.Dockerfile").read_text()
+    target = tmp_path / "image"
+    copied = set()
+    for line in recipe.splitlines():
+        if not line.startswith("COPY "):
+            continue
+        *sources, destination = line.split()[1:]
+        destination = target / destination.removeprefix("/opt/worker-src/")
+        destination.mkdir(parents=True, exist_ok=True)
+        for source in sources:
+            source = ROOT / source
+            if source.is_dir():
+                shutil.copytree(source, destination, dirs_exist_ok=True)
+            else:
+                shutil.copyfile(source, destination / source.name)
+    for path in target.rglob("*.py"):
+        relative = path.relative_to(target).with_suffix("")
+        parts = relative.parts[:-1] if relative.name == "__init__" else relative.parts
+        copied.add(".".join(parts))
+        ast.parse(path.read_text())
+    forbidden = "agent_runtime" if worker == "trusted-git" else "trusted_git"
+    assert not any(forbidden in name for name in copied)
+    assert not any("database" in name or "controller" in name for name in copied)
+    expected = (
+        "agent_workflow.workers.trusted_git.cli"
+        if worker == "trusted-git"
+        else "agent_workflow.workers.agent_runtime.interfaces.cli"
+    )
+    assert (
+        f'ENTRYPOINT ["python{"3" if worker == "trusted-git" else ""}", "-m", "{expected}"]'
+        in recipe
+    )
+    script = (
+        "import sys, importlib; sys.path.insert(0, sys.argv[1]); "
+        "[importlib.import_module(m) for m in sys.argv[2:]]; "
+        "assert not any('database' in m or 'controller' in m for m in sys.modules)"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", script, str(target), *sorted(copied)],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "USER 10001:10001" in recipe and "WORKDIR /workspace" in recipe
+    assert "COPY src " not in recipe
+    if worker == "trusted-git":
+        assert "npm install" not in recipe and "/usr/local/bin/node" in recipe
+        assert "pytest" not in recipe and "codex" not in recipe.casefold()
+    else:
+        assert "ARG CODEX_VERSION=0.161.0" in recipe
+        assert "'pytest>=8,<10' 'mcp==1.30.0'" in recipe
+
+
+def test_retired_image_and_router_are_absent():
+    assert not (ROOT / "docker/coder.Dockerfile").exists()
+    assert not (ROOT / "docker/coder_entry.py").exists()
+    source = (
+        ROOT / "src/agent_workflow/infrastructure/runtime/docker_runtime.py"
+    ).read_text()
+    assert "CodexCLIPlugin(" not in source
+    composition = (ROOT / "src/agent_workflow/composition/dispatch_deps.py").read_text()
+    assert composition.count("CodexCLIPlugin(") == 1
+    assert 'CodexCLIPlugin(config.get("agent_runtime_image_id"))' in composition
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"trusted_git_image_id": None},
+        {"agent_runtime_image_id": "tag:latest"},
+        {"agent_runtime_image_id": TRUSTED},
+        {"agent_runtime_image_id": "sha256:" + "A" * 64},
+        {"trusted_git_image_id": "sha256:" + "1" * 63},
+        {"image": "old:tag"},
+    ],
+)
+def test_pin_config_fails_closed(change):
+    config = PINS | change if change else {"image": "old:tag"}
+    with pytest.raises(InvalidApplicationRequestError):
+        validate_image_ids(config)
+
+
+def test_registry_requires_builtin_pin_and_composition_injects_it():
+    with pytest.raises(RuntimeAdmissionError, match="image ID required"):
+        RuntimeRegistry((CodexCLIPlugin(),))
+    plugin = CodexCLIPlugin(RUNTIME)
+    registry = RuntimeRegistry((plugin,))
+    request = RuntimeRequest(
+        RuntimeSpec("codex", "openai", "gpt-6-luna"), "dev", "code", "a" * 32, "b" * 40
+    )
+    assert registry.approved_image_id(request) == RUNTIME
+    assert plugin.manifest.approved_image_id == RUNTIME
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    manager = sandbox.SandboxManager(tmp_path / "fences")
+    monkeypatch.setattr(manager, "recovery_engine", lambda _: ("synthetic", "daemon"))
+    monkeypatch.setattr(docker_runtime, "_assert_selected_host", lambda _: None)
+    monkeypatch.setattr(docker_runtime, "_assert_daemon", lambda _: None)
+    local = Mock(side_effect=lambda image, **_: image)
+    monkeypatch.setattr(sandbox, "_local_image", local)
+    commands = []
+
+    def command(args):
+        commands.append(args)
+        if args[:3] == ["docker", "container", "inspect"]:
+            return (
+                TRUSTED if args[-1].endswith(("prepare", "publish")) else RUNTIME
+            ).encode()
+        return b""
+
+    monkeypatch.setattr(sandbox, "docker_command", command)
+    launch = Mock(return_value=b"receipt")
+    monkeypatch.setattr(sandbox, "run_container", launch)
+    pem = tmp_path / "app.pem"
+    pem.write_text("synthetic")
+    profile = tmp_path / "seccomp.json"
+    profile.write_text("{}")
+    import hashlib
+
+    config = PINS | {
+        "model": "gpt-6-luna",
+        "app_id": 1,
+        "installation_id": 2,
+        "app_slug": "fixture-app",
+        "bot_id": 123,
+        "pem": str(pem),
+        "codex_auth_volume": "techlead-review-poc_codex_auth",
+        "seccomp_profile": str(profile),
+        "seccomp_sha256": hashlib.sha256(b"{}").hexdigest(),
+    }
+    runtime = docker_runtime.DockerRuntime(
+        config, dispatch=Mock(), leadership_guard=lambda: True, sandbox=manager
+    )
+    claim = DispatchClaim(
+        "a" * 32,
+        "TASK",
+        "b" * 40,
+        time.time() + 2400,
+        0,
+        DispatchIdentity(1, 2, "fixture-app", 123),
+    )
+    return runtime, claim, launch, local, commands
+
+
+@pytest.mark.parametrize("mode", ["prepare", "publish", "code", "test", "probe"])
+def test_fixed_stage_routing_and_bounds(host, tmp_path, mode):
+    runtime, claim, launch, local, commands = host
+    plan = RuntimePlan(("code",), (("WFC_CODEX_MODEL", "gpt-6-luna"),))
+    runtime._docker_bound(
+        claim,
+        tmp_path,
+        mode,
+        json.dumps(
+            {
+                key: runtime.config[key]
+                for key in ("app_id", "installation_id", "app_slug", "bot_id")
+            }
+        ),
+        plan if mode == "code" else None,
+    )
+    args, _, seconds = launch.call_args.args
+    pin = TRUSTED if mode in {"prepare", "publish"} else RUNTIME
+    local.assert_called_once_with(pin, builtin_worker=True)
+    assert args[-2:] == [pin, mode]
+    assert "--pull=never" in args
+    assert 1800 < seconds <= 2400
+    text = " ".join(args)
+    assert ("coder-app.pem,readonly" in text) == (mode in {"prepare", "publish"})
+    assert ("src=techlead-review-poc_codex_auth" in text) == (mode == "code")
+    assert ("--network=none" in args) == (mode in {"test", "probe"})
+    assert ("seccomp=" in text) == (mode in {"code", "probe"})
+    assert commands[-1][-1] == f"my-wfc-{claim.dispatch_id}-{mode}"
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing", "wrong-local", "wrong-container", "daemon", "unknown-mode"]
+)
+def test_reject_image_and_engine_evidence(host, tmp_path, monkeypatch, fault):
+    runtime, claim, launch, local, commands = host
+    if fault == "missing":
+        local.side_effect = RuntimeAdmissionError("image missing")
+    elif fault == "wrong-local":
+        local.side_effect = lambda *_, **__: TRUSTED
+    elif fault == "wrong-container":
+        monkeypatch.setattr(sandbox, "docker_command", lambda _: TRUSTED.encode())
+    elif fault == "daemon":
+        monkeypatch.setattr(
+            docker_runtime,
+            "_assert_daemon",
+            Mock(side_effect=RuntimeAdmissionError("daemon changed")),
+        )
+    with pytest.raises((RuntimeAdmissionError, RuntimeContractError)):
+        runtime._docker_bound(
+            claim,
+            tmp_path,
+            "arbitrary" if fault == "unknown-mode" else "test",
+            "",
+            None,
+        )
+    assert launch.call_count == (1 if fault == "wrong-container" else 0)
+    if fault != "wrong-container":
+        assert commands == []
+
+
+@pytest.mark.parametrize(
+    "worker,mode",
+    [
+        ("trusted_git.cli", "prepare"),
+        ("trusted_git.cli", "publish"),
+        ("agent_runtime.interfaces.cli", "test"),
+        ("agent_runtime.interfaces.cli", "probe"),
+    ],
+)
+def test_fixed_cli_timeout_and_exact_command(monkeypatch, tmp_path, worker, mode):
+    cli = importlib.import_module("agent_workflow.workers." + worker)
+    monkeypatch.setattr(sys, "argv", ["entry", mode])
+    monkeypatch.setenv("WFC_RUNTIME_SECONDS", "2401")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    run = Mock(side_effect=subprocess.TimeoutExpired("fixed", 2401))
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    assert cli.main() == 124
+    args = run.call_args.args[0]
+    assert run.call_args.kwargs["timeout"] == 2401
+    if worker == "trusted_git.cli":
+        assert args == [
+            sys.executable,
+            "-m",
+            "agent_workflow.workers.trusted_git.main",
+            mode,
+        ]
+    elif mode == "test":
+        assert args == ["python", "-m", "pytest", "-q"]
+    else:
+        assert args[:7] == [
+            "codex",
+            "-c",
+            'sandbox_mode="workspace-write"',
+            "sandbox",
+            "--",
+            "python",
+            "-c",
+        ]
+
+
+@pytest.mark.parametrize(
+    "worker,mode",
+    [
+        ("trusted_git.cli", "code"),
+        ("agent_runtime.interfaces.cli", "publish"),
+        ("agent_runtime.interfaces.cli", "shell"),
+    ],
+)
+def test_cli_rejects_other_commands(monkeypatch, worker, mode):
+    cli = importlib.import_module("agent_workflow.workers." + worker)
+    monkeypatch.setattr(sys, "argv", ["entry", mode])
+    run = Mock()
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    with pytest.raises(SystemExit):
+        cli.main()
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        ["CODEX_HOME=/home/coder/.codex", "NODE_VERSION=22.0", "YARN_VERSION=1.0"],
+        ["OPENAI_API_KEY=synthetic"],
+        ["UNAPPROVED=value"],
+    ],
+)
+def test_builtin_image_env_allowance_does_not_expand_custom_policy(
+    monkeypatch, environment
+):
+    metadata = [{"Id": RUNTIME, "Os": "linux", "Config": {"Env": environment}}]
+    monkeypatch.setattr(sandbox, "_docker", lambda _: json.dumps(metadata).encode())
+    with pytest.raises(RuntimeAdmissionError):
+        sandbox._local_image(RUNTIME)
+    if environment[0].startswith("CODEX_HOME="):
+        assert sandbox._local_image(RUNTIME, builtin_worker=True) == RUNTIME
+        metadata[0]["Config"]["Volumes"] = {"/secret": {}}
+    with pytest.raises(RuntimeAdmissionError):
+        sandbox._local_image(RUNTIME, builtin_worker=True)
+
+
+@pytest.mark.parametrize("mode", ["prepare", "publish", "code"])
+def test_missing_image_rejected_before_sensitive_mount_access(host, tmp_path, mode):
+    runtime, claim, launch, local, commands = host
+    local.side_effect = RuntimeAdmissionError("image missing")
+    # Invalid paths/volume would fail if credential preparation were entered.
+    runtime.config["pem"] = "/missing/synthetic.pem"
+    runtime.config["codex_auth_volume"] = "unapproved"
+    with pytest.raises(RuntimeAdmissionError, match="image missing"):
+        runtime._docker_bound(claim, tmp_path, mode, "", None)
+    assert commands == []
+    launch.assert_not_called()
+
+
+@pytest.mark.parametrize("pin", [None, TRUSTED])
+def test_builtin_manifest_pin_must_match_config_before_code(host, tmp_path, pin):
+    runtime, claim, launch, _, commands = host
+    request = RuntimeRequest(
+        RuntimeSpec("codex", "openai", "gpt-6-luna"),
+        "dev",
+        "code",
+        claim.dispatch_id,
+        claim.input_sha,
+    )
+    plan = RuntimePlan(("code",), (("WFC_CODEX_MODEL", "gpt-6-luna"),))
+    with pytest.raises(RuntimeAdmissionError, match="differs from approved pin"):
+        runtime.validate_image(pin)
+    with pytest.raises(RuntimeContractError, match="differs from admission"):
+        runtime.run_code(claim, tmp_path, plan, request, "opaque", pin)
+    launch.assert_not_called()
+    assert commands == []
+
+
+def test_typed_code_deadline_can_exceed_1800_seconds(host, tmp_path, monkeypatch):
+    from agent_workflow.contracts.agent_runtime import decode_request
+
+    runtime, claim, _, _, _ = host
+    request = RuntimeRequest(
+        RuntimeSpec("codex", "openai", "gpt-6-luna"),
+        "dev",
+        "code",
+        claim.dispatch_id,
+        claim.input_sha,
+    )
+    plan = RuntimePlan(("code",), (("WFC_CODEX_MODEL", "gpt-6-luna"),))
+    run = Mock(return_value=b"typed receipt")
+    monkeypatch.setattr(runtime, "run_stage", run)
+    output, image = runtime.run_code(claim, tmp_path, plan, request, "opaque", RUNTIME)
+    assert output == b"typed receipt" and image == RUNTIME
+    decoded = decode_request(run.call_args.args[3])
+    assert time.time() + 1800 < decoded.deadline <= claim.deadline
+    assert decoded.prompt == "opaque"
+
+
+@pytest.mark.parametrize(
+    "command,env",
+    [(("shell",), ()), (("code",), (("WFC_CODEX_MODEL", "other"),)), (("code",), ())],
+)
+def test_builtin_plan_rejected_at_fixed_stage_boundary(host, tmp_path, command, env):
+    runtime, claim, launch, _, commands = host
+    with pytest.raises(RuntimeContractError, match="plan differs from admission"):
+        runtime._docker_bound(claim, tmp_path, "code", "", RuntimePlan(command, env))
+    assert commands == []
+    launch.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["test", "probe"])
+def test_custom_runtime_selection_retains_fixed_test_probe_image(host, tmp_path, mode):
+    runtime, claim, launch, _, _ = host
+    runtime.config.update(runtime="custom", runtime_image="custom:approved")
+    runtime._docker_bound(claim, tmp_path, mode, "", None)
+    args = launch.call_args.args[0]
+    assert args[-2:] == [RUNTIME, mode]
+    assert "--network=none" in args

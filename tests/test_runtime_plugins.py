@@ -59,7 +59,7 @@ class FakePlugin:
 
 @pytest.fixture
 def registry():
-    return RuntimeRegistry((CodexCLIPlugin(), FakePlugin()))
+    return RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64), FakePlugin()))
 
 
 @pytest.fixture
@@ -108,12 +108,14 @@ def test_r01_codex_plugin_registration(registry, request_spec, monkeypatch):
             0,
         )
     ).encode()
-    result = registry.result(request_spec, receipt)
+    result = registry.result(
+        request_spec, receipt, observed_image_id="sha256:" + "2" * 64
+    )
     assert result.request == request_spec
     assert result.declared_runtime_version == "0.161.0"
     assert result.exit_code == 0
-    assert registry.approved_image_id(request_spec) is None
-    assert result.observed_image_id is None
+    assert registry.approved_image_id(request_spec) == "sha256:" + "2" * 64
+    assert result.observed_image_id == "sha256:" + "2" * 64
 
 
 @pytest.fixture
@@ -207,7 +209,7 @@ def test_r06_adapter_failure_does_not_select_another_plugin(fake_request):
         def plan(self, request: RuntimeRequest) -> RuntimePlan:
             raise BusinessRuleError("fixture launch rejected")
 
-    registry = RuntimeRegistry((CodexCLIPlugin(), FailingPlugin()))
+    registry = RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64), FailingPlugin()))
     with pytest.raises(BusinessRuleError, match="fixture launch rejected"):
         registry.plan(fake_request)
 
@@ -223,28 +225,40 @@ def test_r06_adapter_failure_does_not_select_another_plugin(fake_request):
 )
 def test_r07_wrong_provenance_rejected(registry, request_spec, field, value):
     wrong_request = replace(request_spec, **{field: value})
-    result = WorkerResult(wrong_request, "0.161.0")
+    result = WorkerResult(
+        wrong_request, "0.161.0", observed_image_id="sha256:" + "2" * 64
+    )
     with pytest.raises(
         RuntimeContractError, match="invalid runtime result or provenance"
     ):
-        registry.validate_result(request_spec, result)
+        registry.validate_result(
+            request_spec, result, observed_image_id="sha256:" + "2" * 64
+        )
 
 
 @pytest.mark.parametrize("value", [False, 1, "0"])
 def test_r07_invalid_exit_rejected(registry, request_spec, value):
-    result = WorkerResult(request_spec, "0.161.0", exit_code=value)
+    result = WorkerResult(
+        request_spec, "0.161.0", exit_code=value, observed_image_id="sha256:" + "2" * 64
+    )
     with pytest.raises(
         RuntimeContractError, match="invalid runtime result or provenance"
     ):
-        registry.validate_result(request_spec, result)
+        registry.validate_result(
+            request_spec, result, observed_image_id="sha256:" + "2" * 64
+        )
 
 
 def test_r07_wrong_adapter_version_rejected(registry, request_spec):
-    result = WorkerResult(request_spec, "fixture-1")
+    result = WorkerResult(
+        request_spec, "fixture-1", observed_image_id="sha256:" + "2" * 64
+    )
     with pytest.raises(
         RuntimeContractError, match="invalid runtime result or provenance"
     ):
-        registry.validate_result(request_spec, result)
+        registry.validate_result(
+            request_spec, result, observed_image_id="sha256:" + "2" * 64
+        )
 
 
 def test_r08_output_cannot_attest_model_or_effort(registry, request_spec):
@@ -293,11 +307,11 @@ def test_reject_new_plugin_without_pin():
         RuntimeRegistry((UnpinnedPlugin(),))
 
 
-def test_legacy_exemption_is_reserved_for_builtin_adapter():
+def test_builtin_identity_is_reserved():
     class ImpersonatingPlugin(CodexCLIPlugin):
         manifest = replace(CodexCLIPlugin.manifest, approved_image_id=FAKE_IMAGE_ID)
 
-    with pytest.raises(RuntimeAdmissionError, match="reserved legacy Codex runtime"):
+    with pytest.raises(RuntimeAdmissionError, match="reserved built-in Codex runtime"):
         RuntimeRegistry((ImpersonatingPlugin(),))
 
 
@@ -323,7 +337,9 @@ def test_reject_adapter_claim_of_launch_evidence(fake_request):
 
 def test_reject_duplicate_and_unknown_interface_version():
     with pytest.raises(RuntimeAdmissionError, match="duplicate runtime registration"):
-        RuntimeRegistry((CodexCLIPlugin(), CodexCLIPlugin()))
+        RuntimeRegistry(
+            (CodexCLIPlugin("sha256:" + "2" * 64), CodexCLIPlugin("sha256:" + "2" * 64))
+        )
 
     class UnknownInterfacePlugin(CodexCLIPlugin):
         manifest = replace(CodexCLIPlugin.manifest, api_version=2)

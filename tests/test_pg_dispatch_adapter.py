@@ -862,6 +862,8 @@ def test_controller_entrypoint_fake_worker_pg_lifecycle(
     )
     config = {
         "model": "gpt-6-luna",
+        "trusted_git_image_id": "sha256:" + "1" * 64,
+        "agent_runtime_image_id": "sha256:" + "2" * 64,
         "app_id": 1,
         "installation_id": 2,
         "app_slug": "fixture-app",

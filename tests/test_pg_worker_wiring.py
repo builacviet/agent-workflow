@@ -102,7 +102,7 @@ def forbid_worker_effects(monkeypatch):
 
 
 def _codex_registry():
-    return RuntimeRegistry((CodexCLIPlugin(),))
+    return RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),))
 
 
 def _compose_dispatch(
@@ -585,7 +585,15 @@ def test_loss_during_engine_admission_leaves_slot_active(
     )
 
     use_case = _compose_dispatch(
-        monkeypatch, {"model": "gpt-6-luna"}, factory, dependencies, app_config
+        monkeypatch,
+        {
+            "model": "gpt-6-luna",
+            "trusted_git_image_id": "sha256:" + "1" * 64,
+            "agent_runtime_image_id": "sha256:" + "2" * 64,
+        },
+        factory,
+        dependencies,
+        app_config,
     )
     monkeypatch.setattr(use_case, "_assignment", assignment)
     monkeypatch.setattr(sandbox.SandboxManager, "record_engine", forbidden)

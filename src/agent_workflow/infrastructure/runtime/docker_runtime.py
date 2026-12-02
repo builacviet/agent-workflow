@@ -28,7 +28,6 @@ from agent_workflow.contracts.agent_runtime import (
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.infrastructure.runtime import sandbox
-from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
 from agent_workflow.infrastructure.runtime.registry import runtime_spec_from_config
 from agent_workflow.infrastructure.runtime.sandbox import (
     _DOCKER_HOST,
@@ -42,6 +41,7 @@ from agent_workflow.infrastructure.runtime.sandbox import (
     _selected_host,
     docker_security_args,
 )
+from agent_workflow.infrastructure.runtime.worker_config import validate_image_ids
 from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
 
 
@@ -80,7 +80,11 @@ class DockerRuntime:
         check_deadline()
 
     def validate_image(self, approved_image_id: str | None) -> None:
-        if approved_image_id is not None and not self.config.get("runtime_image"):
+        _, runtime_image = validate_image_ids(self.config)
+        if self.config.get("runtime", "codex") == "codex":
+            if approved_image_id != runtime_image:
+                raise RuntimeAdmissionError("built-in image differs from approved pin")
+        elif approved_image_id is None or not self.config.get("runtime_image"):
             raise RuntimeAdmissionError(
                 "explicit sandbox image required for runtime plugin"
             )
@@ -116,15 +120,9 @@ class DockerRuntime:
         ):
             raise RuntimeContractError("runtime request differs from claim or config")
         if request.spec.runtime == "codex":
-            plugin = CodexCLIPlugin()
-            if (
-                (request.spec.provider, request.spec.model, request.spec.effort)
-                not in plugin.manifest.supported_combinations
-                or not request.required_capabilities <= plugin.manifest.capabilities
-                or plan != plugin.plan(request)
-                or approved_image_id is not None
-            ):
-                raise RuntimeContractError("Codex plan differs from admission")
+            _, runtime_image = validate_image_ids(self.config)
+            if approved_image_id != runtime_image:
+                raise RuntimeContractError("Codex image differs from admission")
             try:
                 prompt = encode_request(
                     ExecuteAgentRequest(
@@ -148,11 +146,9 @@ class DockerRuntime:
                 raise RuntimeContractError("invalid agent request") from None
         elif approved_image_id is None:
             raise RuntimeAdmissionError("approved runtime image required")
-        if approved_image_id is None:
-            # Only the built-in Codex device-login profile is exempt from
-            # strict sandbox image approval.
+        if request.spec.runtime == "codex":
             output = self.run_stage(claim, source, "code", prompt, code_plan=plan)
-            return output, None
+            return output, approved_image_id
 
         policy = SandboxPolicy(timeout_seconds=self._remaining_seconds(claim))
         self.require_leadership()
@@ -167,6 +163,10 @@ class DockerRuntime:
             stdin=prompt,
         )
         return launch.output, launch.image_id
+
+    def _validate_code_plan(self, plan: RuntimePlan | None) -> None:
+        if plan != RuntimePlan(("code",), (("WFC_CODEX_MODEL", self.config["model"]),)):
+            raise RuntimeContractError("built-in Codex plan differs from admission")
 
     @staticmethod
     def _remaining_seconds(claim: DispatchClaim) -> int:
@@ -270,10 +270,17 @@ class DockerRuntime:
         host, daemon_id = self.sandbox.recovery_engine(claim.dispatch_id)
         _assert_selected_host(host)
         _assert_daemon(daemon_id)
+        if mode not in {"prepare", "publish", "code", "test", "probe"}:
+            raise RuntimeAdmissionError("unknown worker stage")
+        trusted_image, runtime_image = validate_image_ids(self.config)
+        image_id = trusted_image if mode in {"prepare", "publish"} else runtime_image
+        if sandbox._local_image(image_id, builtin_worker=True) != image_id:
+            raise RuntimeContractError("worker image differs from approved pin")
         name = f"my-wfc-{claim.dispatch_id}-{mode}"
         args = [
             "docker",
             "run",
+            "--pull=never",
             "--name",
             name,
             "--label",
@@ -332,14 +339,7 @@ class DockerRuntime:
         if mode in {"code", "test", "probe"}:
             args += _environment(code_plan.env if mode == "code" and code_plan else ())
         if mode == "code":
-            if (
-                code_plan is None
-                or code_plan.command != command
-                or code_plan.env != (("WFC_CODEX_MODEL", self.config["model"]),)
-            ):
-                raise RuntimeContractError(
-                    "legacy Codex profile requires the Codex code plan"
-                )
+            self._validate_code_plan(code_plan)
             volume = self.config.get("codex_auth_volume")
             if volume != "techlead-review-poc_codex_auth":
                 raise RuntimeAdmissionError("dedicated POC Codex auth volume required")
@@ -355,11 +355,31 @@ class DockerRuntime:
         args += [
             "--env",
             "WFC_RUNTIME_SECONDS=" + str(remaining),
-            self.config["image"],
+            image_id,
             *command,
         ]
         self.require_leadership()
-        return sandbox.run_container(args, prompt, remaining)
+        output = sandbox.run_container(args, prompt, remaining)
+        _assert_daemon(daemon_id)
+        observed = (
+            sandbox.docker_command(
+                [
+                    "docker",
+                    "container",
+                    "inspect",
+                    "--format",
+                    "{{.Image}}",
+                    name,
+                ]
+            )
+            .decode("ascii", errors="replace")
+            .strip()
+        )
+        if observed != image_id:
+            raise RuntimeContractError(
+                "worker container image differs from approved pin"
+            )
+        return output
 
     def _record_engine(self, dispatch_id: str, host: str, daemon_id: str) -> None:
         self.require_leadership()

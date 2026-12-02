@@ -61,6 +61,25 @@ def independent_path(path: Path, *, directory: bool = False) -> None:
             raise InvalidApplicationRequestError("v2 paths are forbidden")
 
 
+def validate_image_ids(config: dict) -> tuple[str, str]:
+    """Require explicit, independent operator-approved worker image pins."""
+    pins = tuple(
+        config.get(key) for key in ("trusted_git_image_id", "agent_runtime_image_id")
+    )
+    if (
+        "image" in config
+        or any(
+            not isinstance(pin, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", pin)
+            for pin in pins
+        )
+        or pins[0] == pins[1]
+    ):
+        raise InvalidApplicationRequestError(
+            "distinct immutable worker image IDs required"
+        )
+    return pins
+
+
 def validate_config(config: dict, *, require_database: bool = True) -> None:
     if config.get("repository") != REPOSITORY or not config.get("tasks"):
         raise InvalidApplicationRequestError(
@@ -86,8 +105,7 @@ def validate_config(config: dict, *, require_database: bool = True) -> None:
             raise InvalidApplicationRequestError(
                 "dedicated POC Codex auth volume required"
             )
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/@:-]*", config["image"]):
-        raise InvalidApplicationRequestError("invalid runtime image")
+    validate_image_ids(config)
     if not isinstance(config.get("model"), str) or not config["model"].strip():
         raise InvalidApplicationRequestError("operator-selected model required")
     roots = set()

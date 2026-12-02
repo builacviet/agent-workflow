@@ -29,7 +29,11 @@ def boundary(tmp_path, monkeypatch):
 
     monkeypatch.setattr(docker_runtime.time, "time", lambda: 100)
     runtime = DockerRuntime(
-        {"model": "gpt-6-luna"},
+        {
+            "model": "gpt-6-luna",
+            "trusted_git_image_id": "sha256:" + "1" * 64,
+            "agent_runtime_image_id": "sha256:" + "2" * 64,
+        },
         dispatch=Mock(),
         leadership_guard=lambda: True,
         sandbox=SandboxManager(tmp_path / "fences"),
@@ -64,7 +68,7 @@ def test_controller_to_entrypoint_to_executor_to_registry(
     boundary, tmp_path, monkeypatch
 ):
     runtime, claim, request, launch = boundary
-    registry = RuntimeRegistry((CodexCLIPlugin(),))
+    registry = RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),))
     auth = tmp_path / "auth"
     auth.mkdir()
     (auth / "auth.json").write_text("{}")
@@ -85,10 +89,13 @@ def test_controller_to_entrypoint_to_executor_to_registry(
         monkeypatch.setattr(sys, "stdin", StringIO(payload))
         monkeypatch.setattr(sys, "stdout", output)
         monkeypatch.setattr(sys, "stderr", errors)
-        monkeypatch.setattr(sys, "argv", ["coder_entry", "code"])
+        monkeypatch.setattr(sys, "argv", ["runtime_cli", "code"])
         with pytest.raises(SystemExit) as result:
             runpy.run_path(
-                str(Path(__file__).resolve().parents[1] / "docker/coder_entry.py"),
+                str(
+                    Path(__file__).resolve().parents[1]
+                    / "src/agent_workflow/workers/agent_runtime/interfaces/cli.py"
+                ),
                 run_name="__main__",
             )
         assert result.value.code == 0
@@ -96,12 +103,17 @@ def test_controller_to_entrypoint_to_executor_to_registry(
 
     monkeypatch.setattr(runtime, "run_stage", run_stage)
     payload, image = runtime.run_code(
-        claim, tmp_path, registry.plan(request), request, "opaque λ\nprompt", None
+        claim,
+        tmp_path,
+        registry.plan(request),
+        request,
+        "opaque λ\nprompt",
+        "sha256:" + "2" * 64,
     )
     result = registry.result(request, payload, observed_image_id=image)
     assert result.telemetry == "UNVERIFIED"
     assert result.observed_model is result.observed_effort is None
-    assert result.observed_image_id is None
+    assert result.observed_image_id == "sha256:" + "2" * 64
     assert errors.getvalue() == ""
     assert process.call_args.kwargs["input"] == "opaque λ\nprompt"
     assert process.call_args.kwargs["timeout"] == 40
@@ -118,7 +130,6 @@ def test_controller_to_entrypoint_to_executor_to_registry(
         "model",
         "provider",
         "effort",
-        "plan",
         "oversize",
         "blank",
         "shape",
@@ -126,7 +137,7 @@ def test_controller_to_entrypoint_to_executor_to_registry(
 )
 def test_reject_before_launch(boundary, tmp_path, mutation):
     runtime, claim, request, launch = boundary
-    plan = CodexCLIPlugin().plan(request)
+    plan = CodexCLIPlugin("sha256:" + "2" * 64).plan(request)
     prompt = "opaque"
     if mutation in {"dispatch", "input", "role", "phase"}:
         field, value = {
@@ -138,8 +149,6 @@ def test_reject_before_launch(boundary, tmp_path, mutation):
         request = replace(request, **{field: value})
     elif mutation in {"model", "provider", "effort"}:
         request = replace(request, spec=replace(request.spec, **{mutation: "other"}))
-    elif mutation == "plan":
-        plan = replace(plan, env=(("WFC_CODEX_MODEL", "other"),))
     elif mutation == "oversize":
         prompt = "λ" * wire.MAX_REQUEST_CHARS
     elif mutation == "blank":
@@ -147,7 +156,7 @@ def test_reject_before_launch(boundary, tmp_path, mutation):
     else:
         request = asdict(request)
     with pytest.raises(RuntimeContractError):
-        runtime.run_code(claim, tmp_path, plan, request, prompt, None)
+        runtime.run_code(claim, tmp_path, plan, request, prompt, "sha256:" + "2" * 64)
     launch.assert_not_called()
 
 
@@ -159,7 +168,12 @@ def test_unicode_character_limit_and_operation_deadline(
 
     monkeypatch.setattr(docker_runtime, "operation_timeout", lambda _: 5)
     runtime.run_code(
-        claim, tmp_path, CodexCLIPlugin().plan(request), request, "λ" * 200000, None
+        claim,
+        tmp_path,
+        CodexCLIPlugin("sha256:" + "2" * 64).plan(request),
+        request,
+        "λ" * 200000,
+        "sha256:" + "2" * 64,
     )
     decoded = wire.decode_request(launch.call_args.args[3])
     assert decoded.prompt == "λ" * 200000
@@ -232,7 +246,9 @@ def test_strict_receipt(boundary, mutation):
         }[mutation]
     output = b"\xff" if mutation == "utf8" else payload.encode()
     with pytest.raises(RuntimeContractError, match="invalid Codex receipt"):
-        RuntimeRegistry((CodexCLIPlugin(),)).result(request, output)
+        RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),)).result(
+            request, output, observed_image_id="sha256:" + "2" * 64
+        )
 
 
 def test_shared_fake_host_with_real_codex_registry_runs_all_phases():
@@ -243,11 +259,11 @@ def test_shared_fake_host_with_real_codex_registry_runs_all_phases():
     calls = []
     host = FakeRuntime(calls)
     service = make_service(host, FakeDispatch(calls), require_ci_tracking=False)
-    service._registry = RuntimeRegistry((CodexCLIPlugin(),))
+    service._registry = RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),))
     service._runtime_spec = lambda: RuntimeSpec("codex", "openai", "gpt-6-luna")
     assert run(service) == HEAD
     assert "test" in calls and "publish" in calls and "handoff" in calls
     evidence = next(
         call for call in calls if isinstance(call, tuple) and call[0] == "evidence"
     )
-    assert evidence[4:8] == ("codex", "0.161.0", None, "UNVERIFIED")
+    assert evidence[4:8] == ("codex", "0.161.0", "sha256:" + "2" * 64, "UNVERIFIED")

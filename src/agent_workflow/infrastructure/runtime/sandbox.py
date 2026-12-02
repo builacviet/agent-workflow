@@ -344,7 +344,7 @@ def _require_engine() -> str:
     return daemon
 
 
-def _local_image(image: str) -> str:
+def _local_image(image: str, *, builtin_worker: bool = False) -> str:
     try:
         result = json.loads(_docker(["image", "inspect", image]))
         (metadata,) = result
@@ -358,7 +358,12 @@ def _local_image(image: str) -> str:
             and all(
                 isinstance(item, str)
                 and "=" in item
-                and item.split("=", 1)[0] in _SAFE_IMAGE_ENV
+                and item.split("=", 1)[0]
+                in (
+                    _SAFE_IMAGE_ENV | {"CODEX_HOME", "NODE_VERSION", "YARN_VERSION"}
+                    if builtin_worker
+                    else _SAFE_IMAGE_ENV
+                )
                 and nonsecret_env_value(item.split("=", 1)[1])
                 for item in environment
             )

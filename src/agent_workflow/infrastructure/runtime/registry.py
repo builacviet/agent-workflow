@@ -38,12 +38,12 @@ class RuntimeRegistry:
                 raise RuntimeAdmissionError("unsupported runtime plugin interface")
             if manifest.runtime in self._plugins:
                 raise RuntimeAdmissionError("duplicate runtime registration")
-            legacy_codex = (
+            builtin_codex = (
                 manifest.runtime == "codex" and type(plugin) is CodexCLIPlugin
             )
-            if manifest.runtime == "codex" and not legacy_codex:
-                raise RuntimeAdmissionError("reserved legacy Codex runtime")
-            if not legacy_codex and manifest.approved_image_id is None:
+            if manifest.runtime == "codex" and not builtin_codex:
+                raise RuntimeAdmissionError("reserved built-in Codex runtime")
+            if manifest.approved_image_id is None:
                 raise RuntimeAdmissionError("approved runtime image ID required")
             self._plugins[manifest.runtime] = (manifest, plugin)
 

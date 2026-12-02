@@ -10,6 +10,10 @@ from functools import partial
 from agent_workflow.app_config import AppConfig
 from agent_workflow.application.ci.use_cases.track_ci_task import TrackCiTaskUseCase
 from agent_workflow.application.dispatch.run_dispatch_pass import RunDispatchPassUseCase
+from agent_workflow.application.exceptions import (
+    InvalidApplicationRequestError,
+    RuntimeAdmissionError,
+)
 from agent_workflow.application.runtime.ports import RuntimeAdapters
 from agent_workflow.application.runtime.services.agent_execution import (
     AgentExecutionService,
@@ -55,7 +59,14 @@ def compose_dispatch_execution(
     if type(app_config) is not AppConfig:
         raise TypeError("Dispatch requires explicit AppConfig")
     validate_sandbox_state_dir(app_config.sandbox_state_dir)
-    registry = RuntimeRegistry((CodexCLIPlugin(),))
+    try:
+        registry = RuntimeRegistry(
+            (CodexCLIPlugin(config.get("agent_runtime_image_id")),)
+        )
+    except RuntimeAdmissionError:
+        raise InvalidApplicationRequestError(
+            "invalid PostgreSQL dispatch Worker configuration"
+        ) from None
     validate_dispatch_worker_config(config, registry)
     with PostgresFactory.open(app_config) as factory:
         yield create_dispatch_use_case(

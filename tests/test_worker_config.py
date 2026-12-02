@@ -63,7 +63,8 @@ def config(tmp_path):
         "scratch": str(tmp_path / "jobs"),
         "seccomp_profile": str(profile),
         "seccomp_sha256": hashlib.sha256(profile.read_bytes()).hexdigest(),
-        "image": "my-wfc-codex:fixture",
+        "trusted_git_image_id": "sha256:" + "1" * 64,
+        "agent_runtime_image_id": "sha256:" + "2" * 64,
         "model": "fixture-only",
         "timeout_seconds": 60,
         "tasks": {
@@ -90,7 +91,7 @@ def test_valid_config_and_profile_digest(config):
         ("repository", "builacviet/techlead-review-poc"),
         ("codex_auth_volume", "workflow-console-v2-codex-auth-20261029"),
         ("scratch", "relative"),
-        ("image", "bad image"),
+        ("agent_runtime_image_id", "bad image"),
         ("model", ""),
         ("timeout_seconds", 60.5),
         ("database", "v2-path"),
