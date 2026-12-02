@@ -94,3 +94,19 @@ Live Docker conformance remains unverified.
 An additional approved coding runtime should require **only** a version-compatible adapter, approved manifest/image/configuration and contract tests. Domain/Application business decisions and Controller orchestration do not gain provider-specific conditionals.
 
 For any new adapter test: unsupported runtime/version/capability/role/phase, wrong image, malicious output, secret env value, timeout, cancellation, execution recovery, independent evidence and unchanged Code/Test isolation. Role expansion and new execution backend remain separate approved tasks; neither is required by R0.
+
+## G3D Owner-local verification harness
+
+The [local E2E guide](../guides/worker-runtime-e2e.md) documents the opt-in runner
+and separates actual production-image conformance, derived fixture execution and
+unverified live services. `scripts/run_worker_runtime_e2e.py` requires a clean
+TL-reviewed HEAD and an explicitly authorized empty disposable Linux daemon. It
+never reads operator credentials or reuses the legacy OAuth volume. Test-only
+entrypoints inject local Git/publication and deterministic executor ports while
+retaining the production worker use cases, Controller dispatch, PostgreSQL ledger,
+DockerRuntime admission and typed contracts. Additional fixture-only seccomp denies
+socket creation; production launch networking and security policy are unchanged.
+
+The existing smoke script remains pending actual Owner-local Probe/Test/timeout
+evidence. Coder offline tests and hosted CI do not establish Docker acceptance:
+**OWNER_LOCAL_E2E_PENDING** until Owner records evidence for the exact reviewed HEAD.
