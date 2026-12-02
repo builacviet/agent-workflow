@@ -1377,3 +1377,267 @@ def test_code_rechecks_synthetic_volume_ownership_before_launch(tmp_path, monkey
     launch.assert_not_called()
     assert engine.launches == []
     assert item["cleaned"] is False
+
+
+@pytest.fixture
+def published_fixture_recovery(monkeypatch):
+    monkeypatch.setitem(sys.modules, "harness", harness)
+    recovery = load("e2e_recover", HERE / "recover.py")
+    with tempfile.TemporaryDirectory(
+        prefix="wfc-e2e-recovery-test-", dir="/var/tmp"
+    ) as directory:
+        scratch = Path(directory)
+        run_id = "a" * 32
+        ids = [str(i) * 32 for i in range(1, 5)]
+        dispatch_id = ids[-1]
+        prefix = "wfc-e2e-" + run_id
+        auth = "agent-workflow-codex-auth-e2e-" + run_id
+        resources = [
+            {"kind": kind, "name": name, "id": "b" * 64, "cleaned": False}
+            for kind, name in (
+                *[
+                    ("image", prefix + ":" + key)
+                    for key in (
+                        "trusted-git",
+                        "agent-runtime",
+                        "trusted-fixture",
+                        "runtime-fixture",
+                    )
+                ],
+                *[
+                    ("container", prefix + "-" + key)
+                    for key in (
+                        "trusted-git-conformance",
+                        "agent-runtime-conformance",
+                        "postgres",
+                    )
+                ],
+                ("network", prefix + "-pg"),
+                ("volume", auth),
+            )
+        ]
+        stages, launches = {}, []
+        for d, modes in zip(
+            ids,
+            (("probe",), ("test",), ("test",), ("prepare", "code", "test", "publish")),
+            strict=True,
+        ):
+            stages[d] = []
+            for mode in modes:
+                stage = scratch / d / mode
+                stage.mkdir(parents=True)
+                identifier = f"{len(launches) + 1:x}" * 64
+                stages[d].append(
+                    dict(
+                        stage=mode,
+                        id=identifier,
+                        isolation="PASS",
+                        running=False,
+                        exit_code=124 if d == ids[2] else 0,
+                        startup_error="",
+                        oom_killed=False,
+                    )
+                )
+                launches.append(
+                    dict(name=f"my-wfc-{d}-{mode}", id=identifier, workspace=str(stage))
+                )
+        report = dict(
+            run_id=run_id,
+            auth_volume=auth,
+            owner_local=True,
+            source_sha="c" * 40,
+            docker_host="unix:///var/tmp/fixture-only/docker.sock",
+            daemon_id="fixture-daemon",
+            status="FAIL",
+            failure_type="TimeoutError",
+            active_check="success",
+            checks={
+                "postgres": "PASS",
+                "success": "FAIL",
+                **{
+                    "production-" + mode: {"status": "PASS"}
+                    for mode in ("probe", "test", "timeout")
+                },
+            },
+            cleanup="NOT VERIFIED",
+            terminal_state="NOT VERIFIED",
+            uncertain_creates=[],
+            dispatches=ids,
+            stages=stages,
+            launches=launches,
+            resources=resources,
+            retained_engine_pins=[f"fixture-fences/{dispatch_id}.engine"],
+            active_stage={"dispatch_id": dispatch_id, "stage": "publish"},
+        )
+        path = scratch / "report.json"
+        path.write_text(json.dumps(report))
+        yield recovery, scratch, report, dispatch_id
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "source",
+        "daemon_host",
+        "uncertain",
+        "missing_launch",
+        "already_attempted",
+        "foreign_resource",
+        "unsafe_workspace",
+    ],
+)
+def test_recovery_restores_only_confirmed_failed_fixture(
+    published_fixture_recovery, fault
+):
+    recovery, scratch, report, dispatch_id = published_fixture_recovery
+    if fault == "source":
+        report["source_sha"] = "d" * 40
+    elif fault == "daemon_host":
+        report["docker_host"] = "unix:///foreign.sock"
+    elif fault == "uncertain":
+        report["uncertain_creates"] = ["unknown"]
+    elif fault == "missing_launch":
+        report["launches"].pop()
+    elif fault == "already_attempted":
+        report["recovery_outcome"] = {"status": "NOT VERIFIED"}
+    elif fault == "foreign_resource":
+        report["resources"][0]["name"] = "foreign"
+    elif fault == "unsafe_workspace":
+        report["launches"][0]["workspace"] = "/var/tmp"
+    path = scratch / "report.json"
+    path.write_text(json.dumps(report))
+    before = path.read_bytes()
+    if fault:
+        with pytest.raises(AssertionError):
+            recovery.restore(scratch, "c" * 40)
+    else:
+        engine, recovered = recovery.restore(scratch, "c" * 40)
+        assert recovered == dispatch_id
+        assert engine.report == report
+        assert engine.resources is engine.report["resources"]
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("fault", [None, "receipt", "git", "parent"])
+def test_recovery_requires_owner_confirmed_publication(
+    published_fixture_recovery, monkeypatch, fault
+):
+    recovery, scratch, report, dispatch_id = published_fixture_recovery
+    engine, _ = recovery.restore(scratch, "c" * 40)
+    stage = scratch / "E2E-success/.runtime/dispatch" / dispatch_id
+    remote = stage / "remote.git"
+    remote.mkdir(parents=True)
+    head, base = "d" * 40, "e" * 40
+    receipt = dict(
+        task_id="E2E-success",
+        repository="builacviet/agent-workflow",
+        branch="codex/E2E-success",
+        pr_url="https://github.com/builacviet/agent-workflow/pull/1",
+        head_sha="f" * 40 if fault == "receipt" else head,
+        base_sha=base,
+        input_sha=base,
+    )
+    (stage / "result.json").write_text(json.dumps(receipt))
+
+    def git(args):
+        assert args[-2] == "rev-parse"
+        return (
+            ("f" * 40 if fault == "git" else head)
+            if args[-1].startswith("refs/")
+            else ("f" * 40 if fault == "parent" else base)
+        ).encode()
+
+    monkeypatch.setattr(recovery, "command", git)
+    if fault:
+        with pytest.raises(AssertionError):
+            recovery.verify_publication(engine, dispatch_id, head)
+    else:
+        assert recovery.verify_publication(engine, dispatch_id, head) == receipt
+
+
+@pytest.mark.parametrize("fault", [None, "state", "pin", "reconcile"])
+def test_recovery_reconciles_before_acknowledge_and_release(
+    published_fixture_recovery, monkeypatch, fault
+):
+    from unittest.mock import MagicMock
+
+    recovery, scratch, report, dispatch_id = published_fixture_recovery
+    engine, _ = recovery.restore(scratch, "c" * 40)
+    engine.report["derived_images"] = dict(
+        trusted_git="trusted", agent_runtime="runtime"
+    )
+    (scratch / "synthetic.pem").write_text("fixture only")
+    receipt = {"input_sha": "e" * 40, "head_sha": "d" * 40}
+    factory, ledger, leadership, runtime = (MagicMock() for _ in range(4))
+    factory_provider = MagicMock()
+    factory_provider.open.return_value.__enter__.return_value = factory
+    monkeypatch.setattr(recovery, "PostgresFactory", factory_provider)
+    monkeypatch.setattr(recovery, "PostgresDispatchLedger", lambda *a, **kw: ledger)
+    monkeypatch.setattr(recovery, "PostgresLeadershipLock", lambda *a: leadership)
+    monkeypatch.setattr(recovery, "runtime_config", lambda *a, **kw: {})
+    monkeypatch.setattr(recovery, "make_runtime", lambda *a: runtime)
+    monkeypatch.setattr(engine, "inventory", lambda kind: [])
+    connection = factory.transaction.return_value.__enter__.return_value
+    connection.execute.return_value.all.return_value = [
+        (
+            dispatch_id,
+            "E2E-success",
+            "ACTIVE" if fault == "state" else "BLOCKED",
+            1,
+            receipt["input_sha"],
+            None,
+            "dev",
+            "code",
+            1,
+            2,
+            "fixture-app",
+            123,
+            None,
+        )
+    ]
+    connection.execute.return_value.one.return_value = ("ACKNOWLEDGED", None)
+    leadership.try_acquire.return_value = True
+    leadership.is_held.return_value = True
+    ledger.is_pre_launch.return_value = False
+    runtime.sandbox.recovery_engine.return_value = (
+        engine.host,
+        "foreign" if fault == "pin" else engine.daemon_id,
+    )
+    calls = []
+
+    def stop(d):
+        assert d == dispatch_id
+        assert (
+            json.loads((scratch / "report.json").read_text())["recovery_outcome"][
+                "status"
+            ]
+            == "NOT VERIFIED"
+        )
+        calls.append("reconcile")
+        if fault == "reconcile":
+            raise RuntimeError("stop unconfirmed")
+
+    runtime.reconcile.side_effect = stop
+    ledger.acknowledge.side_effect = lambda d: calls.append("ack")
+    runtime.release_engine.side_effect = lambda d: calls.append("release")
+    if fault:
+        with pytest.raises((AssertionError, RuntimeError)):
+            recovery.reconcile(
+                engine,
+                dispatch_id,
+                "postgresql+psycopg://fixture:fixture@127.0.0.1:5432/workflow_test",
+                receipt,
+            )
+        assert calls == (["reconcile"] if fault == "reconcile" else [])
+    else:
+        recovery.reconcile(
+            engine,
+            dispatch_id,
+            "postgresql+psycopg://fixture:fixture@127.0.0.1:5432/workflow_test",
+            receipt,
+        )
+        assert calls == ["reconcile", "ack", "release"]
+        assert engine.report["status"] == "FAIL"
+        assert engine.report["recovery_outcome"]["dispatch_status"] == "ACKNOWLEDGED"
+    leadership.release.assert_called_once()

@@ -101,6 +101,11 @@ def main() -> int:
         "--postgres-image", required=True, help="Owner-approved postgres@sha256:digest"
     )
     parser.add_argument("--authorize-local-e2e", action="store_true")
+    parser.add_argument("--recover-run", type=Path, help="Existing private failed run")
+    parser.add_argument(
+        "--expected-run-head", help="Exact source SHA of the failed run"
+    )
+    parser.add_argument("--published-head", help="Owner-confirmed disposable Git HEAD")
     args = parser.parse_args()
     if (
         not re.fullmatch(r"[a-f0-9]{40}", args.expected_head)
@@ -113,6 +118,16 @@ def main() -> int:
         parser.error(
             "explicit local Linux E2E authorization and immutable PostgreSQL digest required"
         )
+    if args.recover_run is not None:
+        if not all(
+            re.fullmatch(r"[a-f0-9]{40}", value or "")
+            for value in (args.expected_run_head, args.published_head)
+        ):
+            parser.error(
+                "recovery requires exact failed source and disposable Git HEAD"
+            )
+    elif args.expected_run_head is not None or args.published_head is not None:
+        parser.error("recovery arguments require --recover-run")
     if git("status", "--porcelain", "--untracked-files=normal").strip():
         parser.error("commit the reviewed implementation and use a clean worktree")
     sha = git("rev-parse", "HEAD").decode().strip()
@@ -123,7 +138,11 @@ def main() -> int:
     report = {"source_sha": sha, "status": "NOT VERIFIED", "owner_local": True}
     report_path = scratch / "report.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n")
-    print(f"Nonsecret E2E report and recovery journal: {scratch}", flush=True)
+    if args.recover_run is None:
+        print(f"Nonsecret E2E report and recovery journal: {scratch}", flush=True)
+    else:
+        print(f"Reviewed recovery source archive: {scratch}", flush=True)
+        print(f"Existing E2E journal: {args.recover_run / 'report.json'}", flush=True)
     try:
         archive = scratch / "source.tar"
         archive.write_bytes(git("archive", "--format=tar", sha))
@@ -140,6 +159,21 @@ def main() -> int:
                 ),
             }
         )
+        if args.recover_run is not None:
+            # Recovery code is archived from the exact reviewed current HEAD.
+            # The old report, source and synthetic Git evidence stay in their run.
+            os.execve(
+                sys.executable,
+                [
+                    sys.executable,
+                    str(source / "tests/e2e/worker_runtime/recover.py"),
+                    str(args.recover_run),
+                    args.expected_run_head,
+                    args.published_head,
+                    args.postgres_image,
+                ],
+                env,
+            )
         # Replace this launcher: the archived host harness owns execution,
         # its alarm and its single report/recovery journal.
         os.execve(

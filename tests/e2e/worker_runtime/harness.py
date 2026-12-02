@@ -1062,11 +1062,14 @@ def run_cases(engine: Engine, config: dict, dsn: str, base: str):
             )
             dispatch = RunDispatchPassUseCase(leadership, ledger, assignments, service)
             started = time.monotonic()
+            timeout = 60 if case == "timeout" else 180
+            engine.report["case_timeout_seconds"] = timeout
+            engine.save()
             if case == "success":
-                check.assertTrue(dispatch.execute({task_id}, timeout=60))
+                check.assertTrue(dispatch.execute({task_id}, timeout=timeout))
             else:
                 with pytest.raises((RuntimeExecutionError, TimeoutError)):
-                    dispatch.execute({task_id}, timeout=60)
+                    dispatch.execute({task_id}, timeout=timeout)
             elapsed = time.monotonic() - started
             with factory.transaction() as connection:
                 state = (

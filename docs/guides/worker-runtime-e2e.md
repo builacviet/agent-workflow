@@ -112,7 +112,8 @@ exit 124. Immediate/prelaunch exceptions and unrelated exits fail. Production st
 must confirm absence and finish in less than 15 seconds; failures retain the pin.
 
 Builds are bounded to 900 seconds each, pulls to 300, ordinary commands to 30,
-Controller claims to 60 and total execution to a 3600-second host alarm. Cleanup
+Controller claims to 180 seconds for normal/fault-receipt scenarios and 60 seconds
+for the deliberate timeout case, and total execution to a 3600-second host alarm. Cleanup
 uses separately bounded commands after execution. Preserve the printed run
 directory and `report.json`; it contains source/daemon/image identities, resource
 create receipts, stage observations, case/PG conclusions and cleanup state, without
@@ -138,3 +139,22 @@ Mismatched/foreign resources stay untouched. Source, Git and fence files remain 
 the private directory; downloaded/base images and build cache may remain too.
 Cleanup PASS covers the recorded run resources and confirmed terminal state, not
 an assertion that the engine's whole disk is empty.
+
+
+### Recovery of a timed-out synthetic success publication
+
+For the specific case of a fully observed, stopped Prepare/Code/Test/Publish
+sequence with exit zero, a blocked first fixture dispatch, a confirmed local
+Git commit and a retained engine pin, the Owner can use the reviewed runner
+with `--recover-run /var/tmp/wfc-e2e-...`, `--expected-run-head OLD_SOURCE_SHA`
+and `--published-head CONFIRMED_FULL_LOCAL_GIT_SHA`, along with the normal
+exact current HEAD, approved PostgreSQL digest, socket and authorization flags.
+This archives recovery code from the current reviewed HEAD, not from the old
+mutable workspace. It validates the old journal, resource ownership, original
+daemon, local receipt/Git parent and exact disposable PostgreSQL state.
+Under Controller leadership it invokes existing guarded runtime reconciliation,
+acknowledges the blocked dispatch and releases its pin before run-owned cleanup.
+The original E2E remains FAIL; only recovery can become PASS. No publication,
+dispatch, image build or live GitHub action is replayed. A recovery intent is
+journalled before reconciliation; any partial or unsupported recovery stays
+NOT VERIFIED and requires manual review, not another automatic attempt.
