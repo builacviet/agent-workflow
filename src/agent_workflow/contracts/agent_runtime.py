@@ -1,0 +1,131 @@
+"""Layer: Application
+Responsibility: Define and validate neutral Agent Runtime wire identities.
+Dependencies: Python standard library only.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, fields
+from typing import Self
+
+WIRE_VERSION = 1
+
+
+def _identifier(value: object) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[a-z][a-z0-9-]{0,63}", value))
+
+
+def _text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and value.isprintable()
+
+
+def _object(value: object, cls: type) -> dict:
+    if type(value) is not dict or set(value) != {field.name for field in fields(cls)}:
+        raise ValueError("invalid agent wire object")
+    return value
+
+
+@dataclass(frozen=True)
+class AgentSpec:
+    """Declared wire identity; carries no observed provider evidence."""
+
+    runtime: str
+    provider: str
+    model: str
+    effort: str | None
+
+    def __post_init__(self) -> None:
+        self.validate()
+
+    def validate(self) -> None:
+        if not (
+            _identifier(self.runtime)
+            and _identifier(self.provider)
+            and _text(self.model)
+            and (self.effort is None or _identifier(self.effort))
+        ):
+            raise ValueError("invalid agent spec")
+
+    @classmethod
+    def from_mapping(cls, value: object) -> Self:
+        return cls(**_object(value, cls))
+
+
+def _identity(
+    version: object, dispatch_id: object, input_sha: object, spec: object
+) -> None:
+    if not (
+        type(version) is int
+        and version == WIRE_VERSION
+        and isinstance(dispatch_id, str)
+        and re.fullmatch(r"[a-f0-9]{32}", dispatch_id)
+        and isinstance(input_sha, str)
+        and re.fullmatch(r"[a-f0-9]{40}", input_sha)
+        and type(spec) is AgentSpec
+    ):
+        raise ValueError("invalid agent wire identity")
+    spec.validate()
+
+
+@dataclass(frozen=True)
+class ExecuteAgentRequest:
+    version: int
+    dispatch_id: str
+    input_sha: str
+    spec: AgentSpec
+    role: str
+    prompt: str
+    deadline: float
+
+    def __post_init__(self) -> None:
+        self.validate()
+
+    def validate(self) -> None:
+        _identity(self.version, self.dispatch_id, self.input_sha, self.spec)
+        if not (
+            self.role == "dev"
+            and isinstance(self.role, str)
+            and isinstance(self.prompt, str)
+            and self.prompt.strip()
+            and all(char.isprintable() or char in "\n\r\t" for char in self.prompt)
+            and type(self.deadline) in (int, float)
+            and self.deadline > 0
+        ):
+            raise ValueError("invalid agent request")
+        try:
+            finite = math.isfinite(self.deadline)
+            self.prompt.encode("utf-8")
+        except (OverflowError, UnicodeError):
+            raise ValueError("invalid agent request") from None
+        if not finite:
+            raise ValueError("invalid agent deadline")
+
+    @classmethod
+    def from_mapping(cls, value: object) -> Self:
+        data = _object(value, cls)
+        return cls(**{**data, "spec": AgentSpec.from_mapping(data["spec"])})
+
+
+@dataclass(frozen=True)
+class ExecuteAgentResponse:
+    version: int
+    dispatch_id: str
+    input_sha: str
+    spec: AgentSpec
+    declared_runtime_version: str
+    exit_code: int
+
+    def __post_init__(self) -> None:
+        self.validate()
+
+    def validate(self) -> None:
+        _identity(self.version, self.dispatch_id, self.input_sha, self.spec)
+        if not _text(self.declared_runtime_version) or type(self.exit_code) is not int:
+            raise ValueError("invalid agent response")
+
+    @classmethod
+    def from_mapping(cls, value: object) -> Self:
+        data = _object(value, cls)
+        return cls(**{**data, "spec": AgentSpec.from_mapping(data["spec"])})

@@ -52,3 +52,15 @@ def test_trusted_worker_imports_from_agent_workflow_package():
         "agent_workflow.workers.trusted_git.infrastructure.http_transport",
     ):
         assert importlib.import_module(module)
+
+
+def test_agent_runtime_skeleton_imports_without_provider_or_controller_activation():
+    for module in (
+        "agent_workflow.contracts.agent_runtime",
+        "agent_workflow.workers.agent_runtime.application.ports",
+        "agent_workflow.workers.agent_runtime.application.use_cases.execute_agent",
+        "agent_workflow.workers.agent_runtime.composition.dependencies",
+        "agent_workflow.workers.agent_runtime.interfaces.schemas",
+        "agent_workflow.workers.agent_runtime.interfaces.main",
+    ):
+        assert importlib.import_module(module)
