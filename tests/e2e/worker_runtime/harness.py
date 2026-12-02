@@ -165,7 +165,32 @@ class Engine:
         self, recipe: Path, context: Path, key: str, *, parent: str | None = None
     ) -> str:
         tag = f"wfc-e2e-{self.run_id}:{key}"
+        require(tag not in self.inventory("image"), "image tag collision")
+        # BuildKit resolves FROM by image reference, not local config ID.
+        # Only an already acknowledged run-owned image may supply that tag.
+        base = None
+        base_layers = []
+        if parent is not None:
+            matches = [
+                item
+                for item in self.resources
+                if item["kind"] == "image"
+                and item["id"] == parent
+                and not item["cleaned"]
+            ]
+            require(len(matches) == 1, "unacknowledged parent image")
+            base = matches[0]
+            metadata = self.inspect("image", base["name"])
+            self.owned(base, metadata)
+            base_layers = metadata.get("RootFS", {}).get("Layers")
+            require(
+                isinstance(base_layers, list) and bool(base_layers),
+                "parent image layers unavailable",
+            )
         item = self.intent("image", tag)
+        if base is not None:
+            item.update(parent_id=parent, parent_tag=base["name"])
+            self.save()
         args = [
             "build",
             "--label",
@@ -175,17 +200,27 @@ class Engine:
             "-f",
             str(recipe),
         ]
-        if parent:
-            args += ["--build-arg", "PRODUCTION_IMAGE=" + parent]
+        if base is not None:
+            args += ["--build-arg", "PRODUCTION_IMAGE=" + base["name"]]
         self.docker(*args, str(context), timeout=900)
         metadata = self.inspect("image", tag)
-        item["id"] = self.owned(item, metadata)
+        identifier = self.owned(item, metadata)
         require(
-            bool(re.fullmatch(r"sha256:[a-f0-9]{64}", item["id"])),
+            bool(re.fullmatch(r"sha256:[a-f0-9]{64}", identifier)),
             "invalid built image ID",
         )
+        if base is not None:
+            self.owned(base, self.inspect("image", base["name"]))
+            layers = metadata.get("RootFS", {}).get("Layers")
+            require(
+                isinstance(layers, list)
+                and len(layers) > len(base_layers)
+                and layers[: len(base_layers)] == base_layers,
+                "derived image parent layers differ",
+            )
+        item["id"] = identifier
         self.save()
-        return item["id"]
+        return identifier
 
     def run(
         self,

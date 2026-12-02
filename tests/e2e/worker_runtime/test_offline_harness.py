@@ -219,6 +219,100 @@ def test_cleanup_refuses_foreign_ambiguous_volume_and_retains_evidence(
     )
 
 
+def test_build_refuses_existing_run_tag_before_mutation(tmp_path, monkeypatch):
+    engine = harness.Engine(tmp_path, "shared-daemon")
+    tag = f"wfc-e2e-{engine.run_id}:trusted-git"
+    calls = []
+
+    def docker(*args, **kwargs):
+        calls.append(args)
+        assert args[:2] == ("image", "ls")
+        return tag.encode()
+
+    monkeypatch.setattr(engine, "docker", docker)
+    with pytest.raises(AssertionError, match="tag collision"):
+        engine.build(tmp_path / "Dockerfile", tmp_path, "trusted-git")
+    assert engine.resources == []
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "parent-id", "parent-label", "parent-changed", "layers"]
+)
+def test_derived_build_uses_verified_local_tag_and_parent_layers(
+    tmp_path, monkeypatch, fault
+):
+    engine = harness.Engine(tmp_path, "shared-daemon")
+    base_tag = f"wfc-e2e-{engine.run_id}:trusted-git"
+    derived_tag = f"wfc-e2e-{engine.run_id}:trusted-fixture"
+    base_id = "sha256:" + "a" * 64
+    derived_id = "sha256:" + "b" * 64
+    base_layers = ["sha256:" + "c" * 64]
+    item = engine.intent("image", base_tag)
+    item["id"] = base_id
+    calls = []
+    built = False
+
+    def docker(*args, **kwargs):
+        nonlocal built
+        calls.append(args)
+        if args[:2] == ("image", "ls"):
+            return base_tag.encode()
+        if args[:2] == ("image", "inspect"):
+            if args[2] == base_tag:
+                data = {
+                    "Id": "sha256:" + "d" * 64
+                    if fault == "parent-id" or (built and fault == "parent-changed")
+                    else base_id,
+                    "Config": {
+                        "Labels": {
+                            harness.LABEL: "foreign"
+                            if fault == "parent-label"
+                            else engine.run_id
+                        }
+                    },
+                    "RootFS": {"Layers": base_layers},
+                }
+            else:
+                assert args[2] == derived_tag
+                data = {
+                    "Id": derived_id,
+                    "Config": {"Labels": {harness.LABEL: engine.run_id}},
+                    "RootFS": {
+                        "Layers": ([] if fault == "layers" else base_layers)
+                        + ["sha256:" + "e" * 64]
+                    },
+                }
+            return json.dumps([data]).encode()
+        assert args[0] == "build"
+        assert "PRODUCTION_IMAGE=" + base_tag in args
+        assert "PRODUCTION_IMAGE=" + base_id not in args
+        built = True
+        return b""
+
+    monkeypatch.setattr(engine, "docker", docker)
+    if fault:
+        with pytest.raises(AssertionError):
+            engine.build(
+                tmp_path / "Dockerfile", tmp_path, "trusted-fixture", parent=base_id
+            )
+        if fault in ("parent-id", "parent-label"):
+            assert not built
+        else:
+            assert engine.resources[-1]["id"] is None
+    else:
+        assert (
+            engine.build(
+                tmp_path / "Dockerfile", tmp_path, "trusted-fixture", parent=base_id
+            )
+            == derived_id
+        )
+        assert engine.resources[-1]["parent_id"] == base_id
+        assert engine.resources[-1]["parent_tag"] == base_tag
+        assert engine.resources[-1]["id"] == derived_id
+    assert built == (fault not in ("parent-id", "parent-label"))
+
+
 def test_cleanup_only_removes_independently_owned_resource(tmp_path, monkeypatch):
     engine = harness.Engine(tmp_path, "isolated-daemon")
     item = engine.intent("container", "exact-run-owned")
