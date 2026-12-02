@@ -137,6 +137,28 @@ class FakeRuntime:
         self._call("code")
         assert request.dispatch_id == claim.dispatch_id
         assert request.input_sha == claim.input_sha
+        if request.spec.runtime == "codex":
+            from agent_workflow.contracts.agent_runtime import (
+                AgentSpec,
+                ExecuteAgentResponse,
+                encode_response,
+            )
+
+            return encode_response(
+                ExecuteAgentResponse(
+                    1,
+                    request.dispatch_id,
+                    request.input_sha,
+                    AgentSpec(
+                        request.spec.runtime,
+                        request.spec.provider,
+                        request.spec.model,
+                        request.spec.effort,
+                    ),
+                    "0.161.0",
+                    0,
+                )
+            ).encode(), None
         return b"", None
 
     def source_digest(self, source):

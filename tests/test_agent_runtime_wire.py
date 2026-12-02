@@ -233,3 +233,21 @@ def test_strict_receipt(boundary, mutation):
     output = b"\xff" if mutation == "utf8" else payload.encode()
     with pytest.raises(RuntimeContractError, match="invalid Codex receipt"):
         RuntimeRegistry((CodexCLIPlugin(),)).result(request, output)
+
+
+def test_shared_fake_host_with_real_codex_registry_runs_all_phases():
+    # PG lifecycle tests reuse this host. Exercise its real registry seam offline
+    # too, so a skipped PG suite cannot hide a raw-output fixture regression.
+    from test_agent_runtime import HEAD, FakeDispatch, FakeRuntime, make_service, run
+
+    calls = []
+    host = FakeRuntime(calls)
+    service = make_service(host, FakeDispatch(calls), require_ci_tracking=False)
+    service._registry = RuntimeRegistry((CodexCLIPlugin(),))
+    service._runtime_spec = lambda: RuntimeSpec("codex", "openai", "gpt-6-luna")
+    assert run(service) == HEAD
+    assert "test" in calls and "publish" in calls and "handoff" in calls
+    evidence = next(
+        call for call in calls if isinstance(call, tuple) and call[0] == "evidence"
+    )
+    assert evidence[4:8] == ("codex", "0.161.0", None, "UNVERIFIED")
