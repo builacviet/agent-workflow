@@ -171,6 +171,7 @@ def injected_runtime(config, state, ledger, sandbox_manager, *, plugins=()):
     ("failure", "runtime_name"),
     [
         (None, "codex"),
+        ("receipt", "codex"),
         ("test", "codex"),
         ("publish", "codex"),
         ("result", "codex"),
@@ -262,6 +263,24 @@ def test_dispatch_pass_only_launches_phases_and_receives_result(
                     "https://github.com/builacviet/techlead-review-poc/pull/7"
                 )
             (stage / "result.json").write_text(json.dumps(result))
+        if mode == "code" and failure != "receipt":
+            from agent_workflow.contracts.agent_runtime import (
+                ExecuteAgentResponse,
+                decode_request,
+                encode_response,
+            )
+
+            wire = decode_request(prompt)
+            return encode_response(
+                ExecuteAgentResponse(
+                    wire.version,
+                    wire.dispatch_id,
+                    wire.input_sha,
+                    wire.spec,
+                    "0.161.0",
+                    0,
+                )
+            ).encode()
         return b"success"
 
     def sandbox_run(policy, **invocation):
@@ -293,12 +312,14 @@ def test_dispatch_pass_only_launches_phases_and_receives_result(
     if failure:
         expected_error = (
             RuntimeContractError
-            if failure in {"result", "pr_url"}
+            if failure in {"result", "pr_url", "receipt"}
             else BusinessRuleError
         )
         with pytest.raises(expected_error):
             dispatch.execute({"TEST"})
         assert ledger.claim({"TEST"}, 60) is None
+        if failure == "receipt":
+            assert calls == ["prepare", "stop", "code", "stop"]
     else:
         assert dispatch.execute({"TEST"})
         assert ledger.finished_dispatch is not None

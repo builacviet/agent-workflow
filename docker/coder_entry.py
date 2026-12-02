@@ -1,4 +1,7 @@
-"""Small trusted image entrypoint; no GitHub credentials or workflow mutations."""
+"""Layer: Interfaces/CLI
+Responsibility: Route existing image stages and delegate typed code execution.
+Dependencies: Standard library and explicit worker Composition/Presentation entrypoints.
+"""
 
 import os
 import subprocess
@@ -54,34 +57,16 @@ if sys.argv[1:] == ["test"]:
     raise SystemExit(run(["python", "-m", "pytest", "-q"]))
 if sys.argv[1:] != ["code"]:
     raise SystemExit("expected code or test")
-# Use the persisted ChatGPT device session; never silently prefer API-key auth.
-os.environ.pop("CODEX_API_KEY", None)
-os.environ.pop("OPENAI_API_KEY", None)
-auth = Path(os.environ["CODEX_HOME"]) / "auth.json"
-if auth.is_symlink() or not auth.is_file():
-    raise SystemExit(
-        "Device login missing: run codex login --device-auth with the POC auth volume"
+
+
+# Trusted image configuration selects the fixed executor, never the wire request.
+def code() -> int:
+    from agent_workflow.workers.agent_runtime.composition.dependencies import (
+        create_codex_execute_agent,
     )
-Path(os.environ["HOME"]).mkdir(parents=True, exist_ok=True)
-Path(os.environ["CODEX_HOME"]).mkdir(parents=True, exist_ok=True)
-# No repository configuration, hooks, Git metadata or host credentials are mounted.
-# workspace-write is retained; unsupported host sandbox support fails closed.
-raise SystemExit(
-    run(
-        [
-            "codex",
-            "exec",
-            "-c",
-            'cli_auth_credentials_store="file"',
-            "--ephemeral",
-            "--ignore-user-config",
-            "--ignore-rules",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "workspace-write",
-            "--model",
-            os.environ["WFC_CODEX_MODEL"],
-            "-",
-        ]
-    )
-)
+    from agent_workflow.workers.agent_runtime.interfaces.main import main
+
+    return main(use_case=create_codex_execute_agent())
+
+
+raise SystemExit(code())

@@ -1,6 +1,6 @@
 """Layer: Composition
 Responsibility: Construct the use case with explicitly supplied dependencies.
-Dependencies: Application use case and executor port.
+Dependencies: Application use case, executor port and worker-local Codex adapter.
 """
 
 import time
@@ -10,6 +10,13 @@ from agent_workflow.workers.agent_runtime.application.ports import IAgentExecuto
 from agent_workflow.workers.agent_runtime.application.use_cases.execute_agent import (
     ExecuteAgent,
 )
+from agent_workflow.workers.agent_runtime.infrastructure.codex_executor import (
+    CodexCliExecutor,
+)
+
+
+def create_codex_execute_agent() -> ExecuteAgent:
+    return ExecuteAgent(CodexCliExecutor(), time.time)
 
 
 def create_execute_agent(

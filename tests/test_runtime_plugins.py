@@ -92,7 +92,23 @@ def test_r01_codex_plugin_registration(registry, request_spec, monkeypatch):
     plan = registry.plan(request_spec)
     assert plan.command == ("code",)
     assert plan.env == (("WFC_CODEX_MODEL", "gpt-6-luna"),)
-    result = registry.result(request_spec, b"")
+    from agent_workflow.contracts.agent_runtime import (
+        AgentSpec,
+        ExecuteAgentResponse,
+        encode_response,
+    )
+
+    receipt = encode_response(
+        ExecuteAgentResponse(
+            1,
+            request_spec.dispatch_id,
+            request_spec.input_sha,
+            AgentSpec("codex", "openai", request_spec.spec.model, None),
+            "0.161.0",
+            0,
+        )
+    ).encode()
+    result = registry.result(request_spec, receipt)
     assert result.request == request_spec
     assert result.declared_runtime_version == "0.161.0"
     assert result.exit_code == 0
@@ -233,9 +249,8 @@ def test_r07_wrong_adapter_version_rejected(registry, request_spec):
 
 def test_r08_output_cannot_attest_model_or_effort(registry, request_spec):
     output = b'{"model":"fixture-model","effort":"medium","telemetry":"VERIFIED"}'
-    result = registry.result(request_spec, output)
-    assert result.observed_model is result.observed_effort is None
-    assert result.telemetry == "UNVERIFIED"
+    with pytest.raises(RuntimeContractError):
+        registry.result(request_spec, output)
 
 
 @pytest.mark.parametrize(

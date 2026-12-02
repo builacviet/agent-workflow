@@ -1,13 +1,19 @@
 """Layer: Infrastructure
-Responsibility: Implement the existing Codex CLI runtime adapter.
-Dependencies: Application runtime DTOs.
+Responsibility: Plan admitted Codex requests and validate typed worker receipts.
+Dependencies: Application runtime DTOs and shared wire codec.
 """
 
+from agent_workflow.application.exceptions import RuntimeContractError
 from agent_workflow.application.runtime.dtos import (
     RuntimeManifest,
     RuntimePlan,
     RuntimeRequest,
     WorkerResult,
+)
+from agent_workflow.contracts.agent_runtime import (
+    MAX_RESPONSE_CHARS,
+    AgentSpec,
+    decode_response,
 )
 
 
@@ -41,5 +47,24 @@ class CodexCLIPlugin:
         return RuntimePlan(("code",), (("WFC_CODEX_MODEL", request.spec.model),))
 
     def result(self, request: RuntimeRequest, output: bytes) -> WorkerResult:
-        # CLI output is untrusted. The host only observes a successful exit.
-        return WorkerResult(request, self.manifest.declared_runtime_version)
+        try:
+            if not isinstance(output, bytes) or len(output) > MAX_RESPONSE_CHARS * 4:
+                raise ValueError("invalid receipt size")
+            receipt = decode_response(output.decode("utf-8"))
+            if (
+                receipt.dispatch_id != request.dispatch_id
+                or receipt.input_sha != request.input_sha
+                or receipt.spec
+                != AgentSpec(
+                    request.spec.runtime,
+                    request.spec.provider,
+                    request.spec.model,
+                    request.spec.effort,
+                )
+                or receipt.declared_runtime_version
+                != self.manifest.declared_runtime_version
+            ):
+                raise ValueError("receipt differs from admission")
+        except (ValueError, TypeError, RecursionError):
+            raise RuntimeContractError("invalid Codex receipt") from None
+        return WorkerResult(request, receipt.declared_runtime_version)

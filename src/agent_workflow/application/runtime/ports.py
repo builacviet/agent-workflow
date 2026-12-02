@@ -86,6 +86,7 @@ class IRuntimeEngine(Protocol):
         claim: DispatchClaim,
         source: Path,
         plan: RuntimePlan,
+        request: RuntimeRequest,
         prompt: str,
         approved_image_id: str | None,
     ) -> tuple[bytes, str | None]: ...

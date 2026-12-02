@@ -1,13 +1,14 @@
 """Layer: Application
-Responsibility: Define and validate neutral Agent Runtime wire identities.
+Responsibility: Define, validate and encode neutral Agent Runtime wire messages.
 Dependencies: Python standard library only.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import re
-from dataclasses import dataclass, fields
+from dataclasses import asdict, dataclass, fields
 from typing import Self
 
 WIRE_VERSION = 1
@@ -129,3 +130,55 @@ class ExecuteAgentResponse:
     def from_mapping(cls, value: object) -> Self:
         data = _object(value, cls)
         return cls(**{**data, "spec": AgentSpec.from_mapping(data["spec"])})
+
+
+# Character bounds apply to the serialized JSON, including its envelope. This
+# preserves G3A's 1 Mi-character workload limit; Unicode is emitted literally.
+MAX_REQUEST_CHARS = 1_048_576
+MAX_RESPONSE_CHARS = 1_048_576
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate wire key")
+        result[key] = value
+    return result
+
+
+def _decode(payload: str, limit: int) -> object:
+    if not isinstance(payload, str) or len(payload) > limit:
+        raise ValueError("invalid payload size")
+    return json.loads(payload, object_pairs_hook=_unique_object)
+
+
+def decode_request(payload: str) -> ExecuteAgentRequest:
+    return ExecuteAgentRequest.from_mapping(_decode(payload, MAX_REQUEST_CHARS))
+
+
+def decode_response(payload: str) -> ExecuteAgentResponse:
+    response = ExecuteAgentResponse.from_mapping(_decode(payload, MAX_RESPONSE_CHARS))
+    if response.exit_code != 0:
+        raise ValueError("unsuccessful response")
+    return response
+
+
+def _encode(value: ExecuteAgentRequest | ExecuteAgentResponse, limit: int) -> str:
+    value.validate()
+    payload = json.dumps(asdict(value), allow_nan=False, ensure_ascii=False)
+    if len(payload) > limit:
+        raise ValueError("invalid payload size")
+    return payload
+
+
+def encode_request(request: ExecuteAgentRequest) -> str:
+    if type(request) is not ExecuteAgentRequest:
+        raise ValueError("invalid request type")
+    return _encode(request, MAX_REQUEST_CHARS)
+
+
+def encode_response(response: ExecuteAgentResponse) -> str:
+    if type(response) is not ExecuteAgentResponse or response.exit_code != 0:
+        raise ValueError("invalid response")
+    return _encode(response, MAX_RESPONSE_CHARS)

@@ -5,7 +5,6 @@ Dependencies: Wire schemas, Application and explicit Composition factory.
 
 import sys
 from contextlib import redirect_stderr, redirect_stdout
-from io import StringIO
 from typing import TextIO
 
 from agent_workflow.workers.agent_runtime.application.use_cases.execute_agent import (
@@ -21,6 +20,16 @@ from agent_workflow.workers.agent_runtime.interfaces.schemas import (
 )
 
 
+class _Discard:
+    """Discard incidental Python output without accumulating provider logs."""
+
+    def write(self, value: str) -> int:
+        return len(value)
+
+    def flush(self) -> None:
+        pass
+
+
 def main(
     *,
     use_case: ExecuteAgent | None = None,
@@ -33,7 +42,7 @@ def main(
     errors = sys.stderr if stderr is None else stderr
     try:
         # Provider output must never corrupt the wire receipt or expose prompt text.
-        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+        with redirect_stdout(_Discard()), redirect_stderr(_Discard()):
             request = decode_request(source.read(MAX_REQUEST_CHARS + 1))
             app = create_execute_agent() if use_case is None else use_case
             response = app.execute(request)

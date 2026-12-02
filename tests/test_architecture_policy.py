@@ -1433,6 +1433,11 @@ def agent_runtime_boundary_violations(
                 _AGENT_WORKER + ".interfaces",
                 _AGENT_WORKER + ".composition.dependencies",
             )
+        elif module.startswith(_AGENT_WORKER + ".composition"):
+            allowed += (
+                _AGENT_WORKER + ".application",
+                _AGENT_WORKER + ".infrastructure",
+            )
         else:
             allowed += (_AGENT_WORKER + ".application",)
     else:
@@ -1442,11 +1447,21 @@ def agent_runtime_boundary_violations(
             for name in found
             if name == "agent_workflow.workers" or name.startswith(_AGENT_WORKER)
         }
+    forbidden_io = {
+        "subprocess",
+        "socket",
+        "sqlite3",
+        "urllib",
+        "http",
+        "os",
+        "pathlib",
+    }
+    if module.startswith(_AGENT_WORKER + ".infrastructure"):
+        forbidden_io -= {"subprocess", "os", "pathlib"}
     return {
         name
         for name in found
-        if name.split(".")[0]
-        in {"subprocess", "socket", "sqlite3", "urllib", "http", "os", "pathlib"}
+        if name.split(".")[0] in forbidden_io
         or (
             name.split(".")[0] not in sys.stdlib_module_names
             and not any(
@@ -1457,7 +1472,7 @@ def agent_runtime_boundary_violations(
 
 
 def agent_runtime_composition_calls(source: str) -> set[str]:
-    """Composition can construct the Use Case; no other calls are needed in G3A."""
+    """Composition can construct the Use Case and its fixed local executor only."""
     tree = ast.parse(source)
     aliases = {}
     for node in ast.walk(tree):
@@ -1469,11 +1484,14 @@ def agent_runtime_composition_calls(source: str) -> set[str]:
                 }
             )
     violations = set()
-    constructor = _AGENT_WORKER + ".application.use_cases.execute_agent.ExecuteAgent"
+    constructors = {
+        _AGENT_WORKER + ".application.use_cases.execute_agent.ExecuteAgent",
+        _AGENT_WORKER + ".infrastructure.codex_executor.CodexCliExecutor",
+    }
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             name = ast.unparse(node.func)
-            if aliases.get(name, name) != constructor:
+            if aliases.get(name, name) not in constructors:
                 violations.add(name)
     return violations
 
@@ -1530,6 +1548,25 @@ def test_agent_runtime_boundaries_and_composition_are_enforced():
         (_AGENT_WORKER + ".application.ports", "import sqlalchemy as db"),
         (_AGENT_WORKER + ".application.ports", "import docker as host"),
         (_AGENT_WORKER + ".interfaces.main", "import subprocess"),
+        (_AGENT_WORKER + ".application.ports", "from pathlib import Path as FS"),
+        (
+            _AGENT_WORKER + ".interfaces.main",
+            "from ..infrastructure.codex_executor import CodexCliExecutor as Run",
+        ),
+        (
+            _AGENT_WORKER + ".infrastructure.codex_executor",
+            "from ....infrastructure import runtime as controller",
+        ),
+        (
+            _AGENT_WORKER + ".infrastructure.codex_executor",
+            "from ...trusted_git import main as publish",
+        ),
+        (_AGENT_WORKER + ".infrastructure.codex_executor", "import docker as host"),
+        (_AGENT_WORKER + ".infrastructure.codex_executor", "import sqlalchemy as db"),
+        (
+            _AGENT_WORKER + ".composition.dependencies",
+            "from ..interfaces import main as entry",
+        ),
         (
             "agent_workflow.infrastructure.runtime.worker_payload",
             "from agent_workflow.workers import agent_runtime as worker",

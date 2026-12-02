@@ -1,47 +1,23 @@
 """Layer: Interfaces/CLI
-Responsibility: Translate JSON wire requests and responses at the worker boundary.
-Dependencies: Neutral wire DTOs and canonical errors.
+Responsibility: Translate neutral wire validation failures into canonical errors.
+Dependencies: Shared wire codecs and canonical errors.
 """
 
-import json
-from dataclasses import asdict
-
 from agent_workflow.application.exceptions import RuntimeContractError
-from agent_workflow.contracts.agent_runtime import (
-    ExecuteAgentRequest,
-    ExecuteAgentResponse,
-)
+from agent_workflow.contracts import agent_runtime as wire
 
-MAX_REQUEST_CHARS = 1_048_576
+MAX_REQUEST_CHARS = wire.MAX_REQUEST_CHARS
 
 
-def _unique_object(pairs: list[tuple[str, object]]) -> dict:
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate wire key")
-        result[key] = value
-    return result
-
-
-def decode_request(payload: str) -> ExecuteAgentRequest:
+def decode_request(payload: str) -> wire.ExecuteAgentRequest:
     try:
-        if not isinstance(payload, str) or len(payload) > MAX_REQUEST_CHARS:
-            raise ValueError("invalid payload size")
-        return ExecuteAgentRequest.from_mapping(
-            json.loads(payload, object_pairs_hook=_unique_object)
-        )
+        return wire.decode_request(payload)
     except (ValueError, TypeError, RecursionError):
         raise RuntimeContractError("invalid agent request") from None
 
 
-def encode_response(response: ExecuteAgentResponse) -> str:
+def encode_response(response: wire.ExecuteAgentResponse) -> str:
     try:
-        if type(response) is not ExecuteAgentResponse:
-            raise ValueError("invalid response type")
-        response.validate()
-        if response.exit_code != 0:
-            raise ValueError("unsuccessful response")
-        return json.dumps(asdict(response), allow_nan=False)
+        return wire.encode_response(response)
     except (ValueError, TypeError):
         raise RuntimeContractError("invalid agent response") from None

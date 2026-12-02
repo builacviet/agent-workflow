@@ -16,12 +16,20 @@ from agent_workflow.application.exceptions import (
     RuntimeAdmissionError,
     RuntimeContractError,
 )
-from agent_workflow.application.runtime.dtos import RuntimePlan
+from agent_workflow.application.runtime.dtos import RuntimePlan, RuntimeRequest
 from agent_workflow.application.runtime.ports import IDispatchLaunchState
 from agent_workflow.budget import check_deadline, cleanup_budget, operation_timeout
+from agent_workflow.contracts.agent_runtime import (
+    WIRE_VERSION,
+    AgentSpec,
+    ExecuteAgentRequest,
+    encode_request,
+)
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.infrastructure.runtime import sandbox
+from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
+from agent_workflow.infrastructure.runtime.registry import runtime_spec_from_config
 from agent_workflow.infrastructure.runtime.sandbox import (
     _DOCKER_HOST,
     SandboxManager,
@@ -95,9 +103,51 @@ class DockerRuntime:
         claim: DispatchClaim,
         source: Path,
         plan: RuntimePlan,
+        request: RuntimeRequest,
         prompt: str,
         approved_image_id: str | None,
     ) -> tuple[bytes, str | None]:
+        if (
+            type(request) is not RuntimeRequest
+            or request.dispatch_id != claim.dispatch_id
+            or request.input_sha != claim.input_sha
+            or (request.role, request.phase) != ("dev", "code")
+            or request.spec != runtime_spec_from_config(self.config)
+        ):
+            raise RuntimeContractError("runtime request differs from claim or config")
+        if request.spec.runtime == "codex":
+            plugin = CodexCLIPlugin()
+            if (
+                (request.spec.provider, request.spec.model, request.spec.effort)
+                not in plugin.manifest.supported_combinations
+                or not request.required_capabilities <= plugin.manifest.capabilities
+                or plan != plugin.plan(request)
+                or approved_image_id is not None
+            ):
+                raise RuntimeContractError("Codex plan differs from admission")
+            try:
+                prompt = encode_request(
+                    ExecuteAgentRequest(
+                        WIRE_VERSION,
+                        request.dispatch_id,
+                        request.input_sha,
+                        AgentSpec(
+                            request.spec.runtime,
+                            request.spec.provider,
+                            request.spec.model,
+                            request.spec.effort,
+                        ),
+                        request.role,
+                        prompt,
+                        min(
+                            claim.deadline, time.time() + self._remaining_seconds(claim)
+                        ),
+                    )
+                )
+            except (ValueError, TypeError, RecursionError):
+                raise RuntimeContractError("invalid agent request") from None
+        elif approved_image_id is None:
+            raise RuntimeAdmissionError("approved runtime image required")
         if approved_image_id is None:
             # Only the built-in Codex device-login profile is exempt from
             # strict sandbox image approval.
