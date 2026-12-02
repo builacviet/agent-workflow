@@ -29,6 +29,17 @@ and Publish credentials. The sandbox transport and detached watchdog remain in
 
 ## Independent worker images
 
+Phase 3.1 is retired; this is the current G3C image contract, not a live deployment runbook. The two JSON templates and legacy OAuth volume name are transitional until CLEAN-08. The future canonical YAML separates CI-only settings, Trusted Git, identities and per-agent image references. RUNTIME-02 will generate immutable image manifests from trusted build/test evidence, with explicit approval before activation; automatic registration is not implemented here.
+
+Build commands for a disposable authorized development environment (actual build and two-worker conformance are pending G3D):
+
+```sh
+docker build -f docker/trusted-git.Dockerfile -t agent-workflow-trusted-git:local .
+docker build -f docker/agent-runtime.Dockerfile -t agent-workflow-agent-runtime:local .
+docker image inspect --format '{{.Id}}' agent-workflow-trusted-git:local
+docker image inspect --format '{{.Id}}' agent-workflow-agent-runtime:local
+```
+
 Build `docker/trusted-git.Dockerfile` and `docker/agent-runtime.Dockerfile`
 independently. The former removes base Node/Yarn tooling and contains only the
 Trusted Git worker plus its shared leaf dependencies; the latter contains the

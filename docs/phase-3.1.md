@@ -1,5 +1,7 @@
 # Phase 3.1: worker owns GitHub, WFC owns workflow state
 
+> **Retired POC — historical record only.** Do not use the commands or configuration below to deploy Agent Workflow. See the [current Worker Runtime guide](architecture/worker-runtime-plugins.md) for the G3C image contract and [dispatch recovery](guides/dispatch-recovery.md) for current PostgreSQL evidence. Historical procedures are preserved for provenance, not operational instructions.
+
 Historical Phase 3.1 architecture: approved 2026-11-05 and merged as [Phase 3.1 PR #5](https://github.com/builacviet/agent-workflow/pull/5), squash `e09a054e96d56cec1e24590e959bff3ec1a990e3`. Requested effort high; actual model/effort unverified. This replaces older Controller-push/MCP-remote-verifier instructions. **Merge is not evidence a deployment is live or production-approved**; operator activation and actual environment remain separate checks.
 
 The DEVELOPMENT Controller now runs through the PostgreSQL Bootstrap with
@@ -36,10 +38,8 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[test,mcp]"
 python -m pytest -q
-docker build -f docker/trusted-git.Dockerfile -t my-wfc-trusted-git:local .
-docker build -f docker/agent-runtime.Dockerfile -t my-wfc-agent-runtime:local .
-# Inspect/admit both local image IDs; substitute those explicit sha256 IDs below.
-python tests/live_phase31_smoke.py --trusted-git-image-id sha256:TRUSTED_ID --agent-runtime-image-id sha256:RUNTIME_ID
+docker build -f docker/coder.Dockerfile -t my-wfc-codex:phase31 .
+python tests/live_phase31_smoke.py
 ```
 
 The smoke uses disposable source/SQLite, local loopback tests and exact-name containers; no App/model calls or v2 resources. Worker CLI stays pinned to 0.161.0 / Node base digest. Non-root, read-only root, cap-drop, namespace seccomp hash and workspace sandbox remain required. `docker/coder-seccomp.json` derives from pinned Moby default plus seven namespace syscalls; license/provenance remain in repo. Rerun probe on each target host; do not use privileged/unconfined fallback.
