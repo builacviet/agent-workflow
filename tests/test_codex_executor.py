@@ -139,10 +139,20 @@ def test_unsupported_selection_before_process(execution, spec):
 
 
 @pytest.mark.parametrize(
-    "limit,deadline,expected", [(3, 110, 3), (9000, 10000, 1800), (30, 102.5, 2.5)]
+    "limit,deadline,expected",
+    [
+        (3, 110, 3),
+        (3000, 3100, 3000),
+        (3600, 2100, 2000),
+        (None, 3100, 1800),
+        (30, 102.5, 2.5),
+    ],
 )
 def test_minimum_timeout(execution, monkeypatch, limit, deadline, expected):
     request, process, *_ = execution
-    monkeypatch.setenv("WFC_RUNTIME_SECONDS", str(limit))
+    if limit is None:
+        monkeypatch.delenv("WFC_RUNTIME_SECONDS")
+    else:
+        monkeypatch.setenv("WFC_RUNTIME_SECONDS", str(limit))
     module.CodexCliExecutor().execute(replace(request, deadline=deadline))
     assert process.call_args.kwargs["timeout"] == expected

@@ -40,7 +40,6 @@ class CodexCliExecutor:
             timeout = min(
                 request.deadline - time.time(),
                 int(env.get("WFC_RUNTIME_SECONDS", "1800")),
-                1800,
             )
             if timeout <= 0:
                 raise ValueError("expired deadline")
