@@ -7,7 +7,7 @@ name = "agent-workflow"
 version = "0.2.0"
 description = "MCP workflow engine and trusted Git worker for Tech Lead review"
 requires-python = ">=3.11"
-dependencies = ["pydantic>=2,<3"]
+dependencies = ["pydantic>=2,<3", "PyYAML>=6.0.2,<7"]
 
 [project.optional-dependencies]
 test = ["pytest>=8,<10"]

@@ -1,4 +1,6 @@
-"""Validated application settings for composition boundaries.
+"""Layer: Infrastructure
+Responsibility: Provide canonical validated settings for composition boundaries.
+Dependencies: Pydantic, configuration schemas and existing validation contracts.
 
 Settings are read when from_env() is called, not at import time. No implicit
 .env loading: deployment injects process environment; disposable local tests
@@ -12,11 +14,28 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from agent_workflow.application.techlead.validators import notion_uuid
+from agent_workflow.infrastructure.config.controller_settings import (
+    AgentSettings,
+    CISettings,
+    CredentialSettings,
+    DatabaseSettings,
+    DispatchSettings,
+    IdentitySettings,
+    RoleSettings,
+    SystemSettings,
+    TrustedGitSettings,
+    validate_references,
+)
+from agent_workflow.infrastructure.config.yaml_loader import (
+    ConfigurationError,
+    load_yaml,
+)
 from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
 
 
@@ -72,6 +91,43 @@ class AppConfig(BaseModel):
     sandbox_state_dir: Path = Field(
         default_factory=lambda: Path.home() / ".agent-workflow" / "sandbox-fences"
     )
+
+    # Optional for existing environment-based callers; required by from_yaml.
+    version: Literal[1] | None = None
+    system: SystemSettings | None = None
+    database: DatabaseSettings | None = None
+    trusted_git: TrustedGitSettings | None = None
+    ci: CISettings | None = None
+    identities: tuple[IdentitySettings, ...] = ()
+    credentials: tuple[CredentialSettings, ...] = ()
+    agents: tuple[AgentSettings, ...] = ()
+    roles: tuple[RoleSettings, ...] = ()
+    dispatch: DispatchSettings | None = None
+
+    @classmethod
+    def from_yaml(cls, text: str, *, mode: Literal["ci", "dispatch"]) -> AppConfig:
+        """Parse nonsecret YAML without activating any runtime consumers."""
+        try:
+            if mode not in {"ci", "dispatch"}:
+                raise ValueError
+            config = cls(**load_yaml(text))
+            validate_references(
+                ci=config.ci,
+                dispatch=config.dispatch,
+                trusted_git=config.trusted_git,
+                identities=config.identities,
+                credentials=config.credentials,
+                agents=config.agents,
+                roles=config.roles,
+                mode=mode,
+            )
+            selected = config.ci if mode == "ci" else config.dispatch
+            return config.model_copy(
+                update={"ci_gate_required": selected.gate_required}
+            )
+        except (ValueError, TypeError, KeyError):
+            pass
+        raise ConfigurationError("invalid Controller YAML configuration")
 
     def __init__(self, **data: object) -> None:
         if data.get("pg_runtime_dsn") is not None:
