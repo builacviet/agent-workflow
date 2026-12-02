@@ -586,10 +586,7 @@ def postgres(engine: Engine, reference: str) -> str:
     return dsn
 
 
-def runtime_config(engine: Engine, trusted: str, runtime: str) -> dict:
-    pem = engine.scratch / "synthetic.pem"
-    pem.write_text("SYNTHETIC FIXTURE ONLY - NOT A PRIVATE KEY\n")
-    pem.chmod(0o444)
+def runtime_config(engine: Engine, trusted: str, runtime: str, *, pem: Path) -> dict:
     profile = SOURCE / "docker/coder-seccomp.json"
     return {
         "trusted_git_image_id": trusted,
@@ -1212,7 +1209,12 @@ def main() -> int:
         engine.report["active_check"] = "production-images"
         trusted, runtime = production_images(engine)
         engine.report["checks"]["production-images"] = "PASS"
-        production_stages(engine, runtime_config(engine, trusted, runtime))
+        engine.report["active_check"] = "production-runtime-config"
+        pem = engine.scratch / "synthetic.pem"
+        with pem.open("x") as handle:
+            handle.write("SYNTHETIC FIXTURE ONLY - NOT A PRIVATE KEY\n")
+        pem.chmod(0o444)
+        production_stages(engine, runtime_config(engine, trusted, runtime, pem=pem))
         engine.report["active_check"] = "derived-images"
         fixture_context = engine.scratch / "fixture-build"
         fixture_context.mkdir()
@@ -1248,12 +1250,19 @@ def main() -> int:
             trusted_git=trusted_fixture, agent_runtime=runtime_fixture
         )
         engine.report["checks"]["derived-images"] = "PASS"
+        engine.report["active_check"] = "synthetic-volume"
         engine.volume()
         engine.report["active_check"] = "postgres"
         dsn = postgres(engine, postgres_image)
         engine.report["checks"]["postgres"] = "PASS"
+        engine.report["active_check"] = "two_worker_fixture"
+        engine.report.pop("active_stage", None)
+        engine.save()
         run_cases(
-            engine, runtime_config(engine, trusted_fixture, runtime_fixture), dsn, base
+            engine,
+            runtime_config(engine, trusted_fixture, runtime_fixture, pem=pem),
+            dsn,
+            base,
         )
         engine.report["checks"]["two_worker_fixture"] = "PASS"
     except BaseException as error:

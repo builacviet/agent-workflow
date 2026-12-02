@@ -808,6 +808,72 @@ def test_runner_returns_nonzero_for_unsettled_create(tmp_path, monkeypatch):
         assert not report["resources"][0]["cleaned"]
 
 
+@pytest.mark.parametrize("fixture_fails", [False, True])
+def test_main_reuses_readonly_synthetic_pem_and_attributes_fixture_failure(
+    monkeypatch, fixture_fails
+):
+    with tempfile.TemporaryDirectory(
+        prefix="wfc-e2e-pem-regression-", dir="/var/tmp"
+    ) as directory:
+        scratch = Path(directory)
+        source = scratch / "source"
+        profile = source / "docker/coder-seccomp.json"
+        profile.parent.mkdir(parents=True)
+        profile.write_bytes((harness.SOURCE / "docker/coder-seccomp.json").read_bytes())
+        sha = "a" * 40
+        (scratch / "report.json").write_text(
+            json.dumps(dict(source_sha=sha, status="NOT VERIFIED", owner_local=True))
+        )
+        monkeypatch.setattr(harness, "SOURCE", source)
+        monkeypatch.setattr(
+            sys, "argv", ["harness", str(scratch), sha, "postgres@sha256:" + "b" * 64]
+        )
+        monkeypatch.setattr(harness.Engine, "preflight", lambda self: None)
+        monkeypatch.setattr(harness.Engine, "volume", lambda self: None)
+        monkeypatch.setattr(harness.Engine, "cleanup", lambda self: True)
+        monkeypatch.setattr(
+            harness.Engine, "build", lambda self, recipe, context, key, **kw: key
+        )
+        monkeypatch.setattr(
+            harness, "production_images", lambda engine: ("trusted", "runtime")
+        )
+        monkeypatch.setattr(harness, "seed_repository", lambda root: "c" * 40)
+        monkeypatch.setattr(harness, "command", lambda *args, **kwargs: b"")
+        monkeypatch.setattr(harness, "postgres", lambda engine, image: "fixture-dsn")
+        observed = {}
+
+        def production(engine, config):
+            pem = Path(config["pem"])
+            assert pem.read_text() == "SYNTHETIC FIXTURE ONLY - NOT A PRIVATE KEY\n"
+            assert pem.stat().st_mode & 0o777 == 0o444
+            observed.update(
+                path=pem, inode=pem.stat().st_ino, mtime=pem.stat().st_mtime_ns
+            )
+
+        def fixture(engine, config, dsn, base):
+            pem = Path(config["pem"])
+            assert pem == observed["path"]
+            assert pem.stat().st_ino == observed["inode"]
+            assert pem.stat().st_mtime_ns == observed["mtime"]
+            assert pem.stat().st_mode & 0o777 == 0o444
+            observed["fixture_called"] = True
+            if fixture_fails:
+                raise PermissionError("synthetic failure")
+
+        monkeypatch.setattr(harness, "production_stages", production)
+        monkeypatch.setattr(harness, "run_cases", fixture)
+        assert harness.main() == int(fixture_fails)
+        report = json.loads((scratch / "report.json").read_text())
+        assert observed["fixture_called"]
+        assert report["checks"]["postgres"] == "PASS"
+        assert report["checks"]["two_worker_fixture"] == (
+            "FAIL" if fixture_fails else "PASS"
+        )
+        if fixture_fails:
+            assert report["active_check"] == "two_worker_fixture"
+            assert report["failure_type"] == "PermissionError"
+
+
 def timeout_observation(**overrides):
     return dict(
         id="a" * 64,
