@@ -20,6 +20,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+from agent_workflow.budget import cleanup_budget
 from agent_workflow.infrastructure.runtime import sandbox
 
 SOURCE = Path(__file__).resolve().parents[3]
@@ -588,20 +589,35 @@ def make_runtime(engine: Engine, config: dict, ledger, guard, state: Path):
             if claim.dispatch_id not in engine.dispatches:
                 engine.dispatches.append(claim.dispatch_id)
                 engine.save()  # persist exact identities BEFORE any launch
-            engine.launches.append(
-                {"name": f"my-wfc-{claim.dispatch_id}-{mode}", "id": None}
-            )
+            launch = {"name": f"my-wfc-{claim.dispatch_id}-{mode}", "id": None}
+            engine.launches.append(launch)
             engine.report["active_stage"] = {
                 "dispatch_id": claim.dispatch_id,
                 "stage": mode,
             }
             engine.save()
+            stage_error = None
             try:
                 return super().run_stage(
                     claim, stage, mode, prompt, code_plan=code_plan
                 )
+            except BaseException as error:
+                stage_error = error
+                raise
             finally:
-                observe_stage(engine, self, claim, stage, mode)
+                # Observation is recovery evidence, not another execution phase.
+                try:
+                    with cleanup_budget():
+                        observe_stage(engine, self, claim, stage, mode)
+                except Exception as error:
+                    launch["id"] = None
+                    launch["observation_error"] = type(error).__name__
+                    engine.save()
+                    if stage_error is None:
+                        raise
+                    stage_error.add_note(
+                        "Worker observation failed; reconciliation required"
+                    )
 
     return ObservedRuntime(
         config, dispatch=ledger, leadership_guard=guard, sandbox=SandboxManager(state)

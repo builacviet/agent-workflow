@@ -664,6 +664,112 @@ def test_production_timeout_and_stop_evidence(tmp_path, monkeypatch, fault):
         assert len(released) == 2
 
 
+@pytest.mark.parametrize("observation_fails", [False, True])
+def test_expired_dispatch_observes_stage_without_extending_execution(
+    tmp_path, monkeypatch, observation_fails
+):
+    from unittest.mock import Mock
+
+    from agent_workflow import budget
+    from agent_workflow.infrastructure.runtime.docker_runtime import DockerRuntime
+
+    # Exercise the real ObservedRuntime, Engine.docker, and production budget
+    # checks. Replace only the worker launch and OS subprocess boundary.
+    fresh = load("deadline_harness", HERE / "harness.py")
+    engine = fresh.Engine(tmp_path, "isolated-daemon")
+    now = [1000.0]
+    monkeypatch.setattr(budget.time, "time", lambda: now[0])
+    claim = SimpleNamespace(dispatch_id="a" * 32)
+    name = f"my-wfc-{claim.dispatch_id}-code"
+    image = "sha256:" + "b" * 64
+    original = RuntimeExecutionError("simulated runtime deadline")
+
+    def launch(*args, **kwargs):
+        now[0] = 1002.0
+        raise original
+
+    monkeypatch.setattr(DockerRuntime, "run_stage", launch)
+    calls = []
+
+    def subprocess_run(args, **kwargs):
+        assert budget.operation_timeout(30) == 30
+        assert args[:3] == ["docker", "--host", engine.host]
+        calls.append(args[3:5])
+        if args[3] == "info":
+            output = b'"isolated-daemon" "linux" true true true true ["name=seccomp,profile=builtin"]'
+        elif args[3:5] == ["container", "ls"]:
+            if observation_fails:
+                raise subprocess.CalledProcessError(1, args)
+            output = name.encode()
+        elif args[3:5] == ["container", "inspect"]:
+            output = json.dumps(
+                [
+                    {
+                        "Id": "c" * 64,
+                        "Image": image,
+                        "Config": {
+                            "User": "10001:10001",
+                            "Env": ["WFC_RUNTIME_SECONDS=1"],
+                        },
+                        "HostConfig": {
+                            "ReadonlyRootfs": True,
+                            "CapDrop": ["ALL"],
+                            "SecurityOpt": ["no-new-privileges:true"],
+                            "NetworkMode": "bridge",
+                        },
+                        "Mounts": [
+                            {
+                                "Type": "bind",
+                                "Destination": "/workspace",
+                                "Source": str(tmp_path),
+                            },
+                            {
+                                "Type": "volume",
+                                "Destination": "/home/coder/.codex",
+                                "Name": fresh.AUTH_VOLUME,
+                            },
+                        ],
+                        "State": {
+                            "StartedAt": "1970-01-01T00:16:40Z",
+                            "Error": "",
+                            "OOMKilled": False,
+                            "ExitCode": 0,
+                            "Running": True,
+                        },
+                    }
+                ]
+            ).encode()
+        else:
+            pytest.fail("unexpected Docker operation")
+        return SimpleNamespace(stdout=output)
+
+    monkeypatch.setattr(subprocess, "run", subprocess_run)
+    controller = fresh.make_runtime(
+        engine,
+        {"agent_runtime_image_id": image},
+        Mock(),
+        lambda: True,
+        tmp_path / "fences",
+    )
+    with budget.dispatch_budget(1001.0):
+        with pytest.raises(RuntimeExecutionError) as caught:
+            controller.run_stage(claim, tmp_path, "code")
+        assert caught.value is original
+        with pytest.raises(TimeoutError):
+            budget.check_deadline()
+
+    report = json.loads((tmp_path / "report.json").read_text())
+    if observation_fails:
+        assert report["launches"][0]["id"] is None
+        assert report["launches"][0]["observation_error"] == "RuntimeError"
+        assert not engine.cleanup()
+        assert engine.report["cleanup"] == "NOT VERIFIED"
+    else:
+        assert report["launches"][0]["id"] == "c" * 64
+        assert report["stages"][claim.dispatch_id][0]["running"] is True
+    assert ["container", "ls"] in calls
+
+
 def test_replay_check_snapshots_mutable_observation_count():
     observed = [{"stage": "code"}]
 
