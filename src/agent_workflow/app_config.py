@@ -111,6 +111,11 @@ class AppConfig(BaseModel):
             if mode not in {"ci", "dispatch"}:
                 raise ValueError
             config = cls(**load_yaml(text))
+            if (
+                mode == "dispatch"
+                and "sandbox_state_dir" not in config.model_fields_set
+            ):
+                raise ValueError("explicit durable sandbox state path required")
             validate_references(
                 ci=config.ci,
                 dispatch=config.dispatch,

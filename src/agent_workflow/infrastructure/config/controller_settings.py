@@ -6,6 +6,7 @@ Dependencies: Pydantic and canonical Domain dispatch identity validation; no IO.
 from __future__ import annotations
 
 import re
+from pathlib import PurePosixPath
 from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -27,6 +28,38 @@ def absolute_path(value: str) -> str:
         or any(char in value for char in "\\:$~")
     ):
         raise ValueError("invalid absolute path")
+    return value
+
+
+def relative_path(value: str) -> str:
+    """Validate repository references lexically; runtime owns physical admission."""
+    denied = {".git", ".secret", ".runtime", ".codex", "agents.md"}
+    devices = {"con", "prn", "aux", "nul"} | {
+        f"{prefix}{number}" for prefix in ("com", "lpt") for number in range(1, 10)
+    }
+    parts = value.split("/")
+    if (
+        not value
+        or len(value) > 4096
+        or any(
+            not re.fullmatch(r"[A-Za-z0-9_.-]+", part)
+            or part in {".", ".."}
+            or part.casefold() in denied
+            or part.casefold().startswith(".env")
+            or part.endswith(".")
+            or part.split(".")[0].casefold() in devices
+            for part in parts
+        )
+        or PurePosixPath(value).suffix.lower() in {".pem", ".key"}
+    ):
+        raise ValueError("invalid repository path")
+    return value
+
+
+def instruction_path(value: str) -> str:
+    relative_path(value)
+    if PurePosixPath(value).suffix != ".md":
+        raise ValueError("Markdown instruction reference required")
     return value
 
 
@@ -103,6 +136,7 @@ class CredentialSettings(Settings):
 
 class AgentSettings(Settings):
     id: Name
+    identity_ref: Name
     runtime: Name
     provider: Name
     model: Text
@@ -115,6 +149,37 @@ class RoleSettings(Settings):
     id: Name
     phase: Name
     agent: Name
+    role_instructions: str
+    phase_instructions: str
+
+    _instructions = field_validator("role_instructions", "phase_instructions")(
+        instruction_path
+    )
+
+
+class TaskSettings(Settings):
+    id: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")]
+    worktree: str
+    write_paths: Annotated[tuple[str, ...], Field(min_length=1)]
+    handoff_path: str
+
+    _worktree = field_validator("worktree")(absolute_path)
+    _handoff = field_validator("handoff_path")(relative_path)
+
+    @field_validator("write_paths", mode="before")
+    @classmethod
+    def paths(cls, value: object) -> object:
+        if isinstance(value, list):
+            return tuple(value)
+        return value
+
+    @model_validator(mode="after")
+    def allowlist(self) -> Self:
+        for path in self.write_paths:
+            relative_path(path)
+        if len(set(self.write_paths)) != len(self.write_paths):
+            raise ValueError("duplicate write path")
+        return self
 
 
 class DispatchSettings(Settings):
@@ -124,6 +189,26 @@ class DispatchSettings(Settings):
     role: Literal["dev"]
     phase: Literal["code"]
     timeout_seconds: Annotated[int, Field(ge=60, le=3600)]
+    tasks: Annotated[tuple[TaskSettings, ...], Field(min_length=1)]
+    seccomp_profile: str
+    seccomp_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+    _profile = field_validator("seccomp_profile")(absolute_path)
+
+    @field_validator("tasks", mode="before")
+    @classmethod
+    def task_sequence(cls, value: object) -> object:
+        if isinstance(value, list):
+            return tuple(value)
+        return value
+
+    @model_validator(mode="after")
+    def unique_tasks(self) -> Self:
+        if len({item.id for item in self.tasks}) != len(self.tasks) or len(
+            {item.worktree for item in self.tasks}
+        ) != len(self.tasks):
+            raise ValueError("duplicate task or worktree")
+        return self
 
 
 def validate_references(
@@ -159,6 +244,14 @@ def validate_references(
     references = [(item.env, item.volume) for item in credentials]
     if len(set(references)) != len(references):
         raise ValueError("conflicting credential references")
+    role_instructions: dict[str, str] = {}
+    for role in roles:
+        if (
+            role.id in role_instructions
+            and role_instructions[role.id] != role.role_instructions
+        ):
+            raise ValueError("conflicting role instruction references")
+        role_instructions[role.id] = role.role_instructions
     selected = ci if mode == "ci" else dispatch
     if selected is None:
         raise ValueError("selected mode settings required")
@@ -180,6 +273,8 @@ def validate_references(
         raise ValueError("separate Worker identity required")
     role = role_map[(dispatch.role, dispatch.phase)]
     agent = agent_map[role.agent]
+    if agent.identity_ref != worker.id:
+        raise ValueError("selected agent and Worker identity must agree")
     if credential_map[agent.credential].kind != "agent-auth":
         raise ValueError("agent credential required")
     if trusted_git.image == agent.image:

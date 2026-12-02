@@ -3,10 +3,13 @@ Responsibility: Parse one safe nonsecret YAML document for canonical AppConfig s
 Dependencies: PyYAML and canonical nonsecret value validation; no service access.
 """
 
+from pathlib import Path
+
 import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 from agent_workflow.application.runtime.dtos import nonsecret_env_value
+from agent_workflow.infrastructure.config.controller_settings import absolute_path
 
 
 class ConfigurationError(ValueError):
@@ -51,6 +54,7 @@ def load_yaml(text: str) -> dict[str, object]:
         finally:
             loader.dispose()
         fields = {
+            "sandbox_state_dir",
             "version",
             "system",
             "database",
@@ -75,6 +79,11 @@ def load_yaml(text: str) -> dict[str, object]:
                 if not isinstance(data[key], list):
                     raise ValueError
                 data[key] = tuple(data[key])
+        if "sandbox_state_dir" in data:
+            raw = data["sandbox_state_dir"]
+            if not isinstance(raw, str):
+                raise ValueError
+            data["sandbox_state_dir"] = Path(absolute_path(raw))
         return data
     except (ValueError, TypeError, RecursionError, yaml.YAMLError):
         # Raise outside the handler so neither parser snippets nor invalid inputs

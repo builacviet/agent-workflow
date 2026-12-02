@@ -46,7 +46,7 @@ def test_complete_guide_example_is_immutable_and_nonsecret(document, monkeypatch
 
 def ci_only(document):
     data = copy.deepcopy(document)
-    for key in ("trusted_git", "agents", "roles", "dispatch"):
+    for key in ("sandbox_state_dir", "trusted_git", "agents", "roles", "dispatch"):
         del data[key]
     data["identities"] = data["identities"][:1]
     data["credentials"] = data["credentials"][:1]
@@ -237,7 +237,15 @@ def test_unselected_roles_and_providers_are_inert_definitions(document):
     other = copy.deepcopy(document["agents"][0])
     other.update(id="future", runtime="future", provider="future")
     document["agents"].append(other)
-    document["roles"].append({"id": "tl", "phase": "review", "agent": "future"})
+    document["roles"].append(
+        {
+            "id": "tl",
+            "phase": "review",
+            "agent": "future",
+            "role_instructions": "docs/review-policy.md",
+            "phase_instructions": "docs/tasks/TASK-001.md",
+        }
+    )
     assert load(document).dispatch.phase == "code"
 
 
@@ -271,3 +279,247 @@ def test_schema_parsing_does_not_access_secret_files_or_services(document, monke
 def test_oversized_or_deep_document_rejected(text):
     with pytest.raises(ConfigurationError):
         AppConfig.from_yaml(text, mode="ci")
+
+
+def test_agents_bind_distinct_worker_identities(document):
+    identity = copy.deepcopy(document["identities"][1])
+    identity.update(
+        id="worker-two",
+        app_id=1003,
+        installation_id=2003,
+        app_slug="example-worker-two",
+        bot_id=3003,
+        credential="worker-two-key",
+    )
+    document["identities"].append(identity)
+    document["credentials"].append(
+        {
+            "id": "worker-two-key",
+            "kind": "github-app",
+            "env": "EXAMPLE_WORKER_TWO_KEY_FILE",
+        }
+    )
+    agent = copy.deepcopy(document["agents"][0])
+    agent.update(id="coder-two", identity_ref="worker-two")
+    document["agents"].append(agent)
+    assert load(document).agents[0].identity_ref == "worker"
+    document["roles"][0]["agent"] = "coder-two"
+    with pytest.raises(ConfigurationError):
+        load(
+            document
+        )  # An independent global Worker selection cannot override the agent.
+    document["dispatch"]["worker_identity"] = "worker-two"
+    config = load(document)
+    assert config.agents[1].identity_ref == config.dispatch.worker_identity
+    assert config.identities[2].credential == "worker-two-key"
+
+
+@pytest.mark.parametrize("reference", ["missing", "controller", "", None])
+def test_selected_agent_identity_must_be_worker_reference(document, reference):
+    document["agents"][0]["identity_ref"] = reference
+    with pytest.raises(ConfigurationError):
+        load(document)
+
+
+def test_agent_identity_missing_and_wrong_credential_kind(document):
+    del document["agents"][0]["identity_ref"]
+    with pytest.raises(ConfigurationError):
+        load(document)
+    document["agents"][0]["identity_ref"] = "worker"
+    document["identities"][1]["credential"] = "agent-auth"
+    with pytest.raises(ConfigurationError):
+        load(document)
+
+
+def test_ci_does_not_resolve_agent_identity(document):
+    document["agents"][0]["identity_ref"] = "undefined"
+    assert load(document, "ci").ci is not None
+    with pytest.raises(ConfigurationError):
+        load(document)
+
+
+def test_one_role_two_phases_preserves_distinct_instruction_references(document):
+    phase = copy.deepcopy(document["roles"][0])
+    phase.update(phase="test", phase_instructions="docs/review-policy.md")
+    document["roles"].append(phase)
+    config = load(document)
+    first, second = config.roles
+    assert first.id == second.id == "dev"
+    assert first.phase == "code" and second.phase == "test"
+    assert first.role_instructions == second.role_instructions
+    assert first.phase_instructions != second.phase_instructions
+    assert config.dispatch.phase == "code"  # Definitions do not enable another phase.
+    document["roles"][1]["role_instructions"] = "docs/my-wfc.md"
+    with pytest.raises(ConfigurationError):
+        load(document)
+
+
+@pytest.mark.parametrize("field", ["role_instructions", "phase_instructions"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "",
+        "/docs/rules.md",
+        "../rules.md",
+        "docs/../rules.md",
+        "docs//rules.md",
+        "docs/./rules.md",
+        "C:/rules.md",
+        "docs\\rules.md",
+        "https://example.org/rules.md",
+        "docs/.git/rules.md",
+        ".secret/rules.md",
+        ".runtime/rules.md",
+        ".env/rules.md",
+        "docs/CON.md",
+        "docs/rules.md.",
+        "docs/rules.md ",
+        "docs/rules.txt",
+        "docs/rules.key",
+        "docs/$RULES.md",
+        "docs/rules\x00.md",
+    ],
+)
+def test_instruction_references_are_safe_relative_markdown(document, field, path):
+    document["roles"][0][field] = path
+    with pytest.raises(ConfigurationError):
+        load(document)
+
+
+@pytest.mark.parametrize("field", ["role_instructions", "phase_instructions"])
+def test_instruction_reference_is_required(document, field):
+    del document["roles"][0][field]
+    with pytest.raises(ConfigurationError):
+        load(document)
+
+
+@pytest.mark.parametrize("field", ["tasks", "seccomp_profile", "seccomp_sha256"])
+def test_dispatch_explicit_admission_settings_required(document, field):
+    del document["dispatch"][field]
+    with pytest.raises(ConfigurationError):
+        load(document)
+
+
+@pytest.mark.parametrize(
+    "path,value",
+    [
+        (("dispatch", "tasks"), []),
+        (("dispatch", "tasks"), {}),
+        (("dispatch", "tasks", 0, "id"), ""),
+        (("dispatch", "tasks", 0, "id"), True),
+        (("dispatch", "tasks", 0, "worktree"), "relative"),
+        (("dispatch", "tasks", 0, "worktree"), "/srv/../task"),
+        (("dispatch", "tasks", 0, "write_paths"), []),
+        (("dispatch", "tasks", 0, "write_paths"), "src"),
+        (("dispatch", "tasks", 0, "write_paths"), ["src", "src"]),
+        (("dispatch", "tasks", 0, "write_paths"), ["../src"]),
+        (("dispatch", "tasks", 0, "write_paths"), [".git"]),
+        (("dispatch", "tasks", 0, "write_paths"), [".runtime/config"]),
+        (("dispatch", "tasks", 0, "write_paths"), ["AGENTS.md"]),
+        (("dispatch", "tasks", 0, "write_paths"), [".env.local"]),
+        (("dispatch", "tasks", 0, "write_paths"), ["src/secret.pem"]),
+        (("dispatch", "tasks", 0, "write_paths"), [1]),
+        (("dispatch", "tasks", 0, "handoff_path"), "/tmp/handoff.md"),
+        (("dispatch", "tasks", 0, "handoff_path"), "../handoff.md"),
+        (("dispatch", "tasks", 0, "handoff_path"), "docs\\handoff.md"),
+        (("dispatch", "tasks", 0, "handoff_path"), "docs/secret.key"),
+        (("dispatch", "seccomp_profile"), "relative/profile.json"),
+        (("dispatch", "seccomp_profile"), "/etc/../profile.json"),
+        (("dispatch", "seccomp_sha256"), "a" * 63),
+        (("dispatch", "seccomp_sha256"), "A" * 64),
+        (("dispatch", "seccomp_sha256"), "sha256:" + "a" * 64),
+        (("sandbox_state_dir",), None),
+        (("sandbox_state_dir",), "/"),
+        (("sandbox_state_dir",), "relative/fences"),
+        (("sandbox_state_dir",), "/var/../fences"),
+        (("sandbox_state_dir",), "/var//fences"),
+        (("sandbox_state_dir",), "/var/$STATE"),
+    ],
+)
+def test_invalid_dispatch_admission_references(document, path, value):
+    target = document
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    with pytest.raises(ConfigurationError):
+        load(document)
+
+
+@pytest.mark.parametrize("field", ["id", "worktree", "write_paths", "handoff_path"])
+def test_task_fields_are_explicit(document, field):
+    del document["dispatch"]["tasks"][0][field]
+    with pytest.raises(ConfigurationError):
+        load(document)
+
+
+@pytest.mark.parametrize("duplicate", ["id", "worktree"])
+def test_task_ids_and_worktrees_are_unique(document, duplicate):
+    task = copy.deepcopy(document["dispatch"]["tasks"][0])
+    task.update(id="EXAMPLE-002", worktree="/srv/worktrees/example-002")
+    task[duplicate] = document["dispatch"]["tasks"][0][duplicate]
+    document["dispatch"]["tasks"].append(task)
+    with pytest.raises(ConfigurationError):
+        load(document)
+
+
+def test_task_sequences_are_immutable(document):
+    config = load(document)
+    task = config.dispatch.tasks[0]
+    assert isinstance(config.dispatch.tasks, tuple)
+    assert isinstance(task.write_paths, tuple)
+    with pytest.raises(ValidationError):
+        task.worktree = "/other"
+    with pytest.raises(TypeError):
+        task.write_paths[0] = "other"
+
+
+def test_yaml_sandbox_path_uses_canonical_appconfig_field_without_io(
+    document, monkeypatch
+):
+    def forbidden(*args, **kwargs):
+        pytest.fail(
+            "schema parsing must not perform physical admission or instruction IO"
+        )
+
+    monkeypatch.setattr(
+        "agent_workflow.app_config.validate_sandbox_state_dir", forbidden
+    )
+    monkeypatch.setattr(Path, "read_text", forbidden)
+    monkeypatch.setattr(Path, "read_bytes", forbidden)
+    monkeypatch.setattr(Path, "resolve", forbidden)
+    assert load(document).sandbox_state_dir == Path(document["sandbox_state_dir"])
+    del document["sandbox_state_dir"]
+    with pytest.raises(ConfigurationError):
+        load(document)
+    assert (
+        load(document, "ci").sandbox_state_dir
+        == Path.home() / ".agent-workflow/sandbox-fences"
+    )
+
+
+@pytest.mark.parametrize("ci_gate,dispatch_gate", [(False, True), (True, False)])
+@pytest.mark.parametrize("mode", ["ci", "dispatch"])
+def test_selected_mode_gate_precedence_preserves_shared_repair_policy(
+    document, monkeypatch, ci_gate, dispatch_gate, mode
+):
+    from agent_workflow.domain.review.policy import require_ci
+
+    document["ci"]["gate_required"] = ci_gate
+    document["dispatch"]["gate_required"] = dispatch_gate
+    monkeypatch.setenv("WFC_CI_GATE_REQUIRED", "invalid-ignored-input")
+    config = load(document, mode)
+    expected = ci_gate if mode == "ci" else dispatch_gate
+    assert config.ci_gate_required is expected
+    assert require_ci(config.ci_gate_required, "CI_REPAIR_HANDOFF", False) is False
+    assert require_ci(config.ci_gate_required, "CI_REPAIR_HANDOFF", True) is True
+
+
+@pytest.mark.parametrize("failure", ["read-only", "missing-app-credential"])
+def test_selected_agent_identity_chain_is_validated(document, failure):
+    if failure == "read-only":
+        document["dispatch"]["worker_identity"] = "controller"
+        document["agents"][0]["identity_ref"] = "controller"
+    else:
+        document["identities"][1]["credential"] = "missing-key"
+    with pytest.raises(ConfigurationError):
+        load(document)
