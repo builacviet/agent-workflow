@@ -8,7 +8,8 @@
   "pem": "D:/WORK/Project/techlead-review-poc-phase31/.secret/coder-app.pem",
   "codex_auth_volume": "techlead-review-poc_codex_auth",
   "scratch": "D:/WORK/Project/techlead-review-poc-phase31/.runtime/jobs",
-  "image": "my-wfc-codex:phase31",
+  "trusted_git_image_id": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "agent_runtime_image_id": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
   "model": "OPERATOR_SELECT_MODEL",
   "timeout_seconds": 1800,
   "tasks": {
