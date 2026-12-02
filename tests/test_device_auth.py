@@ -24,9 +24,12 @@ from agent_workflow.infrastructure.runtime.registry import (
 
 
 def test_worker_entrypoint_uses_trusted_git_module():
-    source = (Path(__file__).resolve().parents[1] / "docker/coder_entry.py").read_text()
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "src/agent_workflow/workers/trusted_git/cli.py"
+    ).read_text()
     assert "agent_workflow.workers.trusted_git.main" in source
-    assert "coder_worker.main" not in source
+    assert "agent_runtime" not in source
 
 
 @pytest.mark.parametrize("mode", ["code", "test", "prepare", "publish", "probe"])
@@ -44,7 +47,8 @@ def test_only_code_gets_device_auth_mount(tmp_path, monkeypatch, mode):
         "installation_id": 2,
         "app_slug": "fixture-app",
         "bot_id": 123,
-        "image": "fixture",
+        "trusted_git_image_id": "sha256:" + "1" * 64,
+        "agent_runtime_image_id": "sha256:" + "2" * 64,
         "model": "gpt-6-luna",
         "pem": str(pem),
         "codex_auth_volume": "techlead-review-poc_codex_auth",
@@ -56,7 +60,20 @@ def test_only_code_gets_device_auth_mount(tmp_path, monkeypatch, mode):
     monkeypatch.setenv("DOCKER_HOST", "unix:///fixture.sock")
     monkeypatch.setattr(module, "_require_engine", lambda: "fixture-daemon-a")
     monkeypatch.setattr(sandbox, "_require_engine", lambda: "fixture-daemon-a")
-    monkeypatch.setattr(sandbox, "docker_command", lambda args: commands.append(args))
+    monkeypatch.setattr(sandbox, "_local_image", lambda image, **_: image)
+
+    def command(args):
+        if args[:3] == ["docker", "container", "inspect"]:
+            pin = (
+                config["trusted_git_image_id"]
+                if mode in {"prepare", "publish"}
+                else config["agent_runtime_image_id"]
+            )
+            return pin.encode()
+        commands.append(args)
+        return b""
+
+    monkeypatch.setattr(sandbox, "docker_command", command)
     monkeypatch.setattr(
         sandbox,
         "run_container",
@@ -77,7 +94,7 @@ def test_only_code_gets_device_auth_mount(tmp_path, monkeypatch, mode):
         identity=DispatchIdentity(1, 2, "fixture-app", 123),
     )
     if mode == "code":
-        registry = RuntimeRegistry((CodexCLIPlugin(),))
+        registry = RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),))
         request = RuntimeRequest(
             runtime_spec_from_config(config),
             "dev",
@@ -87,7 +104,12 @@ def test_only_code_gets_device_auth_mount(tmp_path, monkeypatch, mode):
             frozenset({"workspace-write"}),
         )
         runtime.run_code(
-            claim, tmp_path, registry.plan(request), request, "opaque prompt", None
+            claim,
+            tmp_path,
+            registry.plan(request),
+            request,
+            "opaque prompt",
+            config["agent_runtime_image_id"],
         )
     else:
         runtime.run_stage(
@@ -107,7 +129,17 @@ def test_only_code_gets_device_auth_mount(tmp_path, monkeypatch, mode):
     assert ("src=techlead-review-poc_codex_auth" in text) == (mode == "code")
     assert bool(commands) == (mode == "code")
     assert "openai_api_key" not in text
-    if mode == "test":
+    assert "--pull=never" in calls[0]
+    assert (
+        calls[0][-2]
+        == config[
+            "trusted_git_image_id"
+            if mode in {"prepare", "publish"}
+            else "agent_runtime_image_id"
+        ]
+    )
+    assert ("coder-app.pem,readonly" in text) == (mode in {"prepare", "publish"})
+    if mode in {"test", "probe"}:
         assert "--network=none" in text
 
 
@@ -162,7 +194,10 @@ def test_entry_uses_file_login_without_api_key(tmp_path, monkeypatch, logged_in)
     monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(SystemExit) as result:
         runpy.run_path(
-            str(Path(__file__).resolve().parents[1] / "docker/coder_entry.py"),
+            str(
+                Path(__file__).resolve().parents[1]
+                / "src/agent_workflow/workers/agent_runtime/interfaces/cli.py"
+            ),
             run_name="__main__",
         )
     if logged_in:
@@ -188,6 +223,12 @@ def test_trusted_stage_rejects_identity_mismatch_before_launch(
         "app_slug": "fixture-app",
         "bot_id": 123,
     }
+    config.update(
+        {
+            "trusted_git_image_id": "sha256:" + "1" * 64,
+            "agent_runtime_image_id": "sha256:" + "2" * 64,
+        }
+    )
     envelope = dict(config)
     if mismatch == "config":
         config["app_id"] = 4
@@ -199,6 +240,7 @@ def test_trusted_stage_rejects_identity_mismatch_before_launch(
     monkeypatch.setattr(engine, "recovery_engine", lambda _: ("synthetic", "daemon"))
     monkeypatch.setattr(module, "_assert_selected_host", lambda _: None)
     monkeypatch.setattr(module, "_assert_daemon", lambda _: None)
+    monkeypatch.setattr(sandbox, "_local_image", lambda image, **_: image)
     launch = Mock()
     monkeypatch.setattr(sandbox, "run_container", launch)
     runtime = DockerRuntime(

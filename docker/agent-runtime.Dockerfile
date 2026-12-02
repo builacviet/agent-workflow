@@ -8,9 +8,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 python3
     && /opt/testenv/bin/pip install --no-cache-dir 'pytest>=8,<10' 'mcp==1.30.0' \
     && useradd --uid 10001 --create-home coder
 ENV PATH=/opt/testenv/bin:$PATH HOME=/home/coder CODEX_HOME=/home/coder/.codex
-COPY src /opt/worker-src
+COPY src/agent_workflow/__init__.py /opt/worker-src/agent_workflow/
+COPY src/agent_workflow/workers/__init__.py /opt/worker-src/agent_workflow/workers/
+COPY src/agent_workflow/application/exceptions.py /opt/worker-src/agent_workflow/application/
+COPY src/agent_workflow/contracts /opt/worker-src/agent_workflow/contracts
+COPY src/agent_workflow/workers/agent_runtime /opt/worker-src/agent_workflow/workers/agent_runtime
 ENV PYTHONPATH=/opt/worker-src
-COPY docker/coder_entry.py /opt/coder_entry.py
 USER 10001:10001
 WORKDIR /workspace
-ENTRYPOINT ["python", "/opt/coder_entry.py"]
+ENTRYPOINT ["python", "-m", "agent_workflow.workers.agent_runtime.interfaces.cli"]

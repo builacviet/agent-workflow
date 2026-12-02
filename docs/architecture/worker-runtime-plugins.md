@@ -27,6 +27,43 @@ assignment payload in `worker_payload.py`. The trusted Git worker owns Prepare
 and Publish credentials. The sandbox transport and detached watchdog remain in
 `sandbox.py` and `sandbox_watchdog.py`.
 
+## Independent worker images
+
+Build `docker/trusted-git.Dockerfile` and `docker/agent-runtime.Dockerfile`
+independently. The former removes base Node/Yarn tooling and contains only the
+Trusted Git worker plus its shared leaf dependencies; the latter contains the
+Agent Runtime worker, wire codec and application errors. Neither copies the
+Controller, persistence adapters or the other worker. The runtime retains the
+existing Codex 0.161.0 and dev test tooling. COPY/import closure is checked offline;
+actual builds and two-worker execution remain G3D verification.
+
+Set `trusted_git_image_id` and `agent_runtime_image_id` to distinct operator-approved
+local `sha256:` IDs (64 lowercase hex characters), as shown by placeholders in
+`.runtime/controller.json.example`. Replace those placeholders with inspected IDs.
+The old `image` key is rejected; no mutable-tag discovery or fallback is available.
+Composition injects the runtime pin into the single built-in plugin registration.
+Prepare/Publish use the trusted pin; built-in Code and all Test/Probe stages use
+the runtime pin. Custom Code retains its own registry pin, `runtime_image`
+reference and generic sandbox restrictions; its Test/Probe still use the fixed
+built-in runtime entrypoint.
+
+Before mounting credentials, the bound daemon must identify a local Linux image
+matching the selected pin, without declared volumes or unapproved environment.
+The built-in-only image environment allowance includes nonsecret Node/Yarn version
+metadata and `CODEX_HOME`; generic custom-image admission stays unchanged.
+Launch uses the immutable ID with `--pull=never`; independent host inspection of
+the exact named container must match before its output is accepted. Model/effort
+telemetry remains UNVERIFIED. Entrypoints accept only fixed stage names; the generic
+unconfigured worker main remains fail closed.
+
+Prepare/Publish alone mount the scoped GitHub PEM read-only. Code alone mounts the
+dedicated OAuth volume. Code/Probe retain the seccomp profile; Test/Probe have no
+auth mount and use network none. This separates images and credentials by stage;
+it does not establish strict isolation between code executions sharing that OAuth
+volume. Worker-local subprocess bounds and typed code deadlines retain the G3B
+behavior, including deadlines beyond 1800 seconds. Engine/name/fencing and cleanup
+records retain their existing recovery semantics.
+
 The legacy runners package and root compatibility import have been removed.
 Live Docker conformance remains unverified.
 

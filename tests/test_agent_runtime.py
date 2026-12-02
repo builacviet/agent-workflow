@@ -158,7 +158,7 @@ class FakeRuntime:
                     "0.161.0",
                     0,
                 )
-            ).encode(), None
+            ).encode(), approved_image_id
         return b"", None
 
     def source_digest(self, source):
@@ -177,7 +177,7 @@ class FakeRuntime:
         pass
 
     def validate_image(self, approved_image_id):
-        assert approved_image_id is None
+        assert approved_image_id in (None, "sha256:" + "2" * 64)
 
     def bind_engine(self, dispatch_id):
         return nullcontext()

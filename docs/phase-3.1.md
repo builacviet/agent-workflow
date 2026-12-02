@@ -36,8 +36,10 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[test,mcp]"
 python -m pytest -q
-docker build -f docker/coder.Dockerfile -t my-wfc-codex:phase31 .
-python tests/live_phase31_smoke.py
+docker build -f docker/trusted-git.Dockerfile -t my-wfc-trusted-git:local .
+docker build -f docker/agent-runtime.Dockerfile -t my-wfc-agent-runtime:local .
+# Inspect/admit both local image IDs; substitute those explicit sha256 IDs below.
+python tests/live_phase31_smoke.py --trusted-git-image-id sha256:TRUSTED_ID --agent-runtime-image-id sha256:RUNTIME_ID
 ```
 
 The smoke uses disposable source/SQLite, local loopback tests and exact-name containers; no App/model calls or v2 resources. Worker CLI stays pinned to 0.161.0 / Node base digest. Non-root, read-only root, cap-drop, namespace seccomp hash and workspace sandbox remain required. `docker/coder-seccomp.json` derives from pinned Moby default plus seven namespace syscalls; license/provenance remain in repo. Rerun probe on each target host; do not use privileged/unconfined fallback.

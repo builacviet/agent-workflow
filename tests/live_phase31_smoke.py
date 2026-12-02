@@ -29,7 +29,8 @@ from agent_workflow.workers.trusted_git.infrastructure.repository import git  # 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", default="my-wfc-codex:phase31")
+    parser.add_argument("--trusted-git-image-id", required=True)
+    parser.add_argument("--agent-runtime-image-id", required=True)
     args = parser.parse_args()
     scratch = ROOT / ".runtime" / "verification" / uuid.uuid4().hex
     stage = scratch / "source"
@@ -66,7 +67,8 @@ def main() -> None:
     dispatch.is_pre_launch.return_value = False
     runtime = DockerRuntime(
         {
-            "image": args.image,
+            "trusted_git_image_id": args.trusted_git_image_id,
+            "agent_runtime_image_id": args.agent_runtime_image_id,
             "seccomp_profile": str(profile),
             "seccomp_sha256": hashlib.sha256(profile.read_bytes()).hexdigest(),
         },

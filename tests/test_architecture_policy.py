@@ -1456,7 +1456,12 @@ def agent_runtime_boundary_violations(
         "os",
         "pathlib",
     }
-    if module.startswith(_AGENT_WORKER + ".infrastructure"):
+    if (
+        module.startswith(_AGENT_WORKER + ".infrastructure")
+        or module == _AGENT_WORKER + ".interfaces.cli"
+    ):
+        # G3C's fixed image CLI owns bounded Test/Probe subprocess dispatch.
+        # Other Presentation modules keep the existing no-process/IO boundary.
         forbidden_io -= {"subprocess", "os", "pathlib"}
     return {
         name
@@ -1631,3 +1636,22 @@ def test_agent_runtime_import_graph_has_no_cycles():
         for name, path in modules.items()
     }
     assert not runtime_dependency_cycles(edges)
+
+
+@pytest.mark.parametrize("dependency", ["socket", "sqlite3", "urllib", "http"])
+def test_fixed_runtime_cli_preserves_other_io_exclusions(dependency):
+    module = _AGENT_WORKER + ".interfaces.cli"
+    assert agent_runtime_boundary_violations(
+        module, "import " + dependency, module.rpartition(".")[0]
+    )
+
+
+def test_process_allowance_is_limited_to_fixed_image_cli():
+    module = _AGENT_WORKER + ".interfaces.main"
+    assert agent_runtime_boundary_violations(
+        module, "import subprocess", module.rpartition(".")[0]
+    )
+    cli = _AGENT_WORKER + ".interfaces.cli"
+    assert not agent_runtime_boundary_violations(
+        cli, "import subprocess", cli.rpartition(".")[0]
+    )

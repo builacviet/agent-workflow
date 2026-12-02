@@ -3,6 +3,8 @@ Responsibility: Plan admitted Codex requests and validate typed worker receipts.
 Dependencies: Application runtime DTOs and shared wire codec.
 """
 
+from dataclasses import replace
+
 from agent_workflow.application.exceptions import RuntimeContractError
 from agent_workflow.application.runtime.dtos import (
     RuntimeManifest,
@@ -18,14 +20,14 @@ from agent_workflow.contracts.agent_runtime import (
 
 
 class CodexCLIPlugin:
-    """Use the Codex entrypoint in the existing pinned Docker worker."""
+    """Use the Codex entrypoint in the independently pinned Agent Runtime image."""
 
     default_provider = "openai"
     manifest = RuntimeManifest(
         runtime="codex",
         declared_runtime_version="0.161.0",
-        # Pinned CLI catalog snapshot in docs/tasks/V1-01.md. The legacy
-        # entrypoint leaves effort to Codex and cannot request an explicit value.
+        # Pinned CLI catalog snapshot in docs/tasks/V1-01.md. The
+        # built-in executor leaves effort to Codex and cannot request an explicit value.
         supported_combinations=frozenset(
             ("openai", model, None)
             for model in (
@@ -42,6 +44,11 @@ class CodexCLIPlugin:
         capabilities=frozenset({"workspace-read", "workspace-write"}),
         approved_plan_env=frozenset({"WFC_CODEX_MODEL"}),
     )
+
+    def __init__(self, approved_image_id: str | None = None) -> None:
+        self.manifest = replace(
+            type(self).manifest, approved_image_id=approved_image_id
+        )
 
     def plan(self, request: RuntimeRequest) -> RuntimePlan:
         return RuntimePlan(("code",), (("WFC_CODEX_MODEL", request.spec.model),))

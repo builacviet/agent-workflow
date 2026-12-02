@@ -93,6 +93,8 @@ def test_controller_injects_same_policy_without_docker_launch(
         "installation_id": 2,
         "app_slug": "fixture-app",
         "bot_id": 123,
+        "trusted_git_image_id": "sha256:" + "1" * 64,
+        "agent_runtime_image_id": "sha256:" + "2" * 64,
     }
     with dispatch_deps.compose_dispatch_execution(
         config, AppConfig.from_env()

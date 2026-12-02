@@ -16,7 +16,7 @@ from agent_workflow.contracts.agent_runtime import (
 
 
 class CodexCliExecutor:
-    # Declared package version from docker/coder.Dockerfile; never observed telemetry.
+    # Declared package version from docker/agent-runtime.Dockerfile; never observed telemetry.
     declared_runtime_version = "0.161.0"
 
     def execute(self, request: ExecuteAgentRequest) -> ExecuteAgentResponse:
