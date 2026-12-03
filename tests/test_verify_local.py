@@ -169,3 +169,30 @@ def test_pg_steps_match_hosted_groups(monkeypatch, attempt):
     assert tuple(entry[1][0] for entry in calls[1:-2]) == verify.PG_TESTS
     assert calls[-2] == ("migrate_idempotent", {"PG_TEST_DSN": "synthetic"})
     assert calls[-1] == ("stop", "postgres")
+
+
+def test_python_checks_accept_tracked_runtime_directory(monkeypatch, attempt):
+    snapshot = attempt.root / "source"
+    runtime = snapshot / ".runtime"
+    runtime.mkdir(parents=True)
+    example = runtime / "README.md"
+    example.write_text("tracked")
+    monkeypatch.setattr(attempt, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(verify, "pytest_step", lambda *args, **kwargs: None)
+    verify.python_checks(attempt, snapshot, "python", "base", "head")
+    assert example.read_text() == "tracked"
+    for name in ("controller-mcp.env", "controller-webhook.env", "ngrok.env"):
+        assert (runtime / name).read_bytes() == b""
+
+
+def test_python_checks_refuse_existing_runtime_env(monkeypatch, attempt):
+    snapshot = attempt.root / "source"
+    runtime = snapshot / ".runtime"
+    runtime.mkdir(parents=True)
+    existing = runtime / "controller-mcp.env"
+    existing.write_text("synthetic-existing")
+    monkeypatch.setattr(attempt, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(verify, "pytest_step", lambda *args, **kwargs: None)
+    with pytest.raises(FileExistsError):
+        verify.python_checks(attempt, snapshot, "python", "base", "head")
+    assert existing.read_text() == "synthetic-existing"

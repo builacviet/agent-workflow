@@ -357,7 +357,9 @@ def python_checks(
         cwd=snapshot,
     )
     runtime = snapshot / ".runtime"
-    runtime.mkdir(mode=0o700)
+    if runtime.is_symlink():
+        raise VerificationError("Snapshot runtime directory must not be a symlink")
+    runtime.mkdir(mode=0o700, exist_ok=True)
     for name in ("controller-mcp.env", "controller-webhook.env", "ngrok.env"):
         (runtime / name).touch(mode=0o600, exist_ok=False)
     pytest_step(
