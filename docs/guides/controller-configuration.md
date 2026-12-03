@@ -1,0 +1,175 @@
+# Controller configuration foundation
+
+R2-CLEAN-08B adds `AppConfig.from_yaml(text, mode="ci" | "dispatch")` as a
+nonsecret configuration contract. The current CLI still consumes its existing
+JSON configuration and explicit environment settings. YAML does not become an
+active Controller input until the separately approved 08C cutover.
+
+The parser uses one safe YAML loader. It rejects unknown fields, duplicate keys,
+unsupported versions, arbitrary tags, aliases, recursive structures, inline credentials,
+invalid types and invalid references needed by the selected mode. Errors expose
+no input values or YAML snippets. Settings and their nested sequences are immutable.
+No secret environment inputs, files, Docker metadata or providers are read
+or initialized during parsing. CI may retain the inherited sandbox path default
+using HOME. This method accepts text; callers own file IO.
+
+YAML owns nonsecret settings. Secrets belong only in explicitly injected process
+environment or referenced secret files/credential volumes. `database.env` is fixed
+to `PG_RUNTIME_DSN`; its value must later pass the existing AppConfig DSN validator.
+App credential `env` names reference environment variables containing key-file
+paths, never inline keys. There is no implicit `.env` loading or arbitrary
+environment override of YAML. Existing `from_env()` behavior remains unchanged.
+A future consumer must reject conflicting sources and missing selected-mode
+secret inputs before side effects; this foundation does not resolve those inputs.
+
+CI requires version, system, database, CI settings and its read-only Controller
+identity/App credential reference. It does not require Dispatch, agent definitions,
+Worker credentials, trusted Git images or Docker. Supplied definitions are always
+schema-checked for shape, unique IDs and conflicting identities/credential sources;
+only the selected mode's references are resolved. Dispatch independently requires
+its own Controller reference and gate setting, an explicit Worker identity, trusted Git image and a dev/code role linked to an
+agent with its own `identity_ref` and runtime credential reference. The selected
+agent identity must equal `dispatch.worker_identity`; that identity must have
+Worker access and a GitHub App credential reference. Other agents can declare
+distinct Worker identities without being selected or activated. Identity IDs,
+installations, slugs, bot IDs and credential references must be separate. Roles/providers outside that
+selection are inert definitions. No role, provider or model is activated here;
+existing runtime admission remains authoritative and execution remains explicit
+dev/code only.
+
+Credential volumes must use `agent-workflow-codex-auth-<suffix>` names and the
+`codex-auth` purpose. These are reference grammar checks only. Runtime admission
+still verifies actual Docker volume labels, ownership and contents. Image pins
+must be full lowercase `sha256:` IDs and selected agent/trusted Git pins must
+differ. Paths use canonical absolute POSIX syntax without traversal, shell/env
+expansion, backslashes or mount syntax; this is not filesystem admission.
+
+The complete nonsecret example below uses placeholder identities, models and
+image digests, not approved operational values. Replace them through operator
+review before any future use. A standalone `.runtime` YAML example is deferred
+to 08C because the dedicated Coder publication helper prohibits `.runtime` paths.
+
+```yaml
+version: 1
+sandbox_state_dir: /var/lib/agent-workflow/sandbox-fences
+system:
+  repository: builacviet/agent-workflow
+  scratch: /srv/agent-workflow/scratch
+database:
+  env: PG_RUNTIME_DSN
+trusted_git:
+  image: sha256:1111111111111111111111111111111111111111111111111111111111111111
+ci:
+  controller_identity: controller
+  gate_required: true
+identities:
+  - id: controller
+    app_id: 1001
+    installation_id: 2001
+    app_slug: example-controller
+    bot_id: 3001
+    credential: controller-key
+    access: read-only
+  - id: worker
+    app_id: 1002
+    installation_id: 2002
+    app_slug: example-worker
+    bot_id: 3002
+    credential: worker-key
+    access: worker
+credentials:
+  - id: controller-key
+    kind: github-app
+    env: EXAMPLE_CONTROLLER_KEY_FILE
+  - id: worker-key
+    kind: github-app
+    env: EXAMPLE_WORKER_KEY_FILE
+  - id: agent-auth
+    kind: agent-auth
+    volume: agent-workflow-codex-auth-example
+    purpose: codex-auth
+agents:
+  - id: coder
+    identity_ref: worker
+    runtime: codex
+    provider: openai
+    model: operator-selected-model
+    effort: medium
+    image: sha256:2222222222222222222222222222222222222222222222222222222222222222
+    credential: agent-auth
+roles:
+  - id: dev
+    phase: code
+    agent: coder
+    role_instructions: docs/conventions/engineering-standards.md
+    phase_instructions: docs/tasks/TASK-001.md
+dispatch:
+  controller_identity: controller
+  gate_required: true
+  worker_identity: worker
+  role: dev
+  phase: code
+  timeout_seconds: 1800
+  seccomp_profile: /etc/agent-workflow/coder-seccomp.json
+  seccomp_sha256: "3333333333333333333333333333333333333333333333333333333333333333"
+  tasks:
+    - id: EXAMPLE-001
+      worktree: /srv/agent-workflow/worktrees/example-001
+      write_paths:
+        - src
+        - docs
+      handoff_path: docs/handoff.md
+```
+
+For a CI-only document, omit `sandbox_state_dir`, `trusted_git`, `agents`,
+`roles`, `dispatch`, the Worker identity and both Worker/agent credential definitions. No environment
+values are needed to validate either document. YAML's built-in booleans must be
+used for bool fields; numeric IDs must be integers, not strings or booleans.
+
+For Dispatch-only validation, omit `ci`; the explicit `dispatch` Controller
+reference and gate setting apply. Missing or invalid references in the selected
+section fail; unselected mode references are not resolved. Supplied sections
+still undergo strict schema validation.
+
+Each role/phase binding carries `role_instructions` and `phase_instructions`:
+canonical relative `.md` references within the version-controlled repository.
+The `(id, phase)` pair is unique; bindings for the same role must agree on the
+role instruction reference and may select distinct phase instructions and agents.
+The example references existing tracked Markdown only to illustrate the contract;
+operators must select approved role/phase instructions before any later cutover.
+The parser does not read instructions, verify Git tracking, resolve symlinks or
+activate a phase. Instruction content and routing remain outside this slice.
+
+Dispatch requires a nonempty explicit task allowlist (`dispatch.tasks`). Each task
+has a unique ID and canonical absolute worktree plus nonempty relative
+`write_paths` and a relative `handoff_path`. Repository references reject traversal,
+absolute/drive/mount syntax, protected credential/control directories and files,
+Windows device names, empty components and secret-file extensions. Duplicate task
+IDs, worktrees and write paths fail validation. This is lexical validation only;
+existing Worker admission still checks linked Git worktrees, canonical physical
+paths, links, independent paths and authorization before execution.
+
+`dispatch.seccomp_profile` and `dispatch.seccomp_sha256` are explicit absolute
+profile and lowercase 64-character digest references. Parsing never reads or
+hashes the profile. Existing runtime validation still requires an independent,
+non-symlink file and a matching digest. Placeholder digests do not pass admission.
+
+`sandbox_state_dir` remains the existing AppConfig field, with no second sandbox
+setting under system or Dispatch. YAML Dispatch requires it explicitly, rather
+than using the legacy default. Parsing checks absolute path syntax only; the
+existing `validate_sandbox_state_dir` preflight still owns durable local storage,
+permissions, links and physical path checks at composition/runtime admission.
+Legacy `from_env()` retains `WFC_SANDBOX_STATE_DIR` and its existing validation
+and default. CI-only YAML needs neither task, seccomp nor sandbox settings.
+
+Gate precedence is explicit: `from_yaml(..., mode=...)` projects only that mode's
+`gate_required` into `AppConfig.ci_gate_required`; an unselected section cannot
+override it. `from_env()` continues to use `WFC_CI_GATE_REQUIRED` (default `1`),
+and YAML parsing never merges that environment flag. These are separate current
+entrypoints, with no new environment override or YAML consumer in 08B. Shared
+review policy remains authoritative: `CI_REPAIR_HANDOFF` always requires
+successful exact-HEAD CI even when the configuration flag is false. Dispatch
+composition still mandates CI tracking (`require_ci_tracking=True`) regardless
+of this flag. Configuration cannot disable either rule. Any consumer cutover
+must preserve those rules and reject conflicting configuration sources; 08B
+changes neither review gating nor runtime admission.
