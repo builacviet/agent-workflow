@@ -456,21 +456,25 @@ def test_dispatch_identity_rejects_invalid_values(values):
 
 def test_workspace_uses_claim_identity_and_rejects_changed_config(tmp_path):
     from agent_workflow.application.exceptions import RuntimeContractError
+    from agent_workflow.infrastructure.config.resolved_controller import (
+        WorkerSettings,
+        WorkerTaskSettings,
+    )
     from agent_workflow.infrastructure.runtime.workspace import RuntimeWorkspace
 
-    config = {
-        "tasks": {
-            "TASK": {
-                "worktree": str(tmp_path),
-                "write_paths": ["src"],
-                "handoff_path": "handoff.md",
-            }
+    config = WorkerSettings(
+        tasks={
+            "TASK": WorkerTaskSettings(
+                worktree=str(tmp_path),
+                write_paths=("src",),
+                handoff_path="handoff.md",
+            )
         },
-        "app_id": 1,
-        "installation_id": 2,
-        "app_slug": "fixture-app",
-        "bot_id": 123,
-    }
+        app_id=1,
+        installation_id=2,
+        app_slug="fixture-app",
+        bot_id=123,
+    )
     workspace = RuntimeWorkspace(config)
     stage, envelope = workspace.prepare_stage(CLAIM, CONTEXT)
     assert (
@@ -480,6 +484,6 @@ def test_workspace_uses_claim_identity_and_rejects_changed_config(tmp_path):
         envelope["bot_id"],
     ) == (1, 2, "fixture-app", 123)
     assert stage.exists()
-    config["app_id"] = 4
+    mismatched = RuntimeWorkspace(config.model_copy(update={"app_id": 4}))
     with pytest.raises(RuntimeContractError, match="differs from claim"):
-        workspace.prepare_stage(CLAIM, CONTEXT)
+        mismatched.prepare_stage(CLAIM, CONTEXT)
