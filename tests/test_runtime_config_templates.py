@@ -25,10 +25,9 @@ def test_v1_controller_stack_auth0_template_is_single_source() -> None:
 def test_active_runtime_templates_have_documented_owners() -> None:
     inventory = (RUNTIME / "README.md").read_text(encoding="utf-8")
     for path in (
-        "controller-ci.json.example",
+        "agent-workflow.yaml.example",
         "controller-mcp.env.example",
         "controller-webhook.env.example",
-        "controller.json.example",
         "ngrok.env.example",
     ):
         assert (RUNTIME / path).is_file()
@@ -42,6 +41,25 @@ def test_active_runtime_templates_have_documented_owners() -> None:
     for service in ("mcp:", "webhook:", "router:", "ngrok:"):
         assert service in body
     assert not (ROOT / "compose.controller.yaml").exists()
+
+
+def test_controller_yaml_example_matches_guide_and_retires_json():
+    import yaml
+
+    from agent_workflow.app_config import AppConfig
+
+    text = (RUNTIME / "agent-workflow.yaml.example").read_text(encoding="utf-8")
+    guide = (ROOT / "docs/guides/controller-configuration.md").read_text(
+        encoding="utf-8"
+    )
+    documented = guide.split("```yaml\n", 1)[1].split("```", 1)[0]
+    assert yaml.safe_load(text) == yaml.safe_load(documented)
+    for mode in ("ci", "dispatch"):
+        assert AppConfig.from_yaml(text, mode=mode).version == 1
+    assert not (RUNTIME / "controller.json.example").exists()
+    assert not (RUNTIME / "controller-ci.json.example").exists()
+    inventory = (RUNTIME / "README.md").read_text(encoding="utf-8")
+    assert "agent-workflow.yaml" in inventory
 
 
 def test_nginx_dynamic_service_dns_preserves_routes() -> None:

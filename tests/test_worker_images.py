@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from test_worker_config import worker_settings
 
 from agent_workflow.application.dispatch.ports import DispatchClaim
 from agent_workflow.application.exceptions import (
@@ -101,7 +102,7 @@ def test_retired_image_and_router_are_absent():
     assert "CodexCLIPlugin(" not in source
     composition = (ROOT / "src/agent_workflow/composition/dispatch_deps.py").read_text()
     assert composition.count("CodexCLIPlugin(") == 1
-    assert 'CodexCLIPlugin(config.get("agent_runtime_image_id"))' in composition
+    assert "CodexCLIPlugin(config.agent_runtime_image_id)" in composition
 
 
 @pytest.mark.parametrize(
@@ -119,7 +120,7 @@ def test_retired_image_and_router_are_absent():
 def test_pin_config_fails_closed(change):
     config = PINS | change if change else {"image": "old:tag"}
     with pytest.raises(InvalidApplicationRequestError):
-        validate_image_ids(config)
+        validate_image_ids(worker_settings(config))
 
 
 def test_registry_requires_builtin_pin_and_composition_injects_it():
@@ -177,7 +178,10 @@ def host(tmp_path, monkeypatch):
         "seccomp_sha256": hashlib.sha256(b"{}").hexdigest(),
     }
     runtime = docker_runtime.DockerRuntime(
-        config, dispatch=Mock(), leadership_guard=lambda: True, sandbox=manager
+        worker_settings(config),
+        dispatch=Mock(),
+        leadership_guard=lambda: True,
+        sandbox=manager,
     )
     claim = DispatchClaim(
         "a" * 32,
@@ -200,7 +204,7 @@ def test_fixed_stage_routing_and_bounds(host, tmp_path, mode):
         mode,
         json.dumps(
             {
-                key: runtime.config[key]
+                key: getattr(runtime.config, key)
                 for key in ("app_id", "installation_id", "app_slug", "bot_id")
             }
         ),
@@ -335,8 +339,10 @@ def test_missing_image_rejected_before_sensitive_mount_access(host, tmp_path, mo
     runtime, claim, launch, local, commands = host
     local.side_effect = RuntimeAdmissionError("image missing")
     # Invalid paths/volume would fail if credential preparation were entered.
-    runtime.config["pem"] = "/missing/synthetic.pem"
-    runtime.config["codex_auth_volume"] = "unapproved"
+    runtime.config = runtime.config.model_copy(update={"pem": "/missing/synthetic.pem"})
+    runtime.config = runtime.config.model_copy(
+        update={"codex_auth_volume": "unapproved"}
+    )
     with pytest.raises(RuntimeAdmissionError, match="image missing"):
         runtime._docker_bound(claim, tmp_path, mode, "", None)
     assert commands == []
@@ -398,7 +404,8 @@ def test_builtin_plan_rejected_at_fixed_stage_boundary(host, tmp_path, command, 
 @pytest.mark.parametrize("mode", ["test", "probe"])
 def test_custom_runtime_selection_retains_fixed_test_probe_image(host, tmp_path, mode):
     runtime, claim, launch, _, _ = host
-    runtime.config.update(runtime="custom", runtime_image="custom:approved")
+    runtime.config = runtime.config.model_copy(update={"runtime": "custom"})
+    runtime._fixture_runtime_image = "custom:approved"
     runtime._docker_bound(claim, tmp_path, mode, "", None)
     args = launch.call_args.args[0]
     assert args[-2:] == [RUNTIME, mode]
@@ -415,7 +422,7 @@ def test_code_requires_exact_existing_credential_metadata(
     host, tmp_path, monkeypatch, name, fault
 ):
     runtime, claim, launch, _, _ = host
-    runtime.config["codex_auth_volume"] = name
+    runtime.config = runtime.config.model_copy(update={"codex_auth_volume": name})
     metadata = {
         "Name": name,
         "Driver": "local",
@@ -462,7 +469,7 @@ def test_code_requires_exact_existing_credential_metadata(
 )
 def test_invalid_volume_name_rejected_before_inspect_or_launch(host, tmp_path, name):
     runtime, claim, launch, _, commands = host
-    runtime.config["codex_auth_volume"] = name
+    runtime.config = runtime.config.model_copy(update={"codex_auth_volume": name})
     with pytest.raises(RuntimeAdmissionError, match="volume name"):
         runtime._docker_bound(
             claim,

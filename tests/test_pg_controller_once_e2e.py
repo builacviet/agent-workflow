@@ -18,6 +18,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session
 from test_agent_runtime import assignment_for
 from test_pg_worker_wiring import _bind_dependencies, compose_postgres_controller
+from test_worker_config import controller_settings, worker_settings, yaml_document
 
 from agent_workflow.app_config import AppConfig
 from agent_workflow.application.dispatch.ports import DispatchClaim
@@ -121,7 +122,7 @@ def config(tmp_path, monkeypatch):
         "scratch": str(tmp_path / "scratch"),
         "seccomp_profile": str(profile),
         "seccomp_sha256": hashlib.sha256(b"{}").hexdigest(),
-        "codex_auth_volume": "techlead-review-poc_codex_auth",
+        "codex_auth_volume": "agent-workflow-codex-auth-fixture",
         "trusted_git_image_id": "sha256:" + "1" * 64,
         "agent_runtime_image_id": "sha256:" + "2" * 64,
         "model": "gpt-6-luna",
@@ -130,22 +131,28 @@ def config(tmp_path, monkeypatch):
 
 def run_dispatch(config, app_config):
     return dispatch_cli.run_dispatch_pass(
-        config, app_config, compose=dispatch_deps.compose_dispatch_execution
+        controller_settings(config, app_config),
+        compose=dispatch_deps.compose_dispatch_execution,
     ).worker_completed
 
 
 def test_pg_once_cli_routes_without_sqlite(config, tmp_path, monkeypatch, capsys):
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps(config))
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml_document(config))
+    monkeypatch.delenv("WFC_SANDBOX_STATE_DIR", raising=False)
+    monkeypatch.setenv(
+        "EXAMPLE_CONTROLLER_KEY_FILE", config["controller_github_app"]["pem"]
+    )
+    monkeypatch.setenv("EXAMPLE_WORKER_KEY_FILE", config["pem"])
     monkeypatch.setenv("PG_RUNTIME_DSN", DSN)
     monkeypatch.setattr(sys, "argv", ["controller", str(path), "--once"])
     monkeypatch.setattr(sqlite3, "connect", forbidden)
     execute = Mock(return_value=False)
 
     @contextmanager
-    def compose(settings, app_config):
-        assert settings == config
-        assert app_config.pg_runtime_dsn == DSN
+    def compose(settings):
+        assert set(settings.worker.tasks) == set(config["tasks"])
+        assert settings.app_config.pg_runtime_dsn == DSN
         yield SimpleNamespace(execute=execute)
 
     monkeypatch.setattr(dispatch_deps, "compose_dispatch_execution", compose)
@@ -338,7 +345,8 @@ def test_invalid_explicit_sandbox_path_fails_before_resources(config, monkeypatc
 def test_pg_validation_never_inspects_sqlite_database(config):
     config["database"] = object()
     dispatch_deps.validate_dispatch_worker_config(
-        config, RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),))
+        worker_settings(config),
+        RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),)),
     )
 
 
@@ -458,7 +466,7 @@ def test_single_factory_lazy_worker_and_terminal_order(
     def compose(cfg, dispatch, leadership, leadership_guard, *, app_config):
         assert app_config is app
         assert dispatch is deps.dispatch and leadership is deps.leadership
-        assert cfg is config
+        assert cfg == worker_settings(config)
         leadership_guard()
         events.append("compose_worker")
 
@@ -798,7 +806,14 @@ def test_pg_once_runs_native_dev_stages(
         if args[:3] == ["docker", "volume", "inspect"]:
             assert args == ["docker", "volume", "inspect", volume]
             return json.dumps(
-                [{"Name": volume, "Driver": "local", "Options": None}]
+                [
+                    {
+                        "Name": volume,
+                        "Driver": "local",
+                        "Options": None,
+                        "Labels": {"org.agent-workflow.credential": "codex"},
+                    }
+                ]
             ).encode()
         else:
             assert args[:-1] == ["docker", "container", "ls", "-aq", "--filter"]
@@ -920,8 +935,14 @@ def test_pg_once_runs_native_dev_stages(
         session.commit.assert_not_called()
         transaction.commit.assert_not_called()
     else:
-        config_file = tmp_path / "controller.json"
-        config_file.write_text(json.dumps(config))
+        config_file = tmp_path / "controller.yaml"
+        config_file.write_text(yaml_document(config))
+        monkeypatch.delenv("WFC_SANDBOX_STATE_DIR", raising=False)
+        monkeypatch.delenv("WFC_CI_GATE_REQUIRED", raising=False)
+        monkeypatch.setenv(
+            "EXAMPLE_CONTROLLER_KEY_FILE", config["controller_github_app"]["pem"]
+        )
+        monkeypatch.setenv("EXAMPLE_WORKER_KEY_FILE", config["pem"])
         monkeypatch.setenv("PG_RUNTIME_DSN", DSN)
         monkeypatch.setattr(sys, "argv", ["controller", str(config_file), "--once"])
         runpy.run_module(PG_CONTROLLER, run_name="__main__")
@@ -1012,7 +1033,8 @@ def test_controller_preflight_does_not_construct_publication_client_or_authentic
     validate = Mock(wraps=worker_config.validate_worker_app_credentials)
     monkeypatch.setattr(worker_config, "validate_worker_app_credentials", validate)
     worker_config.validate_dispatch_worker_config(
-        config, RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),))
+        worker_settings(config),
+        RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),)),
     )
     validate.assert_called_once_with(1, 2, Path(config["pem"]), "fixture-app", 123)
 
@@ -1103,12 +1125,14 @@ def test_controller_preserves_credential_path_separation_and_error_mapping(
     }
     if controller_only_allowed:
         dispatch_deps.validate_dispatch_worker_config(
-            config, RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),))
+            worker_settings(config),
+            RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),)),
         )
     else:
         with pytest.raises(InvalidApplicationRequestError) as error:
             dispatch_deps.validate_dispatch_worker_config(
-                config, RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),))
+                worker_settings(config),
+                RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),)),
             )
         assert str(error.value) == "invalid PostgreSQL dispatch Worker configuration"
         assert error.value.__suppress_context__

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from test_worker_config import ci_settings
 
 from agent_workflow.app_config import AppConfig
 from agent_workflow.application.exceptions import (
@@ -157,9 +158,9 @@ def test_terminal_boundary_maps_errors_safely_and_resets_scope(
     use_case.execute.side_effect = fail_with_correlation
 
     @contextmanager
-    def compose(config, app_config):
-        assert config == {}
-        assert app_config.pg_runtime_dsn.startswith("postgresql+psycopg://")
+    def compose(config):
+        assert config.worker is None
+        assert config.app_config.pg_runtime_dsn.startswith("postgresql+psycopg://")
         yield use_case
 
     logger = logging.getLogger("agent_workflow.interfaces.cli.ci_controller")
@@ -171,7 +172,7 @@ def test_terminal_boundary_maps_errors_safely_and_resets_scope(
             dispatch_once=False,
             acknowledge=None,
             reconciled=False,
-            prepare=lambda: ({}, AppConfig.from_env()),
+            prepare=lambda: ci_settings({}, AppConfig.from_env()),
             compose=compose,
             log_scope=ci_log_scope,
         )
@@ -204,7 +205,7 @@ def test_terminal_boundary_handles_watch_interrupt_without_retry(
     use_case.execute.side_effect = KeyboardInterrupt()
 
     @contextmanager
-    def compose(config, app_config):
+    def compose(config):
         yield use_case
 
     with pytest.raises(SystemExit) as error:
@@ -214,7 +215,7 @@ def test_terminal_boundary_handles_watch_interrupt_without_retry(
             dispatch_once=False,
             acknowledge=None,
             reconciled=False,
-            prepare=lambda: ({}, AppConfig.from_env()),
+            prepare=lambda: ci_settings({}, AppConfig.from_env()),
             compose=compose,
             log_scope=ci_log_scope,
         )
@@ -234,7 +235,7 @@ def test_terminal_boundary_does_not_report_success_when_composition_close_fails(
     )
 
     @contextmanager
-    def compose(config, app_config):
+    def compose(config):
         yield SimpleNamespace(
             execute=Mock(return_value=(SimpleNamespace(verdict="SUCCESS"),))
         )
@@ -247,7 +248,7 @@ def test_terminal_boundary_does_not_report_success_when_composition_close_fails(
             dispatch_once=False,
             acknowledge=None,
             reconciled=False,
-            prepare=lambda: ({}, AppConfig.from_env()),
+            prepare=lambda: ci_settings({}, AppConfig.from_env()),
             compose=compose,
             log_scope=ci_log_scope,
         )
@@ -267,7 +268,7 @@ def test_terminal_boundary_reports_one_shot_success_after_composition_closes(
     events = []
 
     @contextmanager
-    def compose(config, app_config):
+    def compose(config):
         events.append("opened")
         yield SimpleNamespace(
             execute=Mock(return_value=(SimpleNamespace(verdict="SUCCESS"),))
@@ -283,7 +284,7 @@ def test_terminal_boundary_reports_one_shot_success_after_composition_closes(
         dispatch_once=False,
         acknowledge=None,
         reconciled=False,
-        prepare=lambda: ({}, AppConfig.from_env()),
+        prepare=lambda: ci_settings({}, AppConfig.from_env()),
         compose=compose,
         log_scope=ci_log_scope,
     )
@@ -338,7 +339,7 @@ def test_terminal_boundary_maps_compose_entry_valueerror_as_configuration(
         def __exit__(self, *_args):
             pytest.fail("failed composition entry must not be exited")
 
-    def compose(_config, _app_config):
+    def compose(_config):
         return InvalidComposition()
 
     with pytest.raises(SystemExit) as error:
@@ -348,7 +349,7 @@ def test_terminal_boundary_maps_compose_entry_valueerror_as_configuration(
             dispatch_once=False,
             acknowledge=None,
             reconciled=False,
-            prepare=lambda: ({}, AppConfig.from_env()),
+            prepare=lambda: ci_settings({}, AppConfig.from_env()),
             compose=compose,
             log_scope=ci_log_scope,
         )

@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from test_worker_config import controller_settings
 
 from agent_workflow.app_config import AppConfig
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
@@ -23,7 +24,9 @@ def command(monkeypatch, tmp_path):
         "once": True,
         "acknowledge": None,
         "reconciled": False,
-        "prepare": lambda: {"tasks": {"T": {}}, "timeout_seconds": 60},
+        "prepare": lambda: controller_settings(
+            {"tasks": {"T": {}}, "timeout_seconds": 60}, AppConfig(pg_runtime_dsn=DSN)
+        ),
     }
 
 
@@ -32,9 +35,11 @@ def test_command_reports_only_after_resources_close(command, capsys, completed):
     execute = Mock(return_value=completed)
 
     @contextmanager
-    def compose(config, app_config):
+    def compose(config):
+        app_config = config.app_config
         assert app_config.pg_runtime_dsn == DSN
-        assert config == {"tasks": {"T": {}}, "timeout_seconds": 60}
+        assert set(config.worker.tasks) == {"T"}
+        assert config.worker.timeout_seconds == 60
         yield execute_use_case
         execute.assert_called_once_with({"T"}, 60)
         assert capsys.readouterr().out == ""
@@ -54,11 +59,14 @@ def test_pass_builds_typed_response_and_preserves_exact_allowlist():
     execute_use_case.execute.return_value = True
 
     @contextmanager
-    def compose(_config, _app_config):
+    def compose(_config):
         yield execute_use_case
 
     result = cli.run_dispatch_pass(
-        {"tasks": {"CaseSensitive": {}}}, AppConfig(pg_runtime_dsn=DSN), compose=compose
+        controller_settings(
+            {"tasks": {"CaseSensitive": {}}}, AppConfig(pg_runtime_dsn=DSN)
+        ),
+        compose=compose,
     )
     execute_use_case.execute.assert_called_once_with({"CaseSensitive"}, 1800)
     assert result == cli.DispatchRunResponse(worker_completed=True)
@@ -83,7 +91,17 @@ def test_invalid_request_skips_composition(command, config, capsys):
     compose = Mock()
     with pytest.raises(SystemExit) as failure:
         cli.run_dispatch_command(
-            **(command | {"prepare": lambda: config}), compose=compose
+            **(
+                command
+                | {
+                    "prepare": lambda: (
+                        controller_settings(config, AppConfig(pg_runtime_dsn=DSN))
+                        if isinstance(config, dict)
+                        else config
+                    )
+                }
+            ),
+            compose=compose,
         )
     assert failure.value.code == 1
     compose.assert_not_called()
@@ -123,7 +141,7 @@ def test_command_sanitizes_failures_and_omits_success(command, capsys, phase):
         execute.side_effect = KeyboardInterrupt(secret)
 
     @contextmanager
-    def compose(_config, _app_config):
+    def compose(_config):
         if phase == "enter":
             raise InvalidApplicationRequestError(secret)
         try:

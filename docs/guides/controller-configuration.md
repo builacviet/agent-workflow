@@ -1,9 +1,17 @@
-# Controller configuration foundation
+# Controller YAML configuration
 
-R2-CLEAN-08B adds `AppConfig.from_yaml(text, mode="ci" | "dispatch")` as a
-nonsecret configuration contract. The current CLI still consumes its existing
-JSON configuration and explicit environment settings. YAML does not become an
-active Controller input until the separately approved 08C cutover.
+The Controller CLI consumes one canonical YAML document through `AppConfig`.
+Select exactly one mode; CI and Dispatch resolve their references independently:
+
+```sh
+python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --ci-once
+python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --ci-watch
+python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --once
+```
+
+Copy the tracked `.runtime/agent-workflow.yaml.example` and review its placeholders
+before use. JSON Controller configuration is rejected. Worker request/result JSON
+and task specifications retain their existing contracts.
 
 The parser uses one safe YAML loader. It rejects unknown fields, duplicate keys,
 unsupported versions, arbitrary tags, aliases, recursive structures, inline credentials,
@@ -15,12 +23,17 @@ using HOME. This method accepts text; callers own file IO.
 
 YAML owns nonsecret settings. Secrets belong only in explicitly injected process
 environment or referenced secret files/credential volumes. `database.env` is fixed
-to `PG_RUNTIME_DSN`; its value must later pass the existing AppConfig DSN validator.
+to `PG_RUNTIME_DSN`; its value must pass the existing AppConfig DSN validator.
 App credential `env` names reference environment variables containing key-file
 paths, never inline keys. There is no implicit `.env` loading or arbitrary
 environment override of YAML. Existing `from_env()` behavior remains unchanged.
-A future consumer must reject conflicting sources and missing selected-mode
-secret inputs before side effects; this foundation does not resolve those inputs.
+The CLI rejects missing selected-mode environment references and conflicting
+`WFC_CI_GATE_REQUIRED` or `WFC_SANDBOX_STATE_DIR` overrides before resources open.
+It resolves only `PG_RUNTIME_DSN` and the selected credential key-file variables.
+Unset the legacy overrides for YAML commands; unrelated MCP/admin/webhook
+`AppConfig.from_env()` callers retain their existing behavior. Key-file references
+are explicit absolute existing PEM paths; Dispatch additionally retains all
+physical Worker admission checks. No `.env` is loaded.
 
 CI requires version, system, database, CI settings and its read-only Controller
 identity/App credential reference. It does not require Dispatch, agent definitions,
@@ -46,8 +59,7 @@ expansion, backslashes or mount syntax; this is not filesystem admission.
 
 The complete nonsecret example below uses placeholder identities, models and
 image digests, not approved operational values. Replace them through operator
-review before any future use. A standalone `.runtime` YAML example is deferred
-to 08C because the dedicated Coder publication helper prohibits `.runtime` paths.
+review before use. The tracked YAML example has the same schema as this guide.
 
 ```yaml
 version: 1
@@ -136,7 +148,7 @@ canonical relative `.md` references within the version-controlled repository.
 The `(id, phase)` pair is unique; bindings for the same role must agree on the
 role instruction reference and may select distinct phase instructions and agents.
 The example references existing tracked Markdown only to illustrate the contract;
-operators must select approved role/phase instructions before any later cutover.
+operators must select approved role/phase instructions before execution.
 The parser does not read instructions, verify Git tracking, resolve symlinks or
 activate a phase. Instruction content and routing remain outside this slice.
 
@@ -165,11 +177,9 @@ and default. CI-only YAML needs neither task, seccomp nor sandbox settings.
 Gate precedence is explicit: `from_yaml(..., mode=...)` projects only that mode's
 `gate_required` into `AppConfig.ci_gate_required`; an unselected section cannot
 override it. `from_env()` continues to use `WFC_CI_GATE_REQUIRED` (default `1`),
-and YAML parsing never merges that environment flag. These are separate current
-entrypoints, with no new environment override or YAML consumer in 08B. Shared
+and YAML parsing never merges that environment flag. These are separate entrypoints; legacy environment overrides are rejected by
+the YAML CLI. Shared
 review policy remains authoritative: `CI_REPAIR_HANDOFF` always requires
 successful exact-HEAD CI even when the configuration flag is false. Dispatch
 composition still mandates CI tracking (`require_ci_tracking=True`) regardless
-of this flag. Configuration cannot disable either rule. Any consumer cutover
-must preserve those rules and reject conflicting configuration sources; 08B
-changes neither review gating nor runtime admission.
+of this flag. Configuration cannot disable either rule. The YAML cutover preserves these rules and existing runtime admission.

@@ -10,13 +10,11 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from enum import Enum, auto
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn
+from typing import NoReturn
 
+from agent_workflow.app_config import ResolvedControllerSettings
 from agent_workflow.interfaces.cli import ci_controller, dispatch_controller
 from agent_workflow.interfaces.cli.controller_config import read_controller_config
-
-if TYPE_CHECKING:
-    from agent_workflow.app_config import AppConfig
 
 
 class _Mode(Enum):
@@ -35,7 +33,6 @@ def run_controller_cli(
     *,
     compose_ci: ci_controller.ComposeCi,
     compose_dispatch: dispatch_controller.ComposeDispatch,
-    load_app_config: Callable[[], AppConfig],
     log_scope: Callable[[], AbstractContextManager[None]],
 ) -> None:
     parser = _ArgumentParser(
@@ -68,11 +65,10 @@ def run_controller_cli(
     mode: _Mode = args.mode
     config_path: Path = args.config
 
-    def prepare() -> object:
-        config = read_controller_config(config_path)
-        if isinstance(config, dict) and "database" in config:
-            raise ValueError("SQLite database settings are unsupported")
-        return config
+    def prepare() -> ResolvedControllerSettings:
+        return read_controller_config(
+            config_path, mode="dispatch" if mode is _Mode.DISPATCH else "ci"
+        )
 
     if mode is _Mode.DISPATCH:
         dispatch_controller.run_dispatch_command(
@@ -90,7 +86,7 @@ def run_controller_cli(
         dispatch_once=False,
         acknowledge=None,
         reconciled=False,
-        prepare=lambda: (prepare(), load_app_config()),
+        prepare=prepare,
         compose=compose_ci,
         log_scope=log_scope,
     )

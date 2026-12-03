@@ -7,7 +7,11 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import partial
 
-from agent_workflow.app_config import AppConfig
+from agent_workflow.app_config import (
+    AppConfig,
+    ResolvedControllerSettings,
+    WorkerSettings,
+)
 from agent_workflow.application.ci.use_cases.track_ci_task import TrackCiTaskUseCase
 from agent_workflow.application.dispatch.run_dispatch_pass import RunDispatchPassUseCase
 from agent_workflow.application.exceptions import (
@@ -53,16 +57,17 @@ from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
 
 @contextmanager
 def compose_dispatch_execution(
-    config: dict, app_config: AppConfig
+    settings: ResolvedControllerSettings,
 ) -> Iterator[RunDispatchPassUseCase]:
     """Preflight the trusted adapters and lend one factory to the use case."""
+    if type(settings) is not ResolvedControllerSettings or settings.worker is None:
+        raise TypeError("Dispatch requires typed selected-mode settings")
+    config, app_config = settings.worker, settings.app_config
     if type(app_config) is not AppConfig:
         raise TypeError("Dispatch requires explicit AppConfig")
     validate_sandbox_state_dir(app_config.sandbox_state_dir)
     try:
-        registry = RuntimeRegistry(
-            (CodexCLIPlugin(config.get("agent_runtime_image_id")),)
-        )
+        registry = RuntimeRegistry((CodexCLIPlugin(config.agent_runtime_image_id),))
     except RuntimeAdmissionError:
         raise InvalidApplicationRequestError(
             "invalid PostgreSQL dispatch Worker configuration"
@@ -75,7 +80,7 @@ def compose_dispatch_execution(
 
 
 def create_dispatch_use_case(
-    config: dict,
+    config: WorkerSettings,
     factory: PostgresFactory,
     *,
     registry: RuntimeRegistry,
@@ -84,10 +89,10 @@ def create_dispatch_use_case(
     if type(registry) is not RuntimeRegistry:
         raise TypeError("Dispatch requires the composed runtime registry")
     identity = DispatchIdentity(
-        config["app_id"],
-        config["installation_id"],
-        config["app_slug"],
-        config["bot_id"],
+        config.app_id,
+        config.installation_id,
+        config.app_slug,
+        config.bot_id,
     )
     if not isinstance(factory, PostgresFactory):
         raise TypeError("an opened PostgresFactory is required")
@@ -147,7 +152,7 @@ def create_dispatch_use_case(
 
 
 def _create_runtime_adapters(
-    config: dict,
+    config: WorkerSettings,
     factory: PostgresFactory,
     handoff_provider: PostgresHandoffProvider,
     expected_handoff_provider: PostgresHandoffProvider,

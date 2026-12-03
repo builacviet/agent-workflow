@@ -28,6 +28,7 @@ from agent_workflow.contracts.agent_runtime import (
 )
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.infrastructure.config.resolved_controller import WorkerSettings
 from agent_workflow.infrastructure.runtime import sandbox
 from agent_workflow.infrastructure.runtime.registry import runtime_spec_from_config
 from agent_workflow.infrastructure.runtime.sandbox import (
@@ -56,11 +57,12 @@ class DockerRuntime:
 
     def __init__(
         self,
-        config: dict,
+        config: WorkerSettings,
         *,
         dispatch: IDispatchLaunchState,
         leadership_guard: Callable[[], bool],
         sandbox: SandboxManager,
+        fixture_runtime_image: str | None = None,
     ) -> None:
         if (
             not callable(getattr(dispatch, "is_pre_launch", None))
@@ -74,7 +76,10 @@ class DockerRuntime:
                 "Worker requires injected dispatch, leadership and durable sandbox"
             )
         validate_sandbox_state_dir(sandbox._fence_dir)
+        if type(config) is not WorkerSettings:
+            raise TypeError("Worker requires typed settings")
         self.config = config
+        self._fixture_runtime_image = fixture_runtime_image
         self.dispatch = dispatch
         self.sandbox = sandbox
         self._leadership_guard = leadership_guard
@@ -87,10 +92,10 @@ class DockerRuntime:
 
     def validate_image(self, approved_image_id: str | None) -> None:
         _, runtime_image = validate_image_ids(self.config)
-        if self.config.get("runtime", "codex") == "codex":
+        if self.config.runtime == "codex":
             if approved_image_id != runtime_image:
                 raise RuntimeAdmissionError("built-in image differs from approved pin")
-        elif approved_image_id is None or not self.config.get("runtime_image"):
+        elif approved_image_id is None or not self._fixture_runtime_image:
             raise RuntimeAdmissionError(
                 "explicit sandbox image required for runtime plugin"
             )
@@ -162,7 +167,7 @@ class DockerRuntime:
             policy,
             dispatch_id=claim.dispatch_id,
             workspace=source,
-            image=self.config["runtime_image"],
+            image=self._fixture_runtime_image,
             approved_image_id=approved_image_id,
             command=plan.command,
             env=plan.env,
@@ -171,7 +176,7 @@ class DockerRuntime:
         return launch.output, launch.image_id
 
     def _validate_code_plan(self, plan: RuntimePlan | None) -> None:
-        if plan != RuntimePlan(("code",), (("WFC_CODEX_MODEL", self.config["model"]),)):
+        if plan != RuntimePlan(("code",), (("WFC_CODEX_MODEL", self.config.model),)):
             raise RuntimeContractError("built-in Codex plan differs from admission")
 
     @staticmethod
@@ -297,10 +302,10 @@ class DockerRuntime:
             "-i",
         ]
         if mode in {"code", "probe"}:
-            profile = Path(self.config["seccomp_profile"]).resolve(strict=True)
+            profile = Path(self.config.seccomp_profile).resolve(strict=True)
             if (
                 hashlib.sha256(profile.read_bytes()).hexdigest()
-                != self.config["seccomp_sha256"]
+                != self.config.seccomp_sha256
             ):
                 raise RuntimeContractError("seccomp profile changed")
             args += [
@@ -312,10 +317,10 @@ class DockerRuntime:
         if mode in {"prepare", "publish"}:
             try:
                 configured = DispatchIdentity(
-                    self.config["app_id"],
-                    self.config["installation_id"],
-                    self.config["app_slug"],
-                    self.config["bot_id"],
+                    self.config.app_id,
+                    self.config.installation_id,
+                    self.config.app_slug,
+                    self.config.bot_id,
                 )
                 envelope = json.loads(prompt)
                 bound = DispatchIdentity(
@@ -336,7 +341,7 @@ class DockerRuntime:
                 raise RuntimeContractError(
                     "trusted dispatch identity differs from claim"
                 )
-            key = Path(self.config["pem"]).resolve(strict=True)
+            key = Path(self.config.pem).resolve(strict=True)
             args += [
                 "--mount",
                 f"type=bind,src={key},dst=/run/.secret/coder-app.pem,readonly",
@@ -347,9 +352,7 @@ class DockerRuntime:
         if mode == "code":
             self._validate_code_plan(code_plan)
             try:
-                volume = validate_codex_auth_volume(
-                    self.config.get("codex_auth_volume")
-                )
+                volume = validate_codex_auth_volume(self.config.codex_auth_volume)
             except InvalidApplicationRequestError:
                 raise RuntimeAdmissionError(
                     "approved Codex auth volume name required"

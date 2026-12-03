@@ -16,6 +16,7 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
+from test_worker_config import worker_settings
 
 from agent_workflow import budget
 from agent_workflow.app_config import AppConfig
@@ -1316,7 +1317,7 @@ def test_runtime_state_is_independent_of_database_and_survives_restart(
     monkeypatch.setenv("WFC_SANDBOX_STATE_DIR", str(tmp_path / "ignored"))
     first_manager = SandboxManager(state)
     first = DockerRuntime(
-        {},
+        worker_settings({}),
         sandbox=first_manager,
         dispatch=Mock(),
         leadership_guard=lambda: True,
@@ -1328,7 +1329,7 @@ def test_runtime_state_is_independent_of_database_and_survives_restart(
     dsn = "postgresql://user:secret-password@localhost/database"
     second_manager = SandboxManager(state)
     second = DockerRuntime(
-        {"database": dsn},
+        worker_settings({"database": dsn}),
         sandbox=second_manager,
         dispatch=Mock(),
         leadership_guard=lambda: True,
@@ -1348,7 +1349,7 @@ def test_explicit_default_state_uses_stable_config_path(monkeypatch):
     monkeypatch.delenv("WFC_SANDBOX_STATE_DIR", raising=False)
     manager = SandboxManager(AppConfig.from_env({}).sandbox_state_dir)
     runtime = DockerRuntime(
-        {},
+        worker_settings({}),
         sandbox=manager,
         dispatch=Mock(),
         leadership_guard=lambda: True,

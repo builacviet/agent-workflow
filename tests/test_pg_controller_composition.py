@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
+from test_worker_config import worker_settings
 
 from agent_workflow.app_config import AppConfig
 from agent_workflow.application.ci.use_cases.acknowledge_ci_event import (
@@ -46,7 +47,10 @@ def _compose(factory, *, identity):
         "bot_id": identity.bot_id,
     }
     use_case = composition.create_dispatch_use_case(
-        config, factory, registry=RuntimeRegistry(()), app_config=AppConfig()
+        worker_settings(config),
+        factory,
+        registry=RuntimeRegistry(()),
+        app_config=AppConfig(),
     )
     execution = use_case._agent_execution
     return SimpleNamespace(
@@ -155,7 +159,10 @@ def test_dispatch_binds_actual_operations_to_runtime_factory():
         "bot_id": 123,
     }
     use_case = composition.create_dispatch_use_case(
-        config, factory, registry=RuntimeRegistry(()), app_config=AppConfig()
+        worker_settings(config),
+        factory,
+        registry=RuntimeRegistry(()),
+        app_config=AppConfig(),
     )
     execution = use_case._agent_execution
     args = execution._adapter_factory.args

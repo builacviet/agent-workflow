@@ -1,6 +1,7 @@
 """Runtime deadline and cleanup budget regressions."""
 
 import pytest
+from test_worker_config import worker_settings
 
 
 def test_cleanup_remains_available_after_deadline(monkeypatch, tmp_path):
@@ -21,7 +22,7 @@ def test_cleanup_remains_available_after_deadline(monkeypatch, tmp_path):
     from unittest.mock import Mock
 
     controller_runtime = runtime.DockerRuntime(
-        {},
+        worker_settings({}),
         dispatch=Mock(),
         leadership_guard=lambda: True,
         sandbox=sandbox.SandboxManager(tmp_path / "sandbox-fences"),
@@ -57,7 +58,7 @@ def test_docker_runtime_missing_image_is_an_admission_error(tmp_path):
     from agent_workflow.infrastructure.runtime.sandbox import SandboxManager
 
     runtime = DockerRuntime(
-        {},
+        worker_settings({}),
         dispatch=Mock(),
         leadership_guard=lambda: True,
         sandbox=SandboxManager(tmp_path / "sandbox-fences"),

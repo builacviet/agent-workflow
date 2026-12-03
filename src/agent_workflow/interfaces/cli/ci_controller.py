@@ -1,7 +1,6 @@
-"""Typed Presentation boundary for Controller CI one-shot and watch commands.
-
-The CLI owns argument interpretation, result display and retry scheduling.
-The injected Application use case performs the guarded reconciliation.
+"""Layer: Interfaces/CLI
+Responsibility: Present typed Controller CI one-shot and watch requests and responses.
+Dependencies: Application CI use case, canonical resolved settings and logging.
 """
 
 import argparse
@@ -13,7 +12,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass
 
-from agent_workflow.app_config import AppConfig
+from agent_workflow.app_config import ResolvedControllerSettings
 from agent_workflow.application.ci.use_cases.reconcile_ci import ReconcileCiUseCase
 from agent_workflow.application.exceptions import (
     ApplicationError,
@@ -40,7 +39,9 @@ class CiRunResponse:
     blocked_count: int
 
 
-ComposeCi = Callable[[dict, AppConfig], AbstractContextManager[ReconcileCiUseCase]]
+ComposeCi = Callable[
+    [ResolvedControllerSettings], AbstractContextManager[ReconcileCiUseCase]
+]
 sleep = time.sleep
 _LOGGER = logging.getLogger("agent_workflow.interfaces.cli.ci_controller")
 
@@ -105,7 +106,7 @@ def run_ci_command(
     dispatch_once: bool,
     acknowledge: str | None,
     reconciled: bool,
-    prepare: Callable[[], tuple[object, AppConfig]],
+    prepare: Callable[[], ResolvedControllerSettings],
     compose: ComposeCi,
     log_scope: Callable[[], AbstractContextManager[None]],
 ) -> None:
@@ -138,7 +139,7 @@ def run_ci_command(
                 )
 
             try:
-                config, app_config = prepare()
+                config = prepare()
             except (OSError, UnicodeError, ValueError, TypeError):
                 _finish_error(
                     mode,
@@ -146,7 +147,7 @@ def run_ci_command(
                     "CI configuration is invalid or unavailable.",
                     2,
                 )
-            if not isinstance(config, dict):
+            if not isinstance(config, ResolvedControllerSettings):
                 _finish_error(
                     mode,
                     "invalid_configuration",
@@ -157,7 +158,7 @@ def run_ci_command(
             try:
                 with ExitStack() as resources:
                     try:
-                        use_case = resources.enter_context(compose(config, app_config))
+                        use_case = resources.enter_context(compose(config))
                     except ValueError:
                         _finish_error(
                             mode,

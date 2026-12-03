@@ -614,7 +614,7 @@ def observe_stage(
     data = engine.inspect("container", name) if metadata is None else metadata
     trusted = mode in {"prepare", "publish"}
     key = "trusted_git" if trusted else "agent_runtime"
-    expected_image = runtime.config[key + "_image_id"]
+    expected_image = getattr(runtime.config, key + "_image_id")
     derived = engine.report["derived_images"].get(key) == expected_image
     entrypoint = (
         [
@@ -660,7 +660,7 @@ def observe_stage(
         require(
             mounts.get("/run/.secret/coder-app.pem", {}).get("RW") is False
             and mounts["/run/.secret/coder-app.pem"]["Source"]
-            == str(Path(runtime.config["pem"]).resolve()),
+            == str(Path(runtime.config.pem).resolve()),
             "PEM source or read-only policy differs",
         )
     if mode == "code":
@@ -743,6 +743,29 @@ def guard_dispatch(
             )
 
 
+def typed_worker_fixture(config):
+    from agent_workflow.infrastructure.config.resolved_controller import (
+        WorkerSettings,
+        WorkerTaskSettings,
+    )
+
+    return WorkerSettings(
+        **(
+            config
+            | {
+                "tasks": {
+                    task_id: WorkerTaskSettings(
+                        worktree=task["worktree"],
+                        write_paths=tuple(task["write_paths"]),
+                        handoff_path=task["handoff_path"],
+                    )
+                    for task_id, task in config.get("tasks", {}).items()
+                }
+            }
+        )
+    )
+
+
 def make_runtime(engine: Engine, config: dict, ledger, guard, state: Path):
     from agent_workflow.infrastructure.runtime.docker_runtime import DockerRuntime
     from agent_workflow.infrastructure.runtime.sandbox import SandboxManager
@@ -820,7 +843,10 @@ def make_runtime(engine: Engine, config: dict, ledger, guard, state: Path):
                     )
 
     return ObservedRuntime(
-        config, dispatch=ledger, leadership_guard=guard, sandbox=SandboxManager(state)
+        typed_worker_fixture(config),
+        dispatch=ledger,
+        leadership_guard=guard,
+        sandbox=SandboxManager(state),
     )
 
 
@@ -1049,7 +1075,7 @@ def run_cases(engine: Engine, config: dict, dsn: str, base: str):
             )
             service = AgentExecutionService(
                 adapter_factory=lambda guard: RuntimeAdapters(
-                    runtime, RuntimeWorkspace(config)
+                    runtime, RuntimeWorkspace(typed_worker_fixture(config))
                 ),
                 runtime_spec=lambda: RuntimeSpec("codex", "openai", "gpt-6.1-sol"),
                 registry=RuntimeRegistry(

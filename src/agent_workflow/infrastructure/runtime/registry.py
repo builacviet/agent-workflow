@@ -17,16 +17,13 @@ from agent_workflow.application.runtime.dtos import (
     WorkerResult,
 )
 from agent_workflow.application.runtime.ports import IAgentRuntimePlugin
+from agent_workflow.infrastructure.config.resolved_controller import WorkerSettings
 from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
 
 
-def runtime_spec_from_config(config: dict) -> RuntimeSpec:
+def runtime_spec_from_config(config: WorkerSettings) -> RuntimeSpec:
     """Resolve the current operator selection without executing an adapter."""
-    runtime = config.get("runtime", "codex")
-    provider = config.get(
-        "provider", CodexCLIPlugin.default_provider if runtime == "codex" else ""
-    )
-    return RuntimeSpec(runtime, provider, config["model"], config.get("effort"))
+    return RuntimeSpec(config.runtime, config.provider, config.model, config.effort)
 
 
 class RuntimeRegistry:

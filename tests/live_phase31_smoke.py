@@ -16,7 +16,7 @@ from unittest.mock import Mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from agent_workflow.app_config import AppConfig  # noqa: E402
+from agent_workflow.app_config import AppConfig, WorkerSettings  # noqa: E402
 from agent_workflow.application.dispatch.ports import DispatchClaim  # noqa: E402
 from agent_workflow.application.exceptions import RuntimeExecutionError  # noqa: E402
 from agent_workflow.domain.dispatch.identity import DispatchIdentity  # noqa: E402
@@ -66,12 +66,12 @@ def main() -> None:
     dispatch = Mock()
     dispatch.is_pre_launch.return_value = False
     runtime = DockerRuntime(
-        {
-            "trusted_git_image_id": args.trusted_git_image_id,
-            "agent_runtime_image_id": args.agent_runtime_image_id,
-            "seccomp_profile": str(profile),
-            "seccomp_sha256": hashlib.sha256(profile.read_bytes()).hexdigest(),
-        },
+        WorkerSettings(
+            trusted_git_image_id=args.trusted_git_image_id,
+            agent_runtime_image_id=args.agent_runtime_image_id,
+            seccomp_profile=str(profile),
+            seccomp_sha256=hashlib.sha256(profile.read_bytes()).hexdigest(),
+        ),
         dispatch=dispatch,
         leadership_guard=lambda: True,
         sandbox=SandboxManager(AppConfig.from_env().sandbox_state_dir),

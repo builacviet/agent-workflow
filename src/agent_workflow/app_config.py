@@ -30,7 +30,20 @@ from agent_workflow.infrastructure.config.controller_settings import (
     RoleSettings,
     SystemSettings,
     TrustedGitSettings,
+    absolute_path,
     validate_references,
+)
+from agent_workflow.infrastructure.config.resolved_controller import (
+    GitHubSettings as GitHubSettings,
+)
+from agent_workflow.infrastructure.config.resolved_controller import (
+    ResolvedControllerSettings as ResolvedControllerSettings,
+)
+from agent_workflow.infrastructure.config.resolved_controller import (
+    WorkerSettings as WorkerSettings,
+)
+from agent_workflow.infrastructure.config.resolved_controller import (
+    WorkerTaskSettings as WorkerTaskSettings,
 )
 from agent_workflow.infrastructure.config.yaml_loader import (
     ConfigurationError,
@@ -138,6 +151,12 @@ class AppConfig(BaseModel):
         if data.get("pg_runtime_dsn") is not None:
             validate_pg_runtime_dsn(data["pg_runtime_dsn"])
         super().__init__(**data)
+
+    def resolve_controller(
+        self, *, mode: Literal["ci", "dispatch"]
+    ) -> ResolvedControllerSettings:
+        """Resolve canonical YAML references at the Controller startup boundary."""
+        return resolve_controller_settings(self, mode=mode)
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "AppConfig":
@@ -263,3 +282,97 @@ class TechLeadGitHubConfig:
 class TechLeadNotionConfig:
     bot_id: str
     token_file: Path = field(repr=False)
+
+
+def resolve_controller_settings(
+    config: AppConfig,
+    *,
+    mode: Literal["ci", "dispatch"],
+    environ: Mapping[str, str] | None = None,
+) -> ResolvedControllerSettings:
+    """Resolve only selected secrets; never read keys, instructions or worker files."""
+    source = os.environ if environ is None else environ
+    try:
+        validate_references(
+            ci=config.ci,
+            dispatch=config.dispatch,
+            trusted_git=config.trusted_git,
+            identities=config.identities,
+            credentials=config.credentials,
+            agents=config.agents,
+            roles=config.roles,
+            mode=mode,
+        )
+        selected = config.ci if mode == "ci" else config.dispatch
+        if mode not in {"ci", "dispatch"} or selected is None:
+            raise ValueError
+        # These legacy overrides belong to from_env callers, never YAML commands.
+        if any(
+            key in source for key in ("WFC_CI_GATE_REQUIRED", "WFC_SANDBOX_STATE_DIR")
+        ):
+            raise ValueError
+        dsn = validate_pg_runtime_dsn(source["PG_RUNTIME_DSN"])
+        identities = {item.id: item for item in config.identities}
+        credentials = {item.id: item for item in config.credentials}
+
+        def github(identity: IdentitySettings) -> GitHubSettings:
+            credential = credentials[identity.credential]
+            path = absolute_path(source[credential.env])
+            if Path(path).suffix.lower() != ".pem" or not Path(path).is_file():
+                raise ValueError
+            return GitHubSettings(
+                app_id=identity.app_id,
+                installation_id=identity.installation_id,
+                app_slug=identity.app_slug,
+                bot_id=identity.bot_id,
+                pem=path,
+            )
+
+        controller = github(identities[selected.controller_identity])
+        app_config = config.model_copy(
+            update={"pg_runtime_dsn": dsn, "ci_gate_required": selected.gate_required}
+        )
+        worker = None
+        if mode == "dispatch":
+            dispatch = config.dispatch
+            role = next(
+                item
+                for item in config.roles
+                if (item.id, item.phase) == ("dev", "code")
+            )
+            agent = next(item for item in config.agents if item.id == role.agent)
+            worker_app = github(identities[dispatch.worker_identity])
+            worker = WorkerSettings(
+                repository=config.system.repository,
+                scratch=config.system.scratch,
+                app_id=worker_app.app_id,
+                installation_id=worker_app.installation_id,
+                app_slug=worker_app.app_slug,
+                bot_id=worker_app.bot_id,
+                pem=worker_app.pem,
+                controller_github_app=controller,
+                runtime=agent.runtime,
+                provider=agent.provider,
+                model=agent.model,
+                effort=agent.effort,
+                trusted_git_image_id=config.trusted_git.image,
+                agent_runtime_image_id=agent.image,
+                codex_auth_volume=credentials[agent.credential].volume,
+                seccomp_profile=dispatch.seccomp_profile,
+                seccomp_sha256=dispatch.seccomp_sha256,
+                timeout_seconds=dispatch.timeout_seconds,
+                tasks={
+                    task.id: WorkerTaskSettings(
+                        worktree=task.worktree,
+                        write_paths=task.write_paths,
+                        handoff_path=task.handoff_path,
+                    )
+                    for task in dispatch.tasks
+                },
+            )
+        return ResolvedControllerSettings(
+            app_config=app_config, controller=controller, worker=worker
+        )
+    except (KeyError, ValueError, TypeError, OSError, StopIteration):
+        pass
+    raise ConfigurationError("invalid Controller selected-mode configuration")

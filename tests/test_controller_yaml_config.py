@@ -551,3 +551,199 @@ def test_malformed_or_unsupported_yaml_tags_are_redacted(document, value, mode):
     assert str(caught.value) == "invalid Controller YAML configuration"
     assert caught.value.__context__ is None
     assert caught.value.__cause__ is None
+
+
+@pytest.fixture
+def selected_environment(document, tmp_path):
+    secret = tmp_path / ".secret"
+    secret.mkdir()
+    controller = secret / "controller.pem"
+    worker = secret / "worker.pem"
+    controller.write_text("synthetic unused controller key")
+    worker.write_text("synthetic unused worker key")
+    return {
+        "PG_RUNTIME_DSN": "postgresql+psycopg://user:synthetic@127.0.0.1/config_test",
+        "EXAMPLE_CONTROLLER_KEY_FILE": str(controller),
+        "EXAMPLE_WORKER_KEY_FILE": str(worker),
+    }
+
+
+@pytest.mark.parametrize("mode", ["ci", "dispatch"])
+def test_selected_resolution_is_typed_and_redacts_secrets(
+    document, selected_environment, mode
+):
+    from agent_workflow.app_config import resolve_controller_settings
+    from agent_workflow.infrastructure.config.resolved_controller import (
+        ResolvedControllerSettings,
+        WorkerSettings,
+    )
+
+    document["ci"]["gate_required"] = False
+    settings = resolve_controller_settings(
+        load(document, mode), mode=mode, environ=selected_environment
+    )
+    assert isinstance(settings, ResolvedControllerSettings)
+    assert settings.controller.app_id == document["identities"][0]["app_id"]
+    assert settings.app_config.ci_gate_required is (mode == "dispatch")
+    if mode == "dispatch":
+        assert isinstance(settings.worker, WorkerSettings)
+        assert settings.worker.app_id == document["identities"][1]["app_id"]
+        assert settings.worker.controller_github_app is settings.controller
+        assert settings.worker.tasks["EXAMPLE-001"].write_paths == ("src", "docs")
+        assert settings.worker.model == document["agents"][0]["model"]
+        with pytest.raises(TypeError):
+            settings.worker.tasks["OTHER"] = settings.worker.tasks["EXAMPLE-001"]
+    else:
+        assert settings.worker is None
+    for secret in selected_environment.values():
+        assert secret not in repr(settings)
+
+
+@pytest.mark.parametrize("mode", ["ci", "dispatch"])
+@pytest.mark.parametrize(
+    "field",
+    [
+        "PG_RUNTIME_DSN",
+        "EXAMPLE_CONTROLLER_KEY_FILE",
+        "WFC_CI_GATE_REQUIRED",
+        "WFC_SANDBOX_STATE_DIR",
+    ],
+)
+def test_missing_or_conflicting_sources_fail_redacted(
+    document, selected_environment, mode, field
+):
+    from agent_workflow.app_config import resolve_controller_settings
+
+    if field.startswith("WFC_"):
+        selected_environment[field] = "synthetic-conflicting-secret"
+    else:
+        del selected_environment[field]
+    with pytest.raises(ConfigurationError) as caught:
+        resolve_controller_settings(
+            load(document, mode), mode=mode, environ=selected_environment
+        )
+    assert str(caught.value) == "invalid Controller selected-mode configuration"
+    assert caught.value.__context__ is None
+    assert caught.value.__cause__ is None
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["PG_RUNTIME_DSN", "EXAMPLE_CONTROLLER_KEY_FILE", "EXAMPLE_WORKER_KEY_FILE"],
+)
+@pytest.mark.parametrize(
+    "value",
+    ["", "relative/secret.pem", "/missing/synthetic-secret.pem", "secret\x00value"],
+)
+def test_malformed_selected_sources_fail_without_values(
+    document, selected_environment, field, value
+):
+    from agent_workflow.app_config import resolve_controller_settings
+
+    selected_environment[field] = value
+    with pytest.raises(ConfigurationError) as caught:
+        resolve_controller_settings(
+            load(document), mode="dispatch", environ=selected_environment
+        )
+    assert str(caught.value) == "invalid Controller selected-mode configuration"
+    assert caught.value.__context__ is None
+
+
+def test_ci_resolution_never_accesses_worker_inputs_or_physical_admission(
+    document, selected_environment, monkeypatch
+):
+    from agent_workflow.app_config import resolve_controller_settings
+
+    class SelectedOnly(dict):
+        def __getitem__(self, key):
+            assert key in {"PG_RUNTIME_DSN", "EXAMPLE_CONTROLLER_KEY_FILE"}
+            return super().__getitem__(key)
+
+    config = load(document, "ci")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("CI resolution performed physical sandbox or instruction IO")
+
+    monkeypatch.setattr(Path, "read_text", forbidden)
+    monkeypatch.setattr(Path, "read_bytes", forbidden)
+    monkeypatch.setattr(
+        "agent_workflow.app_config.validate_sandbox_state_dir", forbidden
+    )
+    selected_environment.pop("EXAMPLE_WORKER_KEY_FILE")
+    assert (
+        resolve_controller_settings(
+            config, mode="ci", environ=SelectedOnly(selected_environment)
+        ).worker
+        is None
+    )
+    with pytest.raises(ConfigurationError):
+        resolve_controller_settings(
+            load(document), mode="dispatch", environ=selected_environment
+        )
+
+
+@pytest.mark.parametrize("mode", ["--once", "--ci-once", "--ci-watch"])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "legacy-json",
+        "malformed-yaml",
+        "missing-file",
+        "missing-key",
+        "missing-worker-key",
+        "conflict",
+    ],
+)
+def test_real_cli_rejects_before_resource_effects(
+    document, selected_environment, tmp_path, monkeypatch, capsys, mode, failure
+):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from agent_workflow.interfaces.cli.controller_cli import run_controller_cli
+
+    for field in (
+        "WFC_CI_GATE_REQUIRED",
+        "WFC_SANDBOX_STATE_DIR",
+        "EXAMPLE_WORKER_KEY_FILE",
+    ):
+        monkeypatch.delenv(field, raising=False)
+    for key, value in selected_environment.items():
+        monkeypatch.setenv(key, value)
+    path = tmp_path / (
+        "controller.json" if failure == "legacy-json" else "controller.yaml"
+    )
+    path.write_text(yaml.safe_dump(document))
+    if failure == "legacy-json":
+        path.write_text('{"controller_github_app": {}, "pem": "synthetic-secret"}')
+    elif failure == "malformed-yaml":
+        path.write_text("version: [synthetic-secret")
+    elif failure == "missing-file":
+        path.unlink()
+    elif failure == "missing-key":
+        monkeypatch.delenv("EXAMPLE_CONTROLLER_KEY_FILE")
+    elif failure == "missing-worker-key":
+        monkeypatch.delenv("EXAMPLE_WORKER_KEY_FILE")
+        # CI does not require Worker secrets; force only the Dispatch case here.
+        if mode != "--once":
+            monkeypatch.delenv("EXAMPLE_CONTROLLER_KEY_FILE")
+    elif failure == "conflict":
+        monkeypatch.setenv("WFC_CI_GATE_REQUIRED", "1")
+    monkeypatch.setattr(sys, "argv", ["controller", str(path), mode])
+    compose = Mock(side_effect=AssertionError("invalid input reached composition"))
+    with pytest.raises(SystemExit) as caught:
+        run_controller_cli(
+            compose_ci=compose, compose_dispatch=compose, log_scope=nullcontext
+        )
+    assert caught.value.code == (1 if mode == "--once" else 2)
+    compose.assert_not_called()
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "synthetic-secret" not in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_fixture_image_is_not_a_production_yaml_setting(document):
+    document["agents"][0]["runtime_image"] = "fixture:tag"
+    with pytest.raises(ConfigurationError):
+        load(document)
