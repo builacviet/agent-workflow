@@ -1,6 +1,6 @@
 # Agent Workflow V1 — Visual Architecture & Workflow
 
-> **Design status:** V1 scope is Owner-approved ([PR #22](https://github.com/builacviet/agent-workflow/pull/22), [scope clarification PR #23](https://github.com/builacviet/agent-workflow/pull/23)). Diagrams show the **target V1 flow**, not evidence that all steps are deployed.
+> **Design status:** V1 scope is Owner-approved ([PR #22](https://github.com/builacviet/agent-workflow/pull/22), [scope clarification PR #23](https://github.com/builacviet/agent-workflow/pull/23)). Diagrams show the **target V1 flow**, not manual DEVELOPMENT or evidence that all steps are deployed. [Current architecture](architecture.md) establishes PostgreSQL-only source and typed runtime configuration; historical WFC/SQLite references describe the original design baseline, not active storage.
 >
 > **Target host:** Owner's **Ubuntu on WSL2 / Windows**. Linux/systemd/Docker access, credential readiness, WSL2 start/restart behavior and 24/7 availability remain to be verified in **V1-01**; systemd deployment is in **V1-13**.
 >
@@ -17,7 +17,7 @@ flowchart TB
 
   subgraph UB["Ubuntu WSL2 — proposed Controller host"]
     CT["Trusted Controller<br/>systemd target (V1-13)"]
-    DB[("SQLite / WFC<br/>state and gate evidence")]
+    DB[("PostgreSQL<br/>workflow state and gate evidence")]
     MCP["Existing MCP /mcp<br/>9 compatible tools"]
     HOOK["Trusted GitHub Webhook receiver<br/>HMAC verified + durable event<br/>target V1-03, not deployed"]
     DC["Docker CLI<br/>trusted host invocation"]
@@ -44,7 +44,7 @@ flowchart TB
   PKG -->|"Reviewed package version/hash"| CT
   PC -.->|"Manual repo maintenance"| GH
   CT <-->|"Workflow state"| DB
-  MCP <-->|"Authenticated WFC calls"| DB
+  MCP <-->|"Authenticated workflow calls"| DB
   MCP -.->|"Future read-only: latest rejection feedback<br/>requires new approved compatible MCP API"| PLANNER
   CT -->|"Controlled stages"| DC
   DC --> ENG
@@ -65,9 +65,9 @@ flowchart TB
 
 **Planning approval channel (target V1-12, NOT deployed):** The Owner and ChatGPT TL Planner discuss drafts directly. If a task requires QC, Codex QC prepares an **AC-traceable pre-Dev Master Test Plan**; independent Codex TL Reviewer reviews the whole package. Only a pinned **reviewed package version/hash** may be presented via Telegram for an Owner-identity-gated **Approve / Reject**. Telegram provides a concise summary and links to the full versioned Plan/Tasks/AC/MTP (for example, Notion/GitHub); it is not the source of the plan itself. Controller must verify the decision and exact package identity before dispatch. Planning approval never automatically approves any subsequent PR merge.
 
-**Webhook signal:** GitHub emits a signed `workflow_run.completed` notification; the receiver validates and durably records it. Controller must re-query GitHub's **current PR HEAD** and named exact-HEAD checks before advancing. After WSL2 sleep/restart, reconcile in-flight CI tasks to recover missed notifications; do not poll every 60 seconds as the primary mechanism. Webhook/adapter are **not yet implemented**.
+**Webhook signal:** GitHub emits a signed `workflow_run.completed` notification; the receiver validates and durably records it. Controller must re-query GitHub's **current PR HEAD** and named exact-HEAD checks before advancing. After WSL2 sleep/restart, reconcile in-flight CI tasks to recover missed notifications; do not poll every 60 seconds as the primary mechanism. A PostgreSQL-backed webhook receiver and CI verification exist in current source; complete product gate wiring, live delivery and recovery are not established by this diagram.
 
-**Trust boundary:** Only the **trusted Controller** invokes the existing Docker CLI, and only the **trusted publishing Worker** uses GitHub App credentials. Untrusted Codex stages do not receive GitHub secrets, WFC database, arbitrary host paths or Docker engine access. The host Docker authority is broad and remains an acknowledged risk, **not** proof of production isolation. Diagram edges are design intent, not verified installed integrations.
+**Trust boundary:** Only the **trusted Controller** invokes the existing Docker CLI, and only the **trusted publishing Worker** uses GitHub App credentials. Untrusted Codex stages do not receive GitHub secrets, workflow database, arbitrary host paths or Docker engine access. The host Docker authority is broad and remains an acknowledged risk, **not** proof of production isolation. Diagram edges are design intent, not verified installed integrations.
 
 ## 2. Planning — one Owner approval for a complete package
 
@@ -162,6 +162,6 @@ flowchart TD
 ## 5. Where to read next
 
 - [V1 Scope & Gate Contract](v1-scope-and-gates.md): authoritative detailed rules.
-- [Current Phase 3.1 architecture](architecture.md) and [runbook](phase-3.1.md): what is presently implemented, **not** proof of WSL2 deployment.
+- [Current architecture](architecture.md) and [historical Phase 3.1 runbook](phase-3.1.md): distinguish as-built source from historical procedures; neither proves WSL2 deployment.
 - [Notion V1-01 readiness task](https://app.notion.com/412f92014abd812486e2f8a7e3145850): verify the Ubuntu WSL2 environment and startup availability.
 - [Notion V1 backlog](https://app.notion.com/p/ad495e0645a74aebb326d29c1818ede7): execution order and Owner gates.

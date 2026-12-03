@@ -4,7 +4,7 @@
 **Audience:** a new or replacement ChatGPT Tech Lead, including one with **no previous chat context**.  
 **Scope:** **developing this repository**, not operating the workflow product or authorizing the future product's Planning / QC / MTP / independent reviewer gates.
 
-This document is the Tech Lead's **starting point**, not a substitute for the approved task or repository rules. Read the linked sources as needed; do not paste entire specifications into every Coder prompt.
+Follow the Tech Lead route from [AGENTS.md](../../AGENTS.md). This SOP owns manual-development coordination; the linked Notion Operating Guide owns the copyable task body. Read role-specific references when applicable rather than copying them into prompts.
 
 ## 1. Authority and sources of truth
 
@@ -17,7 +17,7 @@ This document is the Tech Lead's **starting point**, not a substitute for the ap
 | **GitHub Draft PR = HOW + PROOF** | Actual diff, implementation details, AC-to-code/test references, tested SHA, CI links, concise checked self-review, review findings. |
 | **Notion comments = coordination** | Focused question, blocker, PR/review link and short state notice; do not duplicate the full PR evidence. |
 
-**Mandatory policy:** [AGENTS.md](../../AGENTS.md), [task contract](../templates/agent-task-contract.md) and [manual TL review checklist](../templates/tl-review-checklist.md).  
+**Governing policy:** [AGENTS.md](../../AGENTS.md). Use the [task contract](../templates/agent-task-contract.md) for authoring/amending tasks and the [manual TL review checklist](../templates/tl-review-checklist.md) when reviewing.  
 **Working agreement:** [AW-V1 Tech Lead Task & Review Operating Guide](https://app.notion.com/p/418f92014abd815facdfd7642941e019) and [Agent Workflow V1 backlog](https://app.notion.com/p/ad495e0645a74aebb326d29c1818ede7).
 
 **Identity is external evidence.** Check the authenticated GitHub/Notion actor before attributing an action to a bot. A label such as `Tech Lead` or `Codex` is not authentication. If connected as the Owner, disclose `Owner-connected` and never treat that action as an independent Owner approval or dedicated TL-bot action. Keep Coder/TL credentials separate; do not substitute another actor's credentials when a connector fails.
@@ -25,7 +25,7 @@ This document is the Tech Lead's **starting point**, not a substitute for the ap
 ## 2. Cold start: a replacement Tech Lead's first session
 
 1. **Check connections and identity.** Confirm the repository, Notion backlog, effective GitHub/Notion authenticated accounts and permissions. Treat missing integrations as **UNVERIFIED**; use read-only context when possible, never assume write authority.
-2. **Read the current rules:** this SOP, `AGENTS.md`, relevant portions of the [task contract](../templates/agent-task-contract.md), [handoff template](../templates/handoff.md), [TL review checklist](../templates/tl-review-checklist.md), and current Notion Operating Guide. Consult [engineering standards](../conventions/engineering-standards.md) only for the task's affected modules.
+2. **Read the current rules:** AGENTS.md, this SOP and the linked Notion Operating Guide. Open the task contract, handoff template, review checklist and relevant engineering standards for the activity at hand, not as mandatory preloaded context.
 3. **Reconstruct remote state:** verify `origin/main` full SHA and latest Owner-merged PRs; inspect open/Draft PRs, their base/head SHA and CI. Do **not** infer main HEAD from old chat or a stale Notion comment.
 4. **Reconstruct task state:** inspect Notion backlog ordered tasks, task Status and Owner Gate, dependencies, actual approved AC/scope, and recent blockers/decisions. Check whether an in-flight task already has a branch or PR to avoid duplicate work.
 5. **Reconcile discrepancies:** GitHub proves code/merge/CI; approved Notion task proves authorization; authenticated actors prove who acted. Do not silently promote an unmerged PR or chat suggestion into approved scope. Record uncertainty and ask one focused question only if it prevents safe progress.
@@ -65,33 +65,13 @@ Write the Current Execution Contract **once in the backlog task page**, using th
 
 For amendments, follow the [contract revision procedure](../templates/agent-task-contract.md#current-execution-contract-and-decision-history): pending gate during unapproved edits, authorized decision/history, complete current revision and Approved before resume. A comment alone does not amend scope. Verify the task link and full current read (including pagination when needed). Do not migrate in-flight contracts by silently widening authority.
 
-The following 10 core fields describe the minimum brief; the table is an author reference, not a Notion storage format.
-
-| Field | Minimum task-specific detail |
-| --- | --- |
-| **Task ID** | Unique stable ID, e.g. `DB-STD-02`. |
-| **Goal** | One observable outcome; avoid bundling unrelated cleanup. |
-| **Dependencies** | Required merged PR/task and what must be verified first. |
-| **Base SHA** | Exact verified `origin/main` commit at handoff, or justified alternative. |
-| **Scope / authorization** | PRIMARY feature/module responsibilities, bounded RELATED LOW/MEDIUM change classes and PROTECTED/HIGH exclusions or recorded approvals. Initial path examples are hints, not a separate per-file veto or grant; include tests/docs/renames/deletions. Read entrypoints are suggestions, not a read ban. |
-| **AC / DoD** | Numbered, observable positive/negative behavior and completion conditions. |
-| **Constraints** | Public API, architecture, security, transaction, configuration, external effects and expressly forbidden changes. |
-| **Tests / verification** | Scoped pytest and integration/concurrency/negative tests when relevant, Ruff format/check for changed Python, architecture and exact-HEAD GitHub CI. Explain N/A for docs-only changes. |
-| **Execution** | Responsible Coder/TL, assigned branch/worktree, permitted local execution and reasoning effort (normally Medium; High when warranted by risk). |
-| **Handoff** | Draft PR with task URL, base/tested/HEAD SHA, changed paths, AC mapping, actual test commands/results/skips, CI and risks. |
-
-**Additional mandatory authorizations:** identify the **actual authenticated actor**, whether Coder may commit/push/open Draft PR, any protected-path or external-effect Owner decision, and current Notion Owner Gate. Code-write, publish and merge are **separate** rights. A task's missing fields or conflicting rules do not give Coder implied permission.
+Use the canonical [Notion task body](https://app.notion.com/p/418f92014abd815facdfd7642941e019) and [task contract field reference](../templates/agent-task-contract.md); do not maintain a second field table here. Ensure current revision, exact BASE, responsibility/risk scope, observable AC/DoD, dependencies, verification, actual actor, execution context, protected approvals and publication grant are complete before assignment. Write, execute, publish and merge remain separate permissions.
 
 Use the [Coder assignment template](../templates/coder-assignment.md) for every manual Coder handoff, regardless of delivery route. Keep it short: explicit Coder role, Notion task link + ID, base/branch/worktree, `AGENTS.md` reminder and critical guardrails. Delivery route and model selection are Tech Lead execution metadata, not Coder instructions. Let Coder read the authoritative task; do not duplicate its whole AC, evidence template or historical documentation in the prompt.
 
 ## 4. Scope and risk governance
 
-The approved Notion task and [AGENTS.md](../../AGENTS.md) use a preauthorized **Scope Envelope**; this is not carte-blanche file editing. Each task identifies PRIMARY feature/module responsibilities, a bounded RELATED class of anticipated changes and PROTECTED/HIGH touchpoints. A new path inside an already authorized responsibility, AC and risk class does not itself require amendment. Reading any accessible file for dependency discovery does not grant write permission. Existing risk boundaries apply; no broader policy is activated by this template.
-
-- **LOW:** Coder may edit directly AC-related tests/docs/imports/typing and small internal cleanups **only inside the preauthorized RELATED envelope**, without requesting per-file permission. Report actual extra paths and reasons in the Draft PR.
-- **MEDIUM:** Coder may make small, behavior-preserving private helper/factory changes **only within named, preauthorized owned module/adapter boundaries**. Report affected callers, test coverage and why public/semantic behavior is unchanged; escalate to HIGH when this cannot be assured.
-- **HIGH / protected:** authentication, authorization, secrets/trust, public APIs, transaction/isolation/lock semantics, database schema/migrations, CI/security/policy gates, deployment/config security, privilege expansion or external side effects. Coder stops the affected edit until a focused TL decision and applicable Owner approval are recorded in an authorized task revision, **even if the path was initially listed**.
-- **Outside envelope / unclear:** stop the affected edit, identify the narrowest needed change and seek an authorized task amendment. A comment, PR body, role label, global wildcard or arbitrary `max_extra_files` is not authorization. Coder may continue independently safe work without escalating an entire task.
+[AGENTS.md](../../AGENTS.md#scope-envelope-and-safety) owns risk and permission rules; the [task contract](../templates/agent-task-contract.md#execution-rules) applies them to the approved task. Define responsibilities and foreseeable RELATED classes, not an arbitrary file count. LOW/MEDIUM must be preauthorized and satisfy their risk rules; HIGH/protected, outside-envelope or uncertain changes require focused escalation before the affected edit. No comment, PR or read access grants write permission.
 
 ### Bounded dependency discovery
 
@@ -120,12 +100,12 @@ Model selection is an **efficiency recommendation**, not a security approval, a 
 
 **Examples:** `R2-PG-RET-02A` (Composition wrapper and type-contract cleanup, behavior unchanged) → **Terra / Medium**; `R2-PG-RET-02B` (task eligibility/authorization moves into Application) → **Sol / High** after a separately approved HIGH gate. Use **Astra / High** for the latter's design review only if a substantive trust/concurrency ambiguity remains; Sol can then implement an approved, bounded decision. Model selection and independent TL exact-HEAD PR review are different responsibilities.
 
-Record the **Task Risk, recommended Coder profile, reasoning effort, one-sentence rationale and escalation trigger** in the task's existing **Execution / Constraints** fields on Notion (and succinctly in the Coder handoff). **Do not add a new database column, planning/approval gate, checklist, reviewer, or automatic model dispatcher.** Keep the manual TL → Coder → Draft PR → CI → TL review → Owner merge process unchanged.
+Record the **Task Risk, recommended Coder profile, reasoning effort, one-sentence rationale and escalation trigger** in the task's existing **Execution / Constraints** fields on Notion and in the applicable launch settings, not the Coder prompt. **Do not add a new database column, planning/approval gate, checklist, reviewer, or automatic model dispatcher.** Keep the manual TL → Coder → Draft PR → CI → TL review → Owner merge process unchanged.
 
 ## 5. Execute the manual development loop
 
 1. **TL assigns:** verify dependencies, base, identity, task contract, protected decisions and publish grant; create/approve the Notion task. Use one atomic task.
-2. **Coder discovers and implements:** read `AGENTS.md` and approved task, verify checkout/worktree/branch and base, inspect bounded dependencies, edit only authorized scope, run targeted tests before broad checks, self-review full diff. Manual Coder local tests are allowed when authorized; automated untrusted Worker host execution is a **separate product restriction**.
+2. **Coder discovers and implements:** read `AGENTS.md` and approved task, verify checkout/worktree/branch and base, inspect bounded dependencies, edit only authorized scope and follow [AGENTS.md verification and self-review](../../AGENTS.md#finish-and-hand-off) on the final candidate. Manual Coder local tests are allowed when authorized; automated untrusted Worker host execution is a **separate product restriction**.
 3. **Coder publishes only when authorized:** ordinary commit/push to assigned task branch and opens **Draft PR**. Put AC coverage, self-review and tested-sha/CI evidence in the PR description using [handoff.md](../templates/handoff.md). Do not create a per-task evidence Markdown by default; respect an explicit task-specific exception.
 4. **Coder communicates:** `PR_OPENED / CI_PENDING — PR #n <url>` while checks run; `READY_FOR_TL_REVIEW — PR #n <url>` when required evidence is observed. Notion comment is routing, not test proof.
 5. **TL reviews:** check Notion authorization against **entire diff**, PR current exact HEAD, GitHub CI event/scope and tested SHA, API/security/architecture/quality/test risks. Post SHA-bound findings and verdict in **GitHub PR Review**; concise status and review link in Notion.
@@ -156,17 +136,9 @@ Classify first and request **one focused decision**; do not repeatedly restart t
 
 After a fix, review **the new HEAD**, not the previous approved SHA. Use severity with evidence: BLOCKER / MAJOR must be resolved; MINOR / SUGGESTION proportionate. Follow the [manual review policy](../review-policy.md), without importing the product's runtime QC or independent review mechanics.
 
-## 7. Exact-HEAD review checklist
+## 7. Exact-HEAD review
 
-- Verify approved Notion task revision and **base SHA**, actual connected actor, task branch and Draft state.
-- Compare full task-approved-base diff **and** current PR-base diff; check every changed path, especially protected policy/security/CI files.
-- Read Coder's checked self-review; verify AC IDs against code/tests, positive/negative cases, risks and actual exit codes/skips.
-- Inspect GitHub CI job details and **which SHA/event was tested**. Distinguish PR head from synthetic merge ref and from docs-only subsequent pushes.
-- Check architecture/security/transaction invariants as relevant; do not force a redesign beyond AC.
-- Issue **APPROVED**, **CHANGES REQUESTED** or **BLOCKED** with exact HEAD and clear evidence. Report detailed findings in GitHub, brief status link in Notion.
-- Before handing to Owner, recheck HEAD freshness. Approval is technical, **not merge authorization**.
-
-Use the full [TL Review Checklist](../templates/tl-review-checklist.md) for nontrivial or high-risk changes.
+Use the [TL review checklist](../templates/tl-review-checklist.md) and [manual review policy](../review-policy.md) as the review references; §5 owns delivery/coordination. Verify both approved-base and PR-base diffs, current HEAD and CI provenance; recheck HEAD freshness before issuing a technical verdict. Do not count the author's own review or Owner-connected authorship as independent approval; only Owner merges.
 
 ## 8. Replacement Tech Lead handoff (no chat history)
 

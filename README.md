@@ -1,8 +1,8 @@
 # Agent Workflow
 
-**Source baseline:** merged [main after #150](https://github.com/builacviet/agent-workflow/tree/fb552670bf2b9985e52c862482f3af613d3263a6); PostgreSQL-only persistence, legacy `storage/` package retired, R2 migration in progress. Review claim/submit and queue recovery use the canonical Unit of Work. The dispatch ledger lives in Infrastructure and uses immutable typed claims. MCP Presentation and dependency composition are migrated (#144–150); the legacy MCP namespace is retired. [Current architecture](docs/architecture.md) distinguishes source, target and unverified deployment.
+**Source status:** PostgreSQL-only persistence; typed Controller YAML/AppConfig and mode-specific Composition; current Worker runtime adapters and trusted Prepare/Publish boundaries. See [current architecture](docs/architecture.md) for as-built source, remaining targets and unverified deployment. Historical PR snapshots are not the current baseline.
 
-**Coder:** read [AGENTS.md](AGENTS.md) + approved task; consult only relevant [standards](docs/conventions/engineering-standards.md) sections/source/tests. [Index](docs/INDEX.md) is optional; old ADRs/runbooks are historical.
+**Manual development:** start with [AGENTS.md](AGENTS.md) and follow the Tech Lead or Coder route. Consult [documentation index](docs/INDEX.md) only on demand; old ADRs/runbooks are historical.
 
 The `agent_workflow` package contains the FastMCP workflow engine, storage and
 trusted Prepare/Publish Git worker. The trusted worker lives at
