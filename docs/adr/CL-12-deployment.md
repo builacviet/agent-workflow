@@ -15,7 +15,7 @@ Observed code/config at the recorded base:
 - CL-10.1 recorded live Phase 3.1 DB at a Windows bind-mounted location, schema v1; stopped legacy named volume techlead-review-poc_mcp_state remains preserved. CL-12.4 proposes SQLite migration/backup gates, not an executed migration.
 - Stage permission broadening stage.chmod(0o777) in coder_runtime.py is a nonblocking CL-02/CL-12.5 ownership issue, not evidence of a demonstrated escape.
 
-Target design draws on [CL-12.2 inventory](CL-12-current-state.md), [CL-12.3 boundaries](CL-12-module-boundaries.md), [CL-12.4 persistence](CL-12-persistence.md), and [CL-12.5 approved Executor security ADR](CL-12-executor-security.md) (merged via PR #11).
+Target design draws on [CL-12.2 inventory](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/adr/CL-12-current-state.md), [CL-12.3 boundaries](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/adr/CL-12-module-boundaries.md), [CL-12.4 persistence](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/adr/CL-12-persistence.md), and [CL-12.5 approved Executor security ADR](CL-12-executor-security.md) (merged via PR #11).
 
 ## 2. Target topology (conceptual, NOT runnable Compose)
 

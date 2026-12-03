@@ -1,12 +1,13 @@
 # Agent Workflow V1 — contributor instructions
 
-**Scope:** manual DEVELOPMENT, not product runtime. TL assigns → Coder implements/tests → Draft PR → CI → independent TL exact-HEAD review → **Owner alone merges**. No product QC/MTP or independent runtime reviewer stages.
+**Scope:** manual DEVELOPMENT of this repository, not product runtime. TL assigns → Coder implements/tests → Draft PR → CI → independent TL exact-HEAD review → **Owner alone merges**. No product QC/MTP or independent runtime reviewer stages.
 
 ## Start here — select your role
 
-- **Tech Lead:** read the [TL SOP](docs/guides/techlead-operating-procedure.md), its linked Notion Operating Guide/task template and backlog. Reconcile main, task approval, PR/CI and actors. Own WHAT, WHY and BOUNDARIES.
-- **Coder:** read the approved **Current Execution Contract** (Notion task page); Decision History is on-demand only. Verify full current revision/approval, repo, exact BASE, branch/worktree (`.worktrees/<task>`, `codex/<task>` unless authorized otherwise), actual actor and scope. Keep main clean; never reset another worktree. Own HOW and detailed caller/test discovery.
-- Both: read only relevant [standards](docs/conventions/engineering-standards.md) sections, source/tests and role-specific references. [Index](docs/INDEX.md), blueprints, historical ADRs and product contracts are on-demand; Coder does not preload TL SOP. Ask TL about missing/conflicting authority.
+- **Tech Lead:** read [Team Lead instructions](docs/roles/team-lead.md). Own WHAT, WHY and BOUNDARIES.
+- **Coder:** read [Coder instructions](docs/roles/coder.md). Own HOW and detailed caller/test discovery.
+- Read the mandatory technical references in your role instructions before planning, implementation or review. Reuse verified unchanged context on resume; re-read changed, affected or conflicting evidence. Do not preload the other role's instructions.
+- If role or authority is missing or conflicting, stop the affected action and reconcile. A role label does not authenticate an actor. [Documentation catalog](docs/INDEX.md) is optional lookup, not onboarding.
 
 ## Context and discovery
 
@@ -35,17 +36,8 @@ Manual Coder may run authorized local checks in the isolated worktree with dispo
 
 ## Coding rules (read on demand)
 
-- [Coding baseline](docs/conventions/engineering-standards.md#current-repository-specific-coding-baseline): Python 3.11+, typed contracts, canonical errors/states/config, KISS/YAGNI/DRY; no unrelated refactor or speculative abstraction.
-- [Layer/DI and headers](docs/conventions/engineering-standards.md#r2-layer-di-and-file-header-contract): pure Domain, typed Application ports/Use Cases/DTOs, Infrastructure adapters; Composition constructs/injects and manages scopes **only**; Interfaces own requests/responses and invoke injected Use Cases directly, never concrete Infrastructure. No legacy Bootstrap/launcher Composition. Truthful headers for new/materially migrated source only. [Validation/helper ownership](docs/conventions/engineering-standards.md#r2-validation-and-helper-ownership): direct Use Cases validate before persistence/effects; no generic root helpers.
-- DB: feature Readers for projections, independent atomic Repository for standalone writes, Application UoW with same-Session repositories for business transactions. Preserve snapshot/lock/deadline/isolation/rollback/schema invariants; table count is not the criterion. PostgreSQL only; follow merged APIs and relevant [ORM/DTO](docs/conventions/engineering-standards.md#postgresql-orm-and-dto-conventions)/[transaction rules](docs/conventions/engineering-standards.md#postgresql-session-query-and-transaction-ownership).
-- Respect [import policy](architecture/policy.toml) and tests; retire only verified dead code/exceptions within scope.
+The canonical technical rules are [architecture](docs/architecture.md), [engineering standards](docs/conventions/engineering-standards.md) and, where relevant, [PostgreSQL conventions](docs/conventions/postgresql.md). Mandatory reading is defined by your role; detailed target designs and history are on demand. This legacy section heading is retained for existing inbound links, not to make the common baseline optional. Respect [import policy](architecture/policy.toml). Do not duplicate technical rules here.
 
 ## Finish and hand off
 
-Iterate with focused positive/negative/regression tests. Review full diff vs approved base: AC, per-path risk/approvals, architecture, contracts, validation, correctness, security/effects and verification. Fix within scope; escalate others.
-
-Before publishing, run changed-Python Ruff check/format, applicable architecture checks and required broader/full verification on the final candidate under current policy/task. Focused tests never replace required full checks. Reuse unchanged evidence only while valid; rerun affected checks after changes and establish final-candidate coverage. Hosted required CI remains separate; docs-only local Python checks may be N/A. Never claim skipped/unavailable checks passed.
-
-Use [one Draft PR handoff](docs/templates/handoff.md): checked self-review, PASS/FAIL/N/A/NOT VERIFIED, actual commands/exits/counts/skips, environment, tested/pushed SHA, CI links/scope and blockers. No default evidence Markdown. A green badge/self-report is insufficient.
-
-If authorized, open one Draft PR; report `PR_OPENED / CI_PENDING` until required checks pass, then `READY_FOR_TL_REVIEW`. New HEAD invalidates old SHA-bound review/evidence. TL independently reviews current HEAD; Owner alone merges. Ask TL rather than invent evidence or expand scope.
+Follow [Coder verification and handoff](docs/roles/coder.md#finish-and-hand-off) and [Tech Lead review](docs/roles/team-lead.md#7-exact-head-review) for the applicable role. Verify current HEAD; only Owner merges.

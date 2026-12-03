@@ -1,16 +1,69 @@
-# Documentation index (optional lookup)
+# Documentation catalog (optional lookup)
 
-**Both roles start at [AGENTS.md](../AGENTS.md).** Tech Lead follows the TL SOP and its Notion guide; Coder reads the approved Current Execution Contract and relevant code/test/standard sections. This index is optional lookup, not extra onboarding. Current source, target designs and historical evidence have different authority.
+Start with [AGENTS.md](../AGENTS.md) and its role routing. This catalog is **not mandatory onboarding** and does not grant authority. The role instructions define mandatory reading. Current merged source/tests and the approved Notion task establish actual behavior and authorization; target designs and historical records do not establish current deployment, approvals or execution rights.
 
-| Need | Read on demand |
-| --- | --- |
-| Code conventions | [Engineering standards](conventions/engineering-standards.md#current-repository-specific-coding-baseline) · [R2 layer/DI](conventions/engineering-standards.md#r2-layer-di-and-file-header-contract) · [validation](conventions/engineering-standards.md#r2-validation-and-helper-ownership) |
-| Database | [ORM/DTO](conventions/engineering-standards.md#postgresql-orm-and-dto-conventions) · [three access patterns](conventions/engineering-standards.md#postgresql-session-query-and-transaction-ownership) · [runtime factory](guides/postgres-connection.md) · [Alembic](guides/postgres-alembic.md) · [disposable PG16](guides/postgres-development.md) |
-| Current source / governance | [Architecture](architecture.md) · [import policy](../architecture/policy.toml) |
-| Target design only | [R2 blueprint](architecture/r2-clean-architecture-blueprint.md) · [five-gate target](architecture/r2-quality-gates-and-tests.md) · [V1 product gates](v1-scope-and-gates.md) · [target visual flows](v1-visual-flows.md) |
-| Git / task delivery | [Worktrees](guides/local-worktrees.md) · [scope template](templates/agent-task-contract.md) · [PR handoff](templates/handoff.md) |
-| TL only | [Operating procedure](guides/techlead-operating-procedure.md) · [review checklist](templates/tl-review-checklist.md) |
-| Runtime / security (feature-specific only) | [runtime plugins](architecture/worker-runtime-plugins.md) · [OAuth](auth0-oauth.md) · [TL integration](guides/mcp-techlead-integrations.md) · [dispatch recovery](guides/dispatch-recovery.md) · [runtime inventory](../.runtime/README.md) |
-| History only | [CL-12 ADR](adr/CL-12-architecture.md), [PG02-B](architecture/pg02-b-workflow-adapter-contract.md), [Phase 3.1](phase-3.1.md), [my-wfc](my-wfc.md), [handoffs](history/handoff-log.md), docs/tasks, docs/evidence, old POC/SQLite runbooks. Do not execute old commands or infer current approvals/deployment. |
+Status is expressed by each section. Reference documents that mix current and older material must be checked against the current source before use. Retain only useful current/reference/target documents and historical records with remaining decision or consumer value. Removed POC/SQLite and completed task/evidence records remain in [the pinned pre-cleanup Git tree](https://github.com/builacviet/agent-workflow/tree/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs); do not use historical instructions as active.
 
-Current merged source/test evidence wins over outdated descriptions of implementation. Task and AGENTS control write authorization. Report conflicts to TL; no duplicate status snapshots or convention text here.
+## Active — canonical manual-development rules
+
+| Path | Purpose | When to read |
+| --- | --- | --- |
+| [`AGENTS.md`](../AGENTS.md) | Common authority, risk, security and role routing | Every manual task |
+| [`docs/roles/team-lead.md`](roles/team-lead.md) | Planning, delivery, review, blocker and handoff rules | Tech Lead only; before work |
+| [`docs/roles/coder.md`](roles/coder.md) | Implementation, verification and publication rules | Coder only; before work |
+| [`docs/architecture.md`](architecture.md) | Current architecture and explicitly marked remaining targets | Both roles before plan, code or review |
+| [`docs/conventions/engineering-standards.md`](conventions/engineering-standards.md) | Common engineering baseline and layer/validation rules | Both roles before plan, code or review |
+| [`docs/conventions/postgresql.md`](conventions/postgresql.md) | ORM/DTO, Reader/Repository/UoW, transaction and lock rules | When database changes are affected |
+| [`docs/review-policy.md`](review-policy.md) | Manual review rounds, verdicts and effort requirements | TL review and Coder follow-up |
+
+## Reference — read only when needed
+
+| Path | Purpose | When to read |
+| --- | --- | --- |
+| [`README.md`](../README.md) | Repository overview and entrypoints | Repository setup/overview |
+| [`docs/INDEX.md`](INDEX.md) | Documentation catalog | Find a relevant document |
+| [`docs/templates/agent-task-contract.md`](templates/agent-task-contract.md) | Task fields, revision and execution environment | TL task authoring/amendment |
+| [`docs/templates/coder-assignment.md`](templates/coder-assignment.md) | Dispatch/resume prompt forms | TL launch/resume |
+| [`docs/templates/tl-review-checklist.md`](templates/tl-review-checklist.md) | Exact-HEAD technical review checks | TL PR review |
+| [`docs/templates/handoff.md`](templates/handoff.md) | Draft PR evidence format | Coder publication; TL review |
+| [`docs/guides/techlead-operating-procedure.md`](guides/techlead-operating-procedure.md) | Compatibility entrypoint and section links to roles/team-lead.md | Old inbound links only |
+| [`docs/handoff.md`](handoff.md) | Compatibility entrypoint to handoff template and archive | Old inbound links only |
+| [`docs/guides/local-worktrees.md`](guides/local-worktrees.md) | Manual isolated Git worktrees | Worktree setup |
+| [`docs/guides/controller-configuration.md`](guides/controller-configuration.md) | Controller YAML/configuration guide | Configuration work |
+| [`docs/guides/dispatch-recovery.md`](guides/dispatch-recovery.md) | Uncertain dispatch recovery and historical evidence | Recovery; verify current source |
+| [`docs/guides/mcp-techlead-integrations.md`](guides/mcp-techlead-integrations.md) | Tech Lead integration and identity guidance | Connector setup/troubleshooting |
+| [`docs/guides/postgres-alembic.md`](guides/postgres-alembic.md) | Migration boundary and historical design | Approved schema/migration work |
+| [`docs/guides/postgres-connection.md`](guides/postgres-connection.md) | Current R2 PostgreSQL connection boundary | Connection/Session work |
+| [`docs/guides/postgres-development.md`](guides/postgres-development.md) | Disposable PG16 development environment | Approved local DB tests |
+| [`docs/guides/worker-runtime-e2e.md`](guides/worker-runtime-e2e.md) | Owner-local runtime verification | Explicit E2E acceptance |
+| [`docs/architecture/worker-runtime-plugins.md`](architecture/worker-runtime-plugins.md) | Current and target adapter/runtime contracts | Runtime-related task; distinguish current from target |
+| [`.runtime/README.md`](../.runtime/README.md) | Local runtime configuration inventory | Approved environment/configuration work |
+| [`docs/auth0-oauth.md`](auth0-oauth.md) | Auth0 OAuth isolated MCP operator runbook (POC context) | OAuth investigation only; verify current applicability before operation |
+| [`docs/adr/AW-001-clean-architecture-governance.md`](adr/AW-001-clean-architecture-governance.md) | Architecture decision and governance rationale | When a decision needs its original rationale |
+
+## Target Design — not proof of implemented behavior
+
+| Path | Purpose | When to read |
+| --- | --- | --- |
+| [`docs/architecture/r2-clean-architecture-blueprint.md`](architecture/r2-clean-architecture-blueprint.md) | R2 target blueprint; partially implemented | Authorized architecture change |
+| [`docs/architecture/r2-quality-gates-and-tests.md`](architecture/r2-quality-gates-and-tests.md) | Target five-gate quality/observability contract | Authorized quality-gate design |
+| [`docs/v1-scope-and-gates.md`](v1-scope-and-gates.md) | Product scope and planning/QC/reviewer gate design | Product design task only |
+| [`docs/v1-visual-flows.md`](v1-visual-flows.md) | Product architecture and workflow diagrams | Product design task only |
+| [`docs/templates/master-test-plan.md`](templates/master-test-plan.md) | Future product pre-code QC planning artifact | Product QC design/authorized use only |
+| [`docs/templates/mtp-execution-report.md`](templates/mtp-execution-report.md) | Future product post-code QC evidence artifact | Product QC design/authorized use only |
+
+## Historical — evidence, not current instructions
+
+| Path | Purpose | When to read |
+| --- | --- | --- |
+| [`docs/adr/CL-12-architecture.md`](adr/CL-12-architecture.md) | Consolidated earlier architecture decision/handoff | Trace previous design decisions |
+| [`docs/adr/CL-12-deployment.md`](adr/CL-12-deployment.md) | Earlier platform/deployment decision | Trace earlier deployment constraints |
+| [`docs/adr/CL-12-executor-security.md`](adr/CL-12-executor-security.md) | Earlier executor/security decisions with superseded candidates | Trace security decision history |
+| [`docs/adr/CL-12-lifecycle-reconciliation.md`](adr/CL-12-lifecycle-reconciliation.md) | Earlier proposed lifecycle contract | Trace prior lifecycle design |
+| [`docs/my-wfc.md`](my-wfc.md) | Retired POC compatibility reference | Historical audit only |
+| [`docs/tasks/TASK-001.md`](tasks/TASK-001.md) | Original synthetic example task | Historical fixture/reference; preserve path |
+| [`docs/tasks/V1-01.md`](tasks/V1-01.md) | Environment/credentials readiness spike | Historical task evidence |
+| [`docs/tasks/V1-12-owner-reject-uat.md`](tasks/V1-12-owner-reject-uat.md) | Dated planning round-trip integration UAT | Historical task/UAT record |
+| [`src/agent_workflow/resources/TASK-001-reference.md`](../src/agent_workflow/resources/TASK-001-reference.md) | Packaged synthetic reference task | Runtime fixture only; preserve unchanged |
+
+For task authorization and status use Notion; for implementation, CI and exact-HEAD review use GitHub. Do not maintain duplicate status snapshots here.

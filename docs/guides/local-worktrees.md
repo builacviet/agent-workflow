@@ -2,7 +2,7 @@
 
 Use this workflow for Owner-authorized manual development. The Owner’s Windows primary checkout is `D:\WORK\Project\agent-workflow`. On another host, start from the designated primary checkout and use the same relative layout.
 
-Controller-managed dispatch workspaces follow the [Phase 3.1 operator runbook](../phase-3.1.md). For runtime workspace or publish incidents, use the [dispatch recovery guide](dispatch-recovery.md). The Windows path here applies to the Owner’s local development checkout.
+Controller-managed dispatch workspaces follow the [Phase 3.1 operator runbook](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/phase-3.1.md). For runtime workspace or publish incidents, use the [dispatch recovery guide](dispatch-recovery.md). The Windows path here applies to the Owner’s local development checkout.
 
 ## 1. Verify the checkout and base
 

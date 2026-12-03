@@ -43,7 +43,7 @@ The MCP entrypoint explicitly builds the server in Presentation, registers tools
 
 **Deployment warning:** root `compose.yaml` still contains obsolete WFC_DB_PATH and SQLite state mount; it is not a verified PostgreSQL deployment. Source requires configured PostgreSQL. Do not use old SQLite runbooks or activate services/tunnels without separate approval. See [runtime inventory](.runtime/README.md), [DB guide](docs/guides/postgres-connection.md), and [architecture](docs/architecture.md).
 
-TASK-001 is historical import, not new review execution. See [historical task](docs/tasks/TASK-001.md), [migration record](docs/migration-my-wfc.md), and [handoff archive](docs/history/handoff-log.md) only when needed.
+TASK-001 is historical import, not new review execution. See [historical task](docs/tasks/TASK-001.md), [migration record](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/migration-my-wfc.md), and [handoff archive](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/history/handoff-log.md) only when needed.
 
 ## V1 Controller-stack MCP, webhook and ngrok
 
@@ -52,13 +52,12 @@ Root `compose.yaml` describes the local MCP, webhook receiver, router and option
 MCP defaults to Auth0 in the **Controller stack configuration template**
 (`.runtime/controller-mcp.env.example`) and requires verified local Auth0 values.
 The webhook Docker image runs `python -m agent_workflow.interfaces.webhook.server`.
-See the [runtime configuration inventory](.runtime/README.md) and the
-[V1-03C local integration runbook](docs/guides/v1-03c-local-webhook.md).
+See the [runtime configuration inventory](.runtime/README.md) and [current controller configuration](docs/guides/controller-configuration.md). The [dated V1-03C integration evidence](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/guides/v1-03c-local-webhook.md) is historical only.
 Do not expose a public tunnel until OAuth access is verified.
 
 **Legacy Phase 3.1:** The GitHub App / Codex Controller design and its
-older local SQLite procedures are recorded in the [dated operator runbook](docs/phase-3.1.md)
-and [historical task ACs](docs/tasks/PHASE-3.1.md). The trusted Worker owns
+older local SQLite procedures are recorded in the [dated operator runbook](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/phase-3.1.md)
+and [historical task ACs](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/tasks/PHASE-3.1.md). The trusted Worker owns
 Git/GitHub operations. These records are not instructions to reactivate the
 SQLite workflow or proof of a current PostgreSQL deployment. Activation,
 credentials, tunnel access and real E2E still require independent evidence.
@@ -70,7 +69,7 @@ without changing the default legacy Bearer configuration. It verifies RS256
 JWTs from a dedicated Auth0 tenant, publishes RFC 9728 metadata, and binds
 workflow access to one allowlisted Auth0 user ID. In OAuth mode the SDK protects
 all /mcp calls (including ping/info); legacy mode keeps those two tools public.
-See [Auth0 OAuth setup and one-shot E2E gate](docs/oauth-auth0.md). Do not turn on
+See [Auth0 OAuth setup and one-shot E2E gate](docs/auth0-oauth.md). Do not turn on
 open dynamic client registration in a shared production Auth0 tenant.
 
 

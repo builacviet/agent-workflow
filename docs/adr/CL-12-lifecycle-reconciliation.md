@@ -2,7 +2,7 @@
 
 **Status:** DRAFT FOR OWNER DECISION; **documentation-only**, not accepted runtime behavior, a new recovery command, a schema migration or implementation authorization. **Baseline:** `main` at `abf8863502714c4893350fd016609ab91f3cde0d` (DOC-03 Owner merge, 2026-11-07). **Task:** [M01](https://app.notion.com/p/411f92014abd8197b2b4fad808d59230). **Input:** Owner-supplied independent ARCH-AUD-01, findings F01–F05 P1; [consolidated CL-12 TARGET](CL-12-architecture.md), [Executor security TARGET](CL-12-executor-security.md), and [CURRENT incident guide](../guides/dispatch-recovery.md).
 
-This document specifies **candidate TARGET behavior** to be challenged and signed off by Owner; it deliberately does not claim any new implementation, executed test, verified live database, Docker/Podman isolation, GitHub branch protection or production readiness. Existing Phase 3.1 is preserved. See [M01 acceptance contract](../tasks/M01.md).
+This document specifies **candidate TARGET behavior** to be challenged and signed off by Owner; it deliberately does not claim any new implementation, executed test, verified live database, Docker/Podman isolation, GitHub branch protection or production readiness. Existing Phase 3.1 is preserved. See [M01 acceptance contract](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/tasks/M01.md).
 
 ## 1. CURRENT facts and problem boundary (not proposed fixes)
 
@@ -184,4 +184,4 @@ Remaining design issues (CL-11 schema migrations/physical DB, M10/M11 artifact i
 - **M02** characterization harness follows Owner-approved M01 contract; its tests are not run by this document task.
 - **M03–M09** implement DB/lifecycle/manual-vs-auto/publish/finalization behind isolated migrations and review; **M10/M11/M12** handle sealed artifacts, trusted Test and credentials; **T01–T09** implement TARGET Executor/operations only under separate authorization.
 - Preserve current `order_service` invariants, exact-SHA two-round reviews, no force push/auto-merge, single-slot safety before measured concurrency, and refusal to auto-retry an unknown publish.
-- For M01 itself, only [this ADR](CL-12-lifecycle-reconciliation.md) and [task contract](../tasks/M01.md) may change. No source/tests/DB/Compose/CI/credentials/engine/production modifications. Require path/link verification, exact-base/head diff and independent review; maximum two rounds; **Owner alone decides merge and final spec acceptance**.
+- For M01 itself, only [this ADR](CL-12-lifecycle-reconciliation.md) and [task contract](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/tasks/M01.md) may change. No source/tests/DB/Compose/CI/credentials/engine/production modifications. Require path/link verification, exact-base/head diff and independent review; maximum two rounds; **Owner alone decides merge and final spec acceptance**.
