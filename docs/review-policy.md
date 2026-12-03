@@ -10,7 +10,7 @@
 - Only ChatGPT Tech Lead records approval and escalation. Codex submits implementation and evidence, never self-approval. Approval does not authorize merging; only Owner merges. An author cannot provide independent approval for their own changes.
 - Never claim required model/reasoning effort was applied unless it can be verified. Tasks requiring verified High review must not be automatically approved when verification is missing; hold for the Tech Lead to resolve the missing evidence or explicitly revise the requirement. Never silently downgrade the task.
 
-Record current manual technical findings and SHA-bound native verdict in GitHub PR Review, with short Notion coordination per the Team Lead instructions. Historical product/POC storage rules below are not manual instructions.
+Record the SHA-bound native verdict in GitHub PR Review and complete actionable findings in a top-level PR Conversation issue comment linked to that verdict and reviewed HEAD. Follow the Team Lead instructions for actor authorization, delivery verification and short Notion routing; a Conversation comment is not a native verdict. Historical product/POC storage rules below are not manual instructions.
 
 
 ## HISTORICAL — Owner-approved local WFC boundary (2026-11-05)

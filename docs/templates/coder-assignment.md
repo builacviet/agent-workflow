@@ -21,10 +21,10 @@ Task: <task_id>
 
 Resume the existing task.
 Read the current approved Current Execution Contract and address:
-<approved follow-up or review link>
+<approved follow-up or top-level GitHub findings comment permalink>
 ```
 
-Use the existing session, repository and worktree; reconcile current revision, HEAD and the approved follow-up. Include the Notion URL or revision if needed to identify the current contract unambiguously. A review link is technical evidence, not new scope or approval. Resume never grants additional permissions.
+Use the existing session, repository and worktree; reconcile current revision, HEAD and the approved follow-up. Include the Notion URL or revision if needed to identify the current contract unambiguously. A findings comment permalink routes Coder to the existing GitHub Conversation read capability; it is technical evidence, not new scope or approval. Resume never grants additional permissions.
 
 ## Conditional additions
 
