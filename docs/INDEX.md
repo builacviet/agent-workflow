@@ -20,7 +20,7 @@ Status is expressed by each section. Reference documents that mix current and ol
 
 | Path | Purpose | When to read |
 | --- | --- | --- |
-| [`README.md`](../README.md) | Repository overview and entrypoints | Repository setup/overview |
+| [`README.md`](../README.md) | Project purpose, DEVELOPMENT vs product and entrypoints | Both roles on cold start |
 | [`docs/INDEX.md`](INDEX.md) | Documentation catalog | Find a relevant document |
 | [`docs/templates/agent-task-contract.md`](templates/agent-task-contract.md) | Task fields, revision and execution environment | TL task authoring/amendment |
 | [`docs/templates/coder-assignment.md`](templates/coder-assignment.md) | Dispatch/resume prompt forms | TL launch/resume |

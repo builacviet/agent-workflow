@@ -1,10 +1,10 @@
 # Engineering Quality Standards — Agent Workflow V1
 
-**Scope:** Engineering and code-quality conventions for this repository. **Both manual Tech Lead and Coder read this baseline before planning/design/review or implementation.** PostgreSQL-specific rules are in the linked conventions; product-role/gate specifications are on demand, not manual onboarding. This document is not execution authorization; task AC and Owner security decisions remain authoritative.
+**Scope:** Technical engineering and code-quality conventions, independent of the execution route. Manual DEVELOPMENT TL/Coder use this shared baseline; role onboarding, Notion, Commander, manual PR handoff and approval procedures live outside this document. A product runtime may consume these technical rules via its own configured instructions; do not import manual-development tools, roles or permissions into product execution. Database-specific rules are in the linked conventions. This document grants no execution authority.
 
 ## Authority and proportionality
 
-Follow [AGENTS.md](../../AGENTS.md) and the approved task's Scope Envelope; public contracts, merged code and domain/security invariants are binding. Escalate conflicts and protected changes. Use KISS, YAGNI, DRY and SOLID as practical heuristics: add an abstraction only for a demonstrated boundary, shared rule or maintainability benefit. Review findings need a concrete consequence, not pattern preference.
+Follow applicable authorized task scope and governing policy for the execution context; public contracts, merged code and domain/security invariants are binding. Escalate conflicts and protected changes. Use KISS, YAGNI, DRY and SOLID as practical heuristics: add an abstraction only for a demonstrated boundary, shared rule or maintainability benefit. Review findings need a concrete consequence, not pattern preference.
 
 ## Current repository-specific coding baseline
 
@@ -68,7 +68,7 @@ For database changes, read and follow [canonical PostgreSQL Session, query and t
 
 ## Dev implementation and self-check
 
-Use the [common context/discovery](../../AGENTS.md#context-and-discovery) and [Coder verification sequence](../roles/coder.md#finish-and-hand-off) with the [single Draft PR template](../templates/handoff.md). Reuse valid evidence; focused tests during iteration do not replace required final verification. Record AC-to-test evidence, actual diff, commands/counts/skips and tested SHA. Do not generate duplicate per-task evidence Markdown. TL reviews the exact current HEAD; Owner alone merges.
+Review the affected diff, contracts, regression risks and technical verification against actual requirements. Reuse valid evidence; focused tests do not replace required final verification. Record actual commands, tested SHA, counts/skips and limitations; never infer passed checks from unobserved evidence. The applicable execution context owns publication, review and evidence-routing procedures; this technical baseline does not prescribe manual or product workflow.
 
 ## Product orchestration contracts (on demand)
 

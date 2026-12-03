@@ -25,6 +25,7 @@ For a proposed amendment, TL sets Owner Gate Pending before changing authorizati
 | DB/schema/migration and external effects | Explicitly permitted changes or NONE |
 | Trust/security boundary impacts | Explicit impacts or NONE |
 | Required verification | Relevant unit/negative/regression tests, DB integration, Ruff/CI as applicable |
+| Execution model / effort and TL review effort | Separate TL-owned Coder launch model/reasoning effort and requested manual review effort (instant/medium/high); follow [TL instructions](../roles/team-lead.md#3-required-task-definition) and [review policy](../review-policy.md). |
 | Dependencies and blockers | Verified prerequisite task/PR, affected shared contracts, known integration/risk boundaries and unresolved decisions that could prevent safe implementation; distinguish evidence from assumptions |
 | **Manual publish authorization** | Explicitly allow or disallow ordinary commit/push + Draft PR on assigned branch; no force-push or merge |
 | **Execution environment / permission reuse** | Specify manual development context, task-authorized local commands, optional Docker/build effects, Coder App publication rights, and what to do if a sandbox/tool actually denies execution. Prior approval never overrides system restrictions |
