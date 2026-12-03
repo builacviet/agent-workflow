@@ -1,12 +1,12 @@
 # Local runtime configuration — Agent Workflow V1
 
-> **Scope clarification (2026-11-20):** These templates primarily document the tracked **legacy local Controller/Compose stack**; root `compose.yaml` still contains SQLite state paths. They are not evidence that merged PostgreSQL-first Task/Review/admin code has been deployed or that the complete Controller/Worker stack has switched databases. The R2 local admin CLI uses a separate validated `PG_RUNTIME_DSN` and never reads `WFC_DB_PATH`; see [PostgreSQL runtime guide](../docs/guides/postgres-connection.md) and [as-built architecture](../docs/architecture.md). Treat actual ignored env/credential contents as operator-owned and never copy them into Git.
+> **Scope clarification (R2-CLEAN-08C):** The host Controller CLI consumes canonical YAML and PostgreSQL for CI and Dispatch. Root `compose.yaml` and service environment templates still contain legacy SQLite configuration; coordinated cleanup belongs to 08D. This is not evidence of live deployment or completed service migration. The local admin CLI retains its separate validated `PG_RUNTIME_DSN`; see [PostgreSQL runtime guide](../docs/guides/postgres-connection.md) and [as-built architecture](../docs/architecture.md). Actual ignored configuration and credentials remain operator-owned.
 
 This directory holds **operator-owned configuration**, not just environment variables.
 Only active templates (`*.example`) and this inventory are committed to Git.
-Actual `.env`, `.json`, PEM, keys and tokens are local-only.
+Actual `.env`, `.yaml`, legacy `.json`, PEM, keys and tokens are local-only.
 
-- `.runtime/`: local process and Compose configuration (`.env` for environment variables, `.json` for structured Controller options)
+- `.runtime/`: local process and Compose configuration (`.env` for service environment variables, `.yaml` for structured Controller options)
 - `.secret/`: GitHub App private keys, webhook HMAC secret, and other local secret files; never paste or commit them
 - `data/controller/`: shared SQLite file for the local Controller stack; never commit it
 
@@ -16,8 +16,7 @@ Actual `.env`, `.json`, PEM, keys and tokens are local-only.
 | --- | --- | --- | --- |
 | `controller-mcp.env.example` | `controller-mcp.env` | MCP process auth (Auth0 default for this stack) | `compose.yaml` |
 | `controller-webhook.env.example` | `controller-webhook.env` | Ingress validation: Controller GitHub App installation ID | `compose.yaml` |
-| `controller-ci.json.example` | `controller-ci.json` | Host CI-only watcher: Controller read-only App ID, installation, PEM, DB | `--ci-once` / `--ci-watch` |
-| `controller.json.example` | `controller.json` | **Separate** full Coder-dispatch Controller config; not used in V1-03C CI-only smoke | Full Controller |
+| `agent-workflow.yaml.example` | `agent-workflow.yaml` | Host Controller canonical nonsecret settings and credential references | `--ci-once` / `--ci-watch` / `--once` |
 | `ngrok.env.example` | `ngrok.env` | ngrok authtoken | `compose.yaml` |
 
 `mcp-auth0.env.example` duplicated the Auth0 section already maintained in
@@ -26,31 +25,55 @@ and the old standalone POC Compose definition were removed. The former
 `compose.controller.yaml` is now the sole root `compose.yaml` for V1. Keep one
 MCP auth template for the Controller stack.
 
-Do not mistake the two Controllers: `controller-ci.json` runs **only**
-trusted CI reconciliation on the host; `controller.json` configures the full
-Codex dispatch worker path, with a different credential and additional options.
+## Host Controller YAML (R2-CLEAN-08C)
 
-### Explicit Worker GitHub App identity (CLEAN-07C3F1)
+Use the single tracked `agent-workflow.yaml.example` as a starting point for
+the ignored local `agent-workflow.yaml`. Copy only if the destination does not
+exist. All sample identities, models, paths and image digests are illustrative
+placeholders, not operational approvals. Review and replace them locally.
+The old Controller JSON examples are retired; the CLI rejects JSON config.
+Worker request/result JSON contracts are unchanged.
 
-Before starting full PostgreSQL dispatch, the operator must update the ignored
-local `controller.json` with the Worker App's actual `app_id`, `installation_id`,
-`app_slug` (without the `[bot]` suffix) and positive integer `bot_id` (the numeric
-GitHub user ID of that App's bot, not the App or installation ID). The example
-values are placeholders, not defaults or authorized identities. Keep the
-existing Worker `pem` separate from the Controller App credential. Missing,
-invalid or mismatched identity fails closed; Trusted Git verifies the App,
-installation and bot before Prepare and Publish work and verifies Draft PR
-creator attribution. Do not copy real configuration or keys into Git. Update
-only the ignored operator-owned file; do not overwrite it with the example.
-This note does not authorize deployment or complete the legacy Controller/Compose
-configuration migration; that remains a separate cleanup.
+Supply `PG_RUNTIME_DSN` and the selected GitHub App key-file environment
+references explicitly. The sample names `EXAMPLE_CONTROLLER_KEY_FILE` and
+`EXAMPLE_WORKER_KEY_FILE`; values must be absolute existing PEM paths.
+Never put DSNs, keys or tokens into YAML. There is no implicit `.env` loading.
+Unset `WFC_CI_GATE_REQUIRED` and `WFC_SANDBOX_STATE_DIR` for YAML Controller
+commands; legacy environment overrides are rejected. Other
+`AppConfig.from_env()` callers retain existing behavior.
 
+After operator review and authorization, select one mode:
+
+```sh
+python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --ci-once
+python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --ci-watch
+python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --once
+```
+
+CI-only resolves only the database and read-only Controller identity; it does
+not require Worker credentials, Docker, task allowlists or sandbox admission.
+See the [Controller YAML guide](../docs/guides/controller-configuration.md) for
+the CI-only subset, schema and gate precedence. Dispatch requires explicit
+task allowlists, distinct approved image IDs, credential volume and seccomp
+references, and a durable local sandbox-state path. Existing physical admission
+and authorization remain mandatory; no new role or provider is activated.
+
+### Explicit Worker GitHub App identity
+
+Configure the Worker identity with operator-approved `app_id`,
+`installation_id`, `app_slug` (without `[bot]`) and positive integer `bot_id`
+(the GitHub bot user ID, not the App or installation ID). The selected agent's
+`identity_ref` must equal `dispatch.worker_identity`. Keep the referenced Worker
+PEM physically separate from the Controller PEM. Trusted Git continues to
+verify App, installation and bot before Prepare and Publish, and Draft PR
+creator attribution. Missing, invalid or mismatched references fail closed.
+Do not overwrite actual operator files; this sample does not authorize deployment.
 
 ## Naming rules (current API contract)
 
 A file name has the form `<stack>-<service>.<format>` for Controller-stack
-components; `controller-ci.json` and `controller.json` distinguish the two
-Controller execution modes. The legacy standalone MCP POC Compose stack has been retired. The V1 Controller
+components; `agent-workflow.yaml` is the canonical host Controller configuration
+for both execution modes. The legacy standalone MCP POC Compose stack has been retired. The V1 Controller
 stack is the only supported root `compose.yaml` entrypoint. The root Compose project now uses
 `name: agent-workflow`. Before the first start under the new name, stop and
 remove the old project's containers and network with
@@ -79,19 +102,19 @@ aliases, and deprecation before deleting the old names.
 | `WFC_CONTROLLER_INSTALLATION_ID` | Read-only Controller **GitHub App installation ID**, not App ID | `controller-webhook.env` |
 | `WFC_WEBHOOK_DB_PATH`, `WFC_WEBHOOK_SECRET_FILE`, `WFC_WEBHOOK_PORT` | Webhook receiver database, HMAC secret path, listening port | Compose, not operator env file |
 | `WFC_DB_PATH`, `WFC_MCP_HOST`, `WFC_PUBLIC_HOST` | MCP database path, bind host, externally allowed host | Compose for the Controller stack |
-| `WFC_CI_GATE_REQUIRED` | Explicit gate requiring trusted exact-HEAD CI for reviewer workflow | All relevant trusted processes |
-| `WFC_SANDBOX_STATE_DIR` | Stable local directory for sandbox fence, Docker endpoint and recovery records; independent of database | Trusted host Controller environment only |
+| `WFC_CI_GATE_REQUIRED` | Legacy gate setting; YAML Controller uses selected mode's `gate_required` | Non-YAML `AppConfig.from_env()` callers |
+| `WFC_SANDBOX_STATE_DIR` | Legacy sandbox-state setting; YAML Dispatch uses explicit `sandbox_state_dir` | Non-YAML `AppConfig.from_env()` callers |
 | `NGROK_AUTHTOKEN` | ngrok's own named authtoken variable (not a WFC credential) | Operator, `ngrok.env` |
 | `NGROK_DOMAIN` | Optional Compose hostname override (external to service env files) | Shell / Compose project `.env` |
 
-`controller-ci.json` uses **JSON field names** such as `database`,
-`controller_github_app.app_id`, `installation_id` and `pem`. These are
-not environment variables and therefore do not use `WFC_`.
+`agent-workflow.yaml` owns structured settings. Its `database.env` references
+`PG_RUNTIME_DSN`; credential definitions name explicit key-file environment
+variables. See the Controller YAML guide for the selected-mode contract.
 
 ## Safe setup and migration
 
 1. Use `compose.yaml` for the V1 stack. The old POC Compose definition and `.runtime/mcp.env.example` were removed; the root `compose.yaml` now defines the V1 stack.
-2. Copy missing templates only. **Never overwrite a working ignored local env file** when pulling from Git.
+2. Copy missing templates only. **Never overwrite a working ignored local configuration file** when pulling from Git.
 3. For the Controller MCP, restore the existing verified Auth0 values in `controller-mcp.env`; **do not** change to static Bearer merely because the starter file was blank.
 4. Keep the Controller App's **PEM** and **webhook secret** under `.secret/`, distinct from the Worker App.
 5. Check `docker compose -f compose.yaml config --quiet`, then restart only services whose configuration was intentionally changed.
@@ -100,7 +123,14 @@ not environment variables and therefore do not use `WFC_`.
 
 ## Sandbox state directory (R1-03)
 
-Set `WFC_SANDBOX_STATE_DIR` for the trusted host Controller to a private, persistent, absolute **local** directory. Unset means `~/.agent-workflow/sandbox-fences` for the **current process user**, so changing HOME/service identity can change the default and hide previous records. Pin the explicit value for operations and retain its contents across restarts. Do not store it inside a disposable worktree or ephemeral container layer.
+Set YAML Dispatch `sandbox_state_dir` explicitly to the existing private,
+persistent, absolute POSIX **local** directory. Retain its contents across
+restarts; do not store it inside a disposable worktree or ephemeral container
+layer. CI-only does not require it. Legacy non-YAML `AppConfig.from_env()`
+callers still recognize `WFC_SANDBOX_STATE_DIR`, defaulting to
+`~/.agent-workflow/sandbox-fences` for the current process user. Changing
+HOME/service identity can hide previous records. Do not use that environment
+override with the YAML Controller.
 
 Windows permits fixed local drives only; it rejects UNC shares, mapped network/removable drives, device paths, symlink/junction/reparse redirection and ambiguous path components. Linux uses the current mount namespace to reject known remote, virtual share, volatile and unknown filesystems (NFS, CIFS, 9p, tmpfs, etc.). The validation checks the directory at startup; it **cannot** defend against a privileged actor remounting or swapping parents afterward. Keep directory parents under trusted host ownership/ACLs.
 

@@ -1,0 +1,69 @@
+version: 1
+sandbox_state_dir: /var/lib/agent-workflow/sandbox-fences
+system:
+  repository: builacviet/agent-workflow
+  scratch: /srv/agent-workflow/scratch
+database:
+  env: PG_RUNTIME_DSN
+trusted_git:
+  image: sha256:1111111111111111111111111111111111111111111111111111111111111111
+ci:
+  controller_identity: controller
+  gate_required: true
+identities:
+  - id: controller
+    app_id: 1001
+    installation_id: 2001
+    app_slug: example-controller
+    bot_id: 3001
+    credential: controller-key
+    access: read-only
+  - id: worker
+    app_id: 1002
+    installation_id: 2002
+    app_slug: example-worker
+    bot_id: 3002
+    credential: worker-key
+    access: worker
+credentials:
+  - id: controller-key
+    kind: github-app
+    env: EXAMPLE_CONTROLLER_KEY_FILE
+  - id: worker-key
+    kind: github-app
+    env: EXAMPLE_WORKER_KEY_FILE
+  - id: agent-auth
+    kind: agent-auth
+    volume: agent-workflow-codex-auth-example
+    purpose: codex-auth
+agents:
+  - id: coder
+    identity_ref: worker
+    runtime: codex
+    provider: openai
+    model: operator-selected-model
+    effort: medium
+    image: sha256:2222222222222222222222222222222222222222222222222222222222222222
+    credential: agent-auth
+roles:
+  - id: dev
+    phase: code
+    agent: coder
+    role_instructions: docs/conventions/engineering-standards.md
+    phase_instructions: docs/tasks/TASK-001.md
+dispatch:
+  controller_identity: controller
+  gate_required: true
+  worker_identity: worker
+  role: dev
+  phase: code
+  timeout_seconds: 1800
+  seccomp_profile: /etc/agent-workflow/coder-seccomp.json
+  seccomp_sha256: "3333333333333333333333333333333333333333333333333333333333333333"
+  tasks:
+    - id: EXAMPLE-001
+      worktree: /srv/agent-workflow/worktrees/example-001
+      write_paths:
+        - src
+        - docs
+      handoff_path: docs/handoff.md
