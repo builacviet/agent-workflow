@@ -20,9 +20,27 @@ def _check_node(node: Node, seen: set[int], depth: int = 0) -> None:
     if id(node) in seen or depth > 50 or len(seen) >= 10_000:
         raise ValueError("aliased or oversized YAML structure")
     seen.add(id(node))
-    if isinstance(node, ScalarNode) and not nonsecret_env_value(node.value):
-        raise ValueError("inline credentials are forbidden")
-    if isinstance(node, MappingNode):
+    if isinstance(node, ScalarNode):
+        if node.tag not in {
+            "tag:yaml.org,2002:str",
+            "tag:yaml.org,2002:int",
+            "tag:yaml.org,2002:bool",
+            "tag:yaml.org,2002:null",
+        }:
+            raise ValueError("unsupported YAML scalar tag")
+        if node.tag == "tag:yaml.org,2002:null" and node.value not in {
+            "",
+            "~",
+            "null",
+            "Null",
+            "NULL",
+        }:
+            raise ValueError("invalid YAML null")
+        if not nonsecret_env_value(node.value):
+            raise ValueError("inline credentials are forbidden")
+    elif isinstance(node, MappingNode):
+        if node.tag != "tag:yaml.org,2002:map":
+            raise ValueError("unsupported YAML mapping tag")
         keys: set[str] = set()
         for key, value in node.value:
             if (
@@ -35,6 +53,8 @@ def _check_node(node: Node, seen: set[int], depth: int = 0) -> None:
             _check_node(key, seen, depth + 1)
             _check_node(value, seen, depth + 1)
     elif isinstance(node, SequenceNode):
+        if node.tag != "tag:yaml.org,2002:seq":
+            raise ValueError("unsupported YAML sequence tag")
         for child in node.value:
             _check_node(child, seen, depth + 1)
 
@@ -50,7 +70,11 @@ def load_yaml(text: str) -> dict[str, object]:
             if node is None:
                 raise ValueError
             _check_node(node, set())
-            data = loader.construct_document(node)
+            try:
+                data = loader.construct_document(node)
+            except (IndexError, KeyError, OverflowError):
+                # Malformed built-in scalar syntax can raise these exceptions.
+                raise ValueError("invalid YAML scalar") from None
         finally:
             loader.dispose()
         fields = {

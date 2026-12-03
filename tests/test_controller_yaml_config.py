@@ -523,3 +523,31 @@ def test_selected_agent_identity_chain_is_validated(document, failure):
         document["identities"][1]["credential"] = "missing-key"
     with pytest.raises(ConfigurationError):
         load(document)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "!!timestamp invalid-date",
+        '!!float ""',
+        '!!int ""',
+        "!!int +",
+        "!!bool invalid-bool",
+        "!!null invalid-null",
+        "!!binary Zm9v",
+        "!!set {item: null}",
+        "!!omap [{item: 1}]",
+        "!!str [item]",
+        "2026-01-01",
+    ],
+)
+@pytest.mark.parametrize("mode", ["ci", "dispatch"])
+def test_malformed_or_unsupported_yaml_tags_are_redacted(document, value, mode):
+    text = yaml.safe_dump(document)
+    assert "version: 1" in text
+    text = text.replace("version: 1", f"version: {value}", 1)
+    with pytest.raises(ConfigurationError) as caught:
+        AppConfig.from_yaml(text, mode=mode)
+    assert str(caught.value) == "invalid Controller YAML configuration"
+    assert caught.value.__context__ is None
+    assert caught.value.__cause__ is None
