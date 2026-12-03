@@ -29,9 +29,9 @@ and Publish credentials. The sandbox transport and detached watchdog remain in
 
 ## Independent worker images
 
-Phase 3.1 is retired; this is the current G3C image contract, not a live deployment runbook. The two JSON templates and legacy OAuth volume name are transitional until CLEAN-08. The future canonical YAML separates CI-only settings, Trusted Git, identities and per-agent image references. RUNTIME-02 will generate immutable image manifests from trusted build/test evidence, with explicit approval before activation; automatic registration is not implemented here.
+Phase 3.1 is retired. The Controller YAML/AppConfig cutover is merged (#210); use the [Controller configuration guide](../guides/controller-configuration.md) and tracked [YAML example](../../.runtime/agent-workflow.yaml.example). Legacy Controller JSON configuration and its two templates are retired; Worker request/result JSON and task-specification contracts remain unchanged. CI-only modes resolve their own settings and do not require Worker credentials, runtime images or Docker. Dispatch resolves the selected dev/code role and agent into typed `WorkerSettings`, with separate Controller/Worker identities, explicit credential references and immutable image pins. Other declared roles/providers and instruction references are inert; no new role routing or instruction execution is implied. This is the current source contract, not a live deployment runbook. Immutable image manifest generation and automatic registration remain separate target work (RUNTIME-02).
 
-Build commands for a disposable authorized development environment (actual build and two-worker conformance are pending G3D):
+Build commands for a disposable, separately authorized development environment (see the Owner-local G3D harness below for verification requirements):
 
 ```sh
 docker build -f docker/trusted-git.Dockerfile -t agent-workflow-trusted-git:local .
@@ -46,12 +46,9 @@ Trusted Git worker plus its shared leaf dependencies; the latter contains the
 Agent Runtime worker, wire codec and application errors. Neither copies the
 Controller, persistence adapters or the other worker. The runtime retains the
 existing Codex 0.161.0 and dev test tooling. COPY/import closure is checked offline;
-actual builds and two-worker execution remain G3D verification.
+actual image builds and two-worker execution require Owner-local G3D evidence.
 
-Set `trusted_git_image_id` and `agent_runtime_image_id` to distinct operator-approved
-local `sha256:` IDs (64 lowercase hex characters), as shown by placeholders in
-`.runtime/controller.json.example`. Replace those placeholders with inspected IDs.
-The old `image` key is rejected; no mutable-tag discovery or fallback is available.
+In canonical YAML, set `trusted_git.image` and the selected `agents[].image` to distinct operator-approved local `sha256:` IDs (64 lowercase hex characters). Replace the tracked example's placeholders with independently inspected IDs. `AppConfig` resolves them into `WorkerSettings.trusted_git_image_id` and `WorkerSettings.agent_runtime_image_id`. The old flat Controller JSON configuration is rejected; no mutable-tag discovery or fallback is available.
 Composition injects the runtime pin into the single built-in plugin registration.
 Prepare/Publish use the trusted pin; built-in Code and all Test/Probe stages use
 the runtime pin. Custom Code retains its own registry pin, `runtime_image`
@@ -117,10 +114,15 @@ The correction round records all results and recovery intent in one atomic repor
 Unacknowledged creates cannot be settled by an empty inventory; pending work or
 engine pins preserve dependent resources and cause nonzero exit. The production
 timeout requires proof of the intended sleeping workload, a spent budget and
-bounded confirmed stop. The approved shared-engine amendment validates the sole
-trusted `codex_auth_volume` setting in configuration and Code admission. Exact
-legacy names remain compatible; new `agent-workflow-codex-auth-<safe suffix>`
-names require the credential purpose label, local driver and no driver options.
+bounded confirmed stop. The approved shared-engine amendment validates the sole resolved
+`WorkerSettings.codex_auth_volume` in runtime admission. Current YAML references
+an agent credential with `kind: agent-auth`, `purpose: codex-auth` and a
+`volume` named `agent-workflow-codex-auth-<safe suffix>`; `AppConfig` resolves
+the selected agent's reference into that setting. The lower-level runtime
+validator retains exact legacy-name compatibility, but the current YAML schema
+does not accept the legacy volume name. Namespaced volumes require the actual
+Docker label `org.agent-workflow.credential=codex`, local driver and no driver
+options.
 Production inspects exact existing metadata only and never provisions volumes.
 The harness creates a unique synthetic labelled volume, verifies ownership before
 Code, and guards dispatch launch/stop/reconcile by recorded immutable IDs, image,

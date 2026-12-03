@@ -89,7 +89,7 @@ Only simplify/remove proven redundant setup or retired scopes after inventory an
 
 ## Dev implementation and self-check
 
-Use [AGENTS.md](../../AGENTS.md#finish-and-hand-off) and the [single Draft PR template](../templates/handoff.md). Record AC-to-test evidence, actual diff, commands/counts/skips and tested SHA. Do not generate duplicate per-task evidence Markdown. TL reviews the exact current HEAD; Owner alone merges.
+Use the [context/discovery](../../AGENTS.md#context-and-discovery) and [verification sequence](../../AGENTS.md#finish-and-hand-off) in AGENTS.md and the [single Draft PR template](../templates/handoff.md). Reuse valid evidence; focused tests during iteration do not replace required final verification. Record AC-to-test evidence, actual diff, commands/counts/skips and tested SHA. Do not generate duplicate per-task evidence Markdown. TL reviews the exact current HEAD; Owner alone merges.
 
 ## Product orchestration contracts (on demand)
 

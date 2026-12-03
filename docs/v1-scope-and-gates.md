@@ -2,7 +2,7 @@
 
 > **Status:** **Owner-approved V1 delivery scope** via [merged PR #22](https://github.com/builacviet/agent-workflow/pull/22) (merge `86c47481e0af6fc66c30d9e1cd70882e06ced678`). This contract does not by itself grant deployment, credential access, or task-execution approval.
 >
-> **Baseline:** `main` at `4a23d5dfac28c1f8ee71187fe00cac06e880d4d1` (following PR #21). [V1-00 acceptance criteria and planning draft](https://app.notion.com/p/412f92014abd81528012fd5ea320cde3).
+> **Historical design baseline:** `main` at `4a23d5dfac28c1f8ee71187fe00cac06e880d4d1` (following PR #21). This is the approved product target and historical gate lineage, not the manual DEVELOPMENT SOP or a current deployment report. [Current architecture](architecture.md) establishes source status: PostgreSQL-only runtime persistence, typed YAML/AppConfig and current runtime adapters. References below to legacy WFC/SQLite APIs, counters or host topology describe the original baseline unless independently verified; do not restore retired storage or treat target gates as implemented. [V1-00 acceptance criteria and planning draft](https://app.notion.com/p/412f92014abd81528012fd5ea320cde3).
 >
 > **Visual overview:** [V1 architecture + planning/execution flowcharts](v1-visual-flows.md) (Mermaid). Read these first for orientation; the written gates below remain authoritative.
 
@@ -10,7 +10,7 @@
 
 V1 delivers the smallest sequential, approval-gated workflow using the existing Phase 3.1 architecture, not a new orchestration platform.
 
-- **In scope:** ChatGPT TL planning; independent Codex CLI Dev, QC, and TL Reviewer roles; role-specific prompt/permissions and model/reasoning-effort from deployment environment; trusted Controller/Worker; existing Docker CLI, SQLite/WFC and GitHub App; GitHub Actions CI; Telegram notifications/identity-gated human approvals.
+- **In scope:** ChatGPT TL planning; independent Codex CLI Dev, QC, and TL Reviewer roles; role-specific prompt/permissions and model/reasoning-effort from deployment environment; trusted Controller/Worker; trusted Docker execution and GitHub App; PostgreSQL persistence in current source (historical baseline used SQLite/WFC); GitHub Actions CI; Telegram notifications/identity-gated human approvals.
 - **Deployment intent:** Keep the host Controller and Docker-CLI architecture; run the Controller under Linux systemd via the separately authorized V1 operations work. Current host engine authority is broad and risky; neither systemd operation nor production hardening is proven by this document.
 - **Compatibility:** Preserve Streamable HTTP `/mcp` and the **nine existing MCP tools**, including names, signatures, response contracts and authentication behavior. New functionality may only be added compatibly through separately approved tasks.
 - **Out of scope:** new Executor service, Podman/Controller-to-Executor IPC, GHCR or Grafana rollout, epic branches, concurrent/parallel task execution, auto-merge, new orchestration framework, recurring ChatGPT scheduler, and guaranteed ChatGPT-native mobile approval/notification.
@@ -52,10 +52,10 @@ This is **a specification for the product's automated Code stage**, not instruct
 
 ## 4. Failure, security and audit invariants
 
-- **`BLOCKED`:** operational uncertainty (network/timeouts, Docker issues, missing checks, uncertain publish, inconsistent GitHub/SQLite state). Do not count it as a code-review failure or automatically retry risky effects.
+- **`BLOCKED`:** operational uncertainty (network/timeouts, Docker issues, missing checks, uncertain publish, inconsistent GitHub/persisted workflow state). Do not count it as a code-review failure or automatically retry risky effects.
 - **`ESCALATED`:** second failed code-review round, or unresolved planning/review inconsistency requiring explicit human decision. Never exceed the two-round code-review cap.
 - Bind planning approvals to immutable package version/hash and code/CI/QC verdicts to exact commit SHA. Stale SHA, missing evidence or unverified model/effort where required must fail closed.
-- Keep GitHub App keys, tokens, MCP auth secrets, active SQLite/WFC DB and arbitrary host/engine control out of untrusted agents. Reusing the current **trusted host Controller → Docker CLI** is a known, narrowly scoped V1 architectural choice, not proof of least-privilege engine isolation or authorization to broaden that access.
+- Keep GitHub App keys, tokens, MCP auth secrets, active workflow database and arbitrary host/engine control out of untrusted agents. Reusing the current **trusted host Controller → Docker CLI** is a known, narrowly scoped V1 architectural choice, not proof of least-privilege engine isolation or authorization to broaden that access.
 - Record outcomes and provenance (plan version, task, base/head/merge SHA, reviewer, review round, AC, CI/QC evidence, Owner decision). Do not misstate target design as observed implementation.
 
 ## 5. Change control, evidence ownership and rework decisions

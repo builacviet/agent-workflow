@@ -17,7 +17,8 @@ Branch: <assigned branch>
 Worktree: <assigned path>
 Verification environment: <verified repository interpreter and test setup, or N/A>
 
-Read AGENTS.md and the approved Notion task. Verify the actual
+Read AGENTS.md and the approved Current Execution Contract in Notion.
+Decision History is not default context. Verify the actual
 repository, base, branch/worktree and configured Coder identities.
 If publication is authorized, check that the assigned repository,
 branch and resolved worktree satisfy the configured Coder skill's
@@ -35,7 +36,7 @@ Follow task-specific constraints and preserve protected boundaries.
 Verify the assigned test interpreter and required project imports before
 running checks. Use the approved disposable test environment; do not install
 dependencies or modify shared environments without authorization.
-Run required checks and review the actual diff.
+Follow AGENTS.md for focused checks, required final verification and full-diff self-review.
 If publication is authorized, use the verified Coder identity to
 commit/push the assigned branch and open one Draft PR.
 Report actual verification, PR/CI evidence or the exact blocker;

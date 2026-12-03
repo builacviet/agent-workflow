@@ -1,6 +1,6 @@
 # Manual Coder — Draft PR handoff
 
-**Put this in the GitHub PR description, not a new Markdown file.** GitHub owns implementation, test/CI evidence and review findings. The linked **Notion Task owns approved AC, the risk-based Scope Envelope (PRIMARY / bounded RELATED / PROTECTED), base and publish authorization**; do not copy its full requirements here. Notion Comments are only for questions, status and links. Never include credentials or secret-bearing logs.
+**Put this in the GitHub PR description, not a new Markdown file.** GitHub owns implementation, test/CI evidence and review findings. The linked **Notion Current Execution Contract owns approved AC, the risk-based Scope Envelope (PRIMARY / bounded RELATED / PROTECTED), base and publish authorization**; do not copy its full requirements here. Notion Comments are only for questions, status and links. Never include credentials or secret-bearing logs.
 
 ## Task and change
 - **Task:** `<TASK-ID>` — [approved Notion task](<NOTION-URL>)
@@ -18,7 +18,7 @@
 | `<scoped test / Ruff / architecture>` | `<OS, Python, SHA>` | `<exit; counts>` | `<NONE or NOT VERIFIED + reason>` |
 | `<push HEAD / pull_request merge ref>` | `<actual event + SHA>` | `<result>` | `<gaps>` |
 
-- CI **push HEAD** and **pull_request merge-ref** are different evidence. If CI is pending or not observed, say `NOT VERIFIED`, not PASS. New HEAD invalidates old SHA-bound evidence.
+- Record the required final-candidate verification from [AGENTS.md](../../AGENTS.md#finish-and-hand-off); identify any checks rerun after material changes. CI **push HEAD** and **pull_request merge-ref** are different evidence. If CI is pending or not observed, say `NOT VERIFIED`, not PASS. New HEAD invalidates old SHA-bound evidence.
 
 ## Concise checked self-review
 
