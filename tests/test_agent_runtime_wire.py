@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from test_worker_config import worker_settings
 
 from agent_workflow.application.dispatch.ports import DispatchClaim
 from agent_workflow.application.exceptions import RuntimeContractError
@@ -29,11 +30,13 @@ def boundary(tmp_path, monkeypatch):
 
     monkeypatch.setattr(docker_runtime.time, "time", lambda: 100)
     runtime = DockerRuntime(
-        {
-            "model": "gpt-6-luna",
-            "trusted_git_image_id": "sha256:" + "1" * 64,
-            "agent_runtime_image_id": "sha256:" + "2" * 64,
-        },
+        worker_settings(
+            {
+                "model": "gpt-6-luna",
+                "trusted_git_image_id": "sha256:" + "1" * 64,
+                "agent_runtime_image_id": "sha256:" + "2" * 64,
+            }
+        ),
         dispatch=Mock(),
         leadership_guard=lambda: True,
         sandbox=SandboxManager(tmp_path / "fences"),

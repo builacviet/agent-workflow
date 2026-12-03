@@ -5,7 +5,7 @@ Dependencies: Application operations and PostgreSQL adapters.
 
 from collections.abc import Callable
 
-from agent_workflow.app_config import AppConfig
+from agent_workflow.app_config import AppConfig, WorkerSettings
 from agent_workflow.application.runtime.ports import RuntimeAdapters
 from agent_workflow.infrastructure.database.repositories.dispatch_ledger import (
     PostgresDispatchLedger,
@@ -22,7 +22,7 @@ from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
 
 
 def create_runtime_adapters(
-    config: dict,
+    config: WorkerSettings,
     dispatch: PostgresDispatchLedger,
     leadership: PostgresLeadershipLock,
     leadership_guard: Callable[[], None],

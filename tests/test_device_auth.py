@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from test_worker_config import worker_settings
 
 from agent_workflow.application.dispatch.ports import DispatchClaim
 from agent_workflow.application.runtime.dtos import RuntimeRequest
@@ -85,7 +86,7 @@ def test_only_code_gets_device_auth_mount(tmp_path, monkeypatch, mode):
         lambda args, *rest: calls.append(args) or b"ok",
     )
     runtime = DockerRuntime(
-        config,
+        worker_settings(config),
         dispatch=Mock(),
         leadership_guard=lambda: True,
         sandbox=sandbox.SandboxManager(tmp_path / "sandbox-fences"),
@@ -101,7 +102,7 @@ def test_only_code_gets_device_auth_mount(tmp_path, monkeypatch, mode):
     if mode == "code":
         registry = RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),))
         request = RuntimeRequest(
-            runtime_spec_from_config(config),
+            runtime_spec_from_config(worker_settings(config)),
             "dev",
             "code",
             claim.dispatch_id,
@@ -249,7 +250,10 @@ def test_trusted_stage_rejects_identity_mismatch_before_launch(
     launch = Mock()
     monkeypatch.setattr(sandbox, "run_container", launch)
     runtime = DockerRuntime(
-        config, dispatch=Mock(), leadership_guard=lambda: True, sandbox=engine
+        worker_settings(config),
+        dispatch=Mock(),
+        leadership_guard=lambda: True,
+        sandbox=engine,
     )
     claim = DispatchClaim(
         "a" * 32,

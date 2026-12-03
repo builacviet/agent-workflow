@@ -16,6 +16,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 from test_agent_workflow import HEAD, NEXT, spec
+from test_worker_config import controller_settings
 
 from agent_workflow import budget
 from agent_workflow.app_config import AppConfig
@@ -873,7 +874,8 @@ def test_controller_entrypoint_fake_worker_pg_lifecycle(
 
     def run_dispatch():
         return dispatch_cli.run_dispatch_pass(
-            config, app, compose=dispatch_deps.compose_dispatch_execution
+            controller_settings(config, app),
+            compose=dispatch_deps.compose_dispatch_execution,
         ).worker_completed
 
     try:

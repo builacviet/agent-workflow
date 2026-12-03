@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
+from test_worker_config import controller_settings, worker_settings
 
 from agent_workflow.app_config import AppConfig
 from agent_workflow.composition import dispatch_deps
@@ -97,12 +98,12 @@ def test_controller_injects_same_policy_without_docker_launch(
         "agent_runtime_image_id": "sha256:" + "2" * 64,
     }
     with dispatch_deps.compose_dispatch_execution(
-        config, AppConfig.from_env()
+        controller_settings(config, AppConfig.from_env())
     ) as use_case:
         assert use_case._dispatch.identity == DispatchIdentity(1, 2, "fixture-app", 123)
 
     preflight.assert_called_once()
-    assert preflight.call_args.args[0] == config
+    assert preflight.call_args.args[0] == worker_settings(config)
     assert type(preflight.call_args.args[1]) is dispatch_deps.RuntimeRegistry
     open_database.assert_called_once()
     assert open_database.call_args.args[0].ci_gate_required is expected

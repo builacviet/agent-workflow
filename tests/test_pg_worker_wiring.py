@@ -13,6 +13,7 @@ from sqlalchemy import create_engine
 from test_agent_runtime import assignment_for
 from test_pg_controller_composition import _compose
 from test_runtime_plugins import FakePlugin
+from test_worker_config import worker_settings
 
 from agent_workflow.app_config import AppConfig
 from agent_workflow.application.ci.use_cases.track_ci_task import TrackCiTaskUseCase
@@ -61,7 +62,7 @@ def compose_postgres_worker(
     config, service, dependencies, leadership_guard, *, app_config
 ):
     return dispatch_deps._create_runtime_adapters(
-        config,
+        worker_settings(config),
         dependencies.ci_factory,
         service,
         dependencies.handoff_provider,
@@ -114,8 +115,12 @@ def _compose_dispatch(
         "app_slug": "fixture-app",
         "bot_id": 123,
     } | config
+    config = worker_settings(config)
     use_case = dispatch_deps.create_dispatch_use_case(
-        config, factory, registry=registry or _codex_registry(), app_config=app_config
+        worker_settings(config),
+        factory,
+        registry=registry or _codex_registry(),
+        app_config=app_config,
     )
     return _bind_dependencies(use_case, config, factory, dependencies, app_config)
 
@@ -418,26 +423,31 @@ def test_missing_or_invalid_injection_cannot_fall_back(
         "sandbox": sandbox.SandboxManager(app_config.sandbox_state_dir),
     }
     with pytest.raises(TypeError, match="required keyword-only arguments"):
-        docker_runtime.DockerRuntime(config)
+        docker_runtime.DockerRuntime(worker_settings(config))
     for port in injected:
         with pytest.raises(TypeError, match=port):
             docker_runtime.DockerRuntime(
-                config, **{key: value for key, value in injected.items() if key != port}
+                worker_settings(config),
+                **{key: value for key, value in injected.items() if key != port},
             )
         for invalid in (None, object()):
             with pytest.raises(TypeError, match="Worker requires injected dispatch"):
-                docker_runtime.DockerRuntime(config, **(injected | {port: invalid}))
+                docker_runtime.DockerRuntime(
+                    worker_settings(config), **(injected | {port: invalid})
+                )
     with pytest.raises(TypeError, match="Worker requires injected dispatch"):
-        docker_runtime.DockerRuntime(config, **dict.fromkeys(injected))
+        docker_runtime.DockerRuntime(worker_settings(config), **dict.fromkeys(injected))
     for invalid in (
         sandbox.SandboxManager(),
         sandbox.SandboxManager(Path("relative")),
     ):
         with pytest.raises(TypeError, match="durable sandbox"):
-            docker_runtime.DockerRuntime(config, **(injected | {"sandbox": invalid}))
+            docker_runtime.DockerRuntime(
+                worker_settings(config), **(injected | {"sandbox": invalid})
+            )
     with pytest.raises(ValueError, match="safe, durable local directory"):
         docker_runtime.DockerRuntime(
-            config,
+            worker_settings(config),
             **(injected | {"sandbox": sandbox.SandboxManager(Path(tmp_path.anchor))}),
         )
 

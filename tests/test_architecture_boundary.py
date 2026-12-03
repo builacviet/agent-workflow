@@ -11,6 +11,7 @@ from test_agent_runtime import assignment_for
 from test_agent_workflow import spec
 from test_runtime_plugins import FAKE_IMAGE_ID, FakePlugin
 from test_trusted_git_boundary import publish
+from test_worker_config import worker_settings
 
 from agent_workflow.application.dispatch import run_dispatch_pass
 from agent_workflow.application.dispatch.ports import DispatchClaim
@@ -146,17 +147,28 @@ def injected_runtime(config, state, ledger, sandbox_manager, *, plugins=()):
         )
 
     handoff.execute.side_effect = register
+    fixture_image = config.get("runtime_image")
+    if config.get("runtime") == "codex":
+        config = {
+            key: value
+            for key, value in config.items()
+            if key not in {"runtime", "provider"}
+        }
+    config = worker_settings(
+        {key: value for key, value in config.items() if key != "runtime_image"}
+    )
     runtime = DockerRuntime(
-        config,
+        worker_settings(config),
+        fixture_runtime_image=fixture_image,
         dispatch=ledger,
         leadership_guard=lambda: True,
         sandbox=sandbox_manager,
     )
     execution = AgentExecutionService(
         adapter_factory=lambda _guard: RuntimeAdapters(
-            runtime, RuntimeWorkspace(config)
+            runtime, RuntimeWorkspace(worker_settings(config))
         ),
-        runtime_spec=lambda: runtime_spec_from_config(config),
+        runtime_spec=lambda: runtime_spec_from_config(worker_settings(config)),
         registry=RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64), *plugins)),
         assignment_payload=worker_assignment_payload,
         dispatch=ledger,
@@ -220,9 +232,9 @@ def test_dispatch_pass_only_launches_phases_and_receives_result(
         plugins=(FakePlugin(),),
     )
     if runtime_name == "codex":
-        # Exercise backwards compatibility with existing operator configs.
-        runtime.config.pop("runtime")
-        runtime.config.pop("provider")
+        # The internal typed fixture retains the built-in selection defaults.
+        assert runtime.config.runtime == "codex"
+        assert runtime.config.provider == "openai"
     calls = []
     monkeypatch.setattr(
         docker_runtime, "_selected_host", lambda: "unix:///fixture.sock"

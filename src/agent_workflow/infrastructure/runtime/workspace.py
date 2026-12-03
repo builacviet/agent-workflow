@@ -19,6 +19,7 @@ from agent_workflow.budget import check_deadline
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError, DomainError
 from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
+from agent_workflow.infrastructure.config.resolved_controller import WorkerSettings
 
 GENERATED = {".pytest_cache", "__pycache__"}
 MAX_SNAPSHOT_FILES = 10_000
@@ -84,7 +85,7 @@ def source_digest(root: Path) -> str:
 
 
 class RuntimeWorkspace:
-    def __init__(self, config: dict) -> None:
+    def __init__(self, config: WorkerSettings) -> None:
         self.config = config
 
     source_digest = staticmethod(source_digest)
@@ -94,10 +95,10 @@ class RuntimeWorkspace:
     ) -> tuple[Path, WorkerEnvelope]:
         try:
             configured = DispatchIdentity(
-                self.config["app_id"],
-                self.config["installation_id"],
-                self.config["app_slug"],
-                self.config["bot_id"],
+                self.config.app_id,
+                self.config.installation_id,
+                self.config.app_slug,
+                self.config.bot_id,
             )
         except (KeyError, BusinessRuleError):
             raise RuntimeContractError("invalid configured dispatch identity") from None
@@ -105,9 +106,9 @@ class RuntimeWorkspace:
             raise RuntimeContractError(
                 "configured dispatch identity differs from claim"
             )
-        task = self.config["tasks"][context["task_id"]]
-        stage = Path(task["worktree"]) / ".runtime" / "dispatch" / claim.dispatch_id
-        root = Path(task["worktree"]).resolve(strict=True)
+        task = self.config.tasks[context["task_id"]]
+        stage = Path(task.worktree) / ".runtime" / "dispatch" / claim.dispatch_id
+        root = Path(task.worktree).resolve(strict=True)
         if not stage.resolve().is_relative_to(root):
             raise RuntimeContractError("dispatch path escapes allowed worktree")
         for parent in stage.parents:
@@ -121,8 +122,8 @@ class RuntimeWorkspace:
             "context": context,
             "input_sha": claim.input_sha,
             "deadline": claim.deadline,
-            "write_paths": task["write_paths"],
-            "handoff_path": task["handoff_path"],
+            "write_paths": list(task.write_paths),
+            "handoff_path": task.handoff_path,
             "app_id": claim.identity.app_id,
             "installation_id": claim.identity.installation_id,
             "app_slug": claim.identity.app_slug,

@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 from test_agent_workflow import BASE, HEAD, NEXT, REPO, spec
+from test_worker_config import ci_settings
 
 from agent_workflow import budget
 from agent_workflow.app_config import AppConfig
@@ -896,7 +897,9 @@ def test_reconcile_blocks_incomplete_or_synthetic_evidence_and_recovers(setup):
             return result
 
     checks = Checks(head=HEAD)
-    with compose_ci_execution(CONTROLLER_CONFIG, config, checks=checks) as use_case:
+    with compose_ci_execution(
+        ci_settings(CONTROLLER_CONFIG, config), checks=checks
+    ) as use_case:
         for phase, reason in [
             ("missing", "REQUIRED_CHECK_MISSING"),
             ("pending", "CHECK_PENDING"),
@@ -914,7 +917,9 @@ def test_reconcile_blocks_incomplete_or_synthetic_evidence_and_recovers(setup):
         reader, _ = create_ci_state_adapters(restarted)
         approved = CheckCiApprovalUseCase(reader).execute
         checks = FakeChecks()
-        with compose_ci_execution(CONTROLLER_CONFIG, config, checks=checks) as use_case:
+        with compose_ci_execution(
+            ci_settings(CONTROLLER_CONFIG, config), checks=checks
+        ) as use_case:
             response = run_ci_pass(use_case, CiRunRequest(startup=False))
             assert response == CiRunResponse(1, 0)
             calls = checks.calls
@@ -969,7 +974,9 @@ def test_reconcile_settles_failure_or_replays_retained_delivery(
     checks = Checks(
         unavailable=scenario == "offline", head=NEXT if scenario == "stale" else HEAD
     )
-    with compose_ci_execution(CONTROLLER_CONFIG, config, checks=checks) as use_case:
+    with compose_ci_execution(
+        ci_settings(CONTROLLER_CONFIG, config), checks=checks
+    ) as use_case:
         assert run_ci_pass(use_case, CiRunRequest(startup=False)) == CiRunResponse(
             1, int(scenario != "failed")
         )
@@ -985,7 +992,7 @@ def test_reconcile_settles_failure_or_replays_retained_delivery(
         assert reader.pending_events() == [delivery]
 
     with compose_ci_execution(
-        CONTROLLER_CONFIG, config, checks=FakeChecks()
+        ci_settings(CONTROLLER_CONFIG, config), checks=FakeChecks()
     ) as use_case:
         response = run_ci_pass(use_case, CiRunRequest(startup=False))
         assert response == CiRunResponse(1, 0)
@@ -1006,7 +1013,9 @@ def test_pg_ci_entrypoint_reconciles_while_controller_holds_its_lock(setup):
 
     with PostgresLeadershipLock(factory, LeadershipDomain.CONTROLLER) as controller:
         assert controller.try_acquire()
-        with compose_ci_execution(CONTROLLER_CONFIG, config, checks=checks) as use_case:
+        with compose_ci_execution(
+            ci_settings(CONTROLLER_CONFIG, config), checks=checks
+        ) as use_case:
             run_ci_once(use_case)
         assert controller.is_held()
         with PostgresLeadershipLock(factory, LeadershipDomain.CI_WATCHER) as successor:
@@ -1029,7 +1038,9 @@ def test_pg_ci_watch_two_passes_ack_once(setup):
     checks = FakeChecks(head=HEAD)
     sleeps = []
 
-    with compose_ci_execution(CONTROLLER_CONFIG, config, checks=checks) as use_case:
+    with compose_ci_execution(
+        ci_settings(CONTROLLER_CONFIG, config), checks=checks
+    ) as use_case:
         run_ci_watch(use_case, sleep=sleeps.append, stop=lambda: len(sleeps) == 2)
 
     assert sleeps == [2, 2]
@@ -1053,7 +1064,9 @@ def test_pg_ci_watch_denied_leader_keeps_inbox_pending(setup):
     try:
         with (
             pytest.raises(ApplicationError, match="leadership unavailable"),
-            compose_ci_execution(CONTROLLER_CONFIG, config, checks=checks) as use_case,
+            compose_ci_execution(
+                ci_settings(CONTROLLER_CONFIG, config), checks=checks
+            ) as use_case,
         ):
             run_ci_watch(
                 use_case, sleep=lambda _: pytest.fail("denied leader must not retry")
@@ -1132,7 +1145,9 @@ def test_lost_watcher_session_keeps_real_inbox_pending(setup):
     checks.list_check_runs = Mock(side_effect=blocked_request)
 
     def run_pass():
-        with compose_ci_execution(CONTROLLER_CONFIG, config, checks=checks) as use_case:
+        with compose_ci_execution(
+            ci_settings(CONTROLLER_CONFIG, config), checks=checks
+        ) as use_case:
             run_ci_once(use_case)
 
     with (

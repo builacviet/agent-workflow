@@ -14,6 +14,7 @@ from agent_workflow.application.exceptions import (
 )
 from agent_workflow.domain.workflow_identity import REPOSITORY
 from agent_workflow.github_app_credentials import validate_worker_app_credentials
+from agent_workflow.infrastructure.config.resolved_controller import WorkerSettings
 from agent_workflow.infrastructure.github.app_token import ControllerAppToken
 from agent_workflow.infrastructure.github.client import GitHubClient
 from agent_workflow.infrastructure.runtime.registry import (
@@ -77,14 +78,14 @@ def independent_path(path: Path, *, directory: bool = False) -> None:
             raise InvalidApplicationRequestError("v2 paths are forbidden")
 
 
-def validate_image_ids(config: dict) -> tuple[str, str]:
+def validate_image_ids(config: WorkerSettings) -> tuple[str, str]:
     """Require explicit, independent operator-approved worker image pins."""
     pins = tuple(
-        config.get(key) for key in ("trusted_git_image_id", "agent_runtime_image_id")
+        getattr(config, key)
+        for key in ("trusted_git_image_id", "agent_runtime_image_id")
     )
     if (
-        "image" in config
-        or any(
+        any(
             not isinstance(pin, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", pin)
             for pin in pins
         )
@@ -96,34 +97,34 @@ def validate_image_ids(config: dict) -> tuple[str, str]:
     return pins
 
 
-def validate_config(config: dict, *, require_database: bool = True) -> None:
-    if config.get("repository") != REPOSITORY or not config.get("tasks"):
+def validate_config(config: WorkerSettings) -> None:
+    if type(config) is not WorkerSettings:
+        raise InvalidApplicationRequestError("typed Worker settings required")
+    if config.repository != REPOSITORY or not config.tasks:
         raise InvalidApplicationRequestError(
             "explicit repository and task allowlist required"
         )
-    for key in (
-        ("database", "pem", "scratch") if require_database else ("pem", "scratch")
-    ):
-        path = Path(config[key])
+    for key in ("pem", "scratch"):
+        path = Path(getattr(config, key))
         if not path.is_absolute():
             raise InvalidApplicationRequestError("absolute operator paths required")
         independent_path(path, directory=key == "scratch")
-    if config.get("runtime", "codex") == "codex":
-        profile = Path(config["seccomp_profile"])
+    if config.runtime == "codex":
+        profile = Path(config.seccomp_profile)
         if not profile.is_absolute() or not profile.is_file() or profile.is_symlink():
             raise InvalidApplicationRequestError(
                 "absolute independent seccomp profile required"
             )
         independent_path(profile)
-        if hashlib.sha256(profile.read_bytes()).hexdigest() != config["seccomp_sha256"]:
+        if hashlib.sha256(profile.read_bytes()).hexdigest() != config.seccomp_sha256:
             raise InvalidApplicationRequestError("seccomp profile digest mismatch")
-        validate_codex_auth_volume(config.get("codex_auth_volume"))
+        validate_codex_auth_volume(config.codex_auth_volume)
     validate_image_ids(config)
-    if not isinstance(config.get("model"), str) or not config["model"].strip():
+    if not isinstance(config.model, str) or not config.model.strip():
         raise InvalidApplicationRequestError("operator-selected model required")
     roots = set()
-    for task in config["tasks"].values():
-        root = Path(task["worktree"])
+    for task in config.tasks.values():
+        root = Path(task.worktree)
         if not root.is_absolute() or is_linked(root) or not root.is_dir():
             raise InvalidApplicationRequestError(
                 "dedicated canonical worktree required"
@@ -134,26 +135,26 @@ def validate_config(config: dict, *, require_database: bool = True) -> None:
             raise InvalidApplicationRequestError("task requires linked Git worktree")
         independent_path(root, directory=True)
         roots.add(root.resolve())
-        if not task.get("write_paths"):
+        if not task.write_paths:
             raise InvalidApplicationRequestError(
                 "explicit write path allowlist required"
             )
-        for prefix in task["write_paths"]:
+        for prefix in task.write_paths:
             safe_path(prefix)
     if (
-        type(config.get("timeout_seconds", 1800)) is not int
-        or not 60 <= config.get("timeout_seconds", 1800) <= 3600
+        type(config.timeout_seconds) is not int
+        or not 60 <= config.timeout_seconds <= 3600
     ):
         raise InvalidApplicationRequestError("invalid timeout")
 
 
 def validate_dispatch_worker_config(
-    config: dict,
+    config: WorkerSettings,
     registry: RuntimeRegistry,
 ) -> None:
     """Validate local settings only: no database, Docker or GitHub requests."""
     try:
-        validate_config(config, require_database=False)
+        validate_config(config)
         # The approved registry is shared with the per-claim Worker.
         registry.validate_selection(
             runtime_spec_from_config(config),
@@ -163,31 +164,33 @@ def validate_dispatch_worker_config(
         )
         # Validate locally, independently of the trusted Worker's publication client.
         worker_pem = validate_worker_app_credentials(
-            config["app_id"],
-            config["installation_id"],
-            Path(config["pem"]),
-            config["app_slug"],
-            config["bot_id"],
+            config.app_id,
+            config.installation_id,
+            Path(config.pem),
+            config.app_slug,
+            config.bot_id,
         )
-        gate = config["controller_github_app"]
+        gate = config.controller_github_app
+        if gate is None:
+            raise InvalidApplicationRequestError("Controller settings required")
         controller = ControllerAppToken(
-            app_id=gate["app_id"],
-            installation_id=gate["installation_id"],
-            pem_path=gate["pem"],
+            app_id=gate.app_id,
+            installation_id=gate.installation_id,
+            pem_path=gate.pem,
             request_json=GitHubClient().request_json,
         )
-        controller_pem = Path(gate["pem"]).resolve(strict=True)
+        controller_pem = Path(gate.pem).resolve(strict=True)
         if (
             not controller_pem.is_file()
             or worker_pem == controller_pem
-            or config["app_id"] == controller.app_id
-            or config["installation_id"] == controller.installation_id
+            or config.app_id == controller.app_id
+            or config.installation_id == controller.installation_id
         ):
             raise InvalidApplicationRequestError(
                 "separate Controller and Worker credentials required"
             )
-        roots = [Path(config["scratch"]).resolve()] + [
-            Path(task["worktree"]).resolve() for task in config["tasks"].values()
+        roots = [Path(config.scratch).resolve()] + [
+            Path(task.worktree).resolve() for task in config.tasks.values()
         ]
         if any(
             pem.is_relative_to(root)

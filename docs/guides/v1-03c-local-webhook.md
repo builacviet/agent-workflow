@@ -28,14 +28,14 @@ Create a dedicated read-only App installed only on builacviet/agent-workflow. Pe
 
 ## Local configuration
 
-See [.runtime configuration inventory](../../.runtime/README.md) for the active and legacy templates, ownership, and key meanings. All non-example files and PEM/secret material are local-only and Git-ignored. The full worker Controller uses a separate `controller.json`; do not substitute it for the `controller-ci.json` CI-only configuration.
+See [.runtime configuration inventory](../../.runtime/README.md) for the active and legacy templates, ownership, and key meanings. All non-example files and PEM/secret material are local-only and Git-ignored. The current Controller uses canonical YAML; see [Controller configuration](controller-configuration.md) for independent CI and Dispatch selections.
 
 
 1. On the trusted host, copy .runtime/controller-webhook.env.example to .runtime/controller-webhook.env and set the PostgreSQL runtime DSN and Controller App Installation ID.
 2. Keep the local webhook secret file at .secret/controller-webhook-secret (exact configured secret, no extra spaces).
-3. Copy `.runtime/controller-ci.json.example` to `.runtime/controller-ci.json`, remove its legacy `database` field, and set the Controller App ID, Installation ID and absolute PEM path. CI-only mode uses only Controller App credentials.
+3. Copy `.runtime/agent-workflow.yaml.example` to `.runtime/agent-workflow.yaml` and configure the `ci` section and its read-only Controller identity. Explicitly inject `PG_RUNTIME_DSN` and the referenced Controller key-file variable. CI-only mode does not resolve Worker credentials.
 4. Configure .runtime/controller-mcp.env and .runtime/ngrok.env. New controller-stack MCP templates select Auth0 OAuth, but copying the template alone is insufficient: restore the verified Auth0 issuer, allowed subject, and ChatGPT CIMD client identity from the existing trusted setup. Do not use a short-lived Bearer workaround for an OAuth deployment.
-5. In the trusted host Controller environment, set `PG_RUNTIME_DSN` to the same PostgreSQL database used by the webhook receiver. For CI reviewer gating, MCP must also use that database and both MCP and Controller need `WFC_CI_GATE_REQUIRED=1`. Verify the tracked task has a trusted PR handoff and CI tracking before testing the reviewer gate.
+5. In the trusted host Controller environment, set `PG_RUNTIME_DSN` to the same PostgreSQL database used by the webhook receiver. For CI reviewer gating, MCP must also use that database and MCP needs `WFC_CI_GATE_REQUIRED=1` and the Controller YAML needs `ci.gate_required: true`. Verify the tracked task has a trusted PR handoff and CI tracking before testing the reviewer gate.
 
 ## Local Compose and CI-only process
 
@@ -49,13 +49,12 @@ approved, disposable PostgreSQL environment.
 
 Start CI-only consumption in a trusted host terminal (no Codex worker is dispatched):
 
-    python -m agent_workflow.interfaces.cli.controller .runtime/controller-ci.json --ci-once
-    python -m agent_workflow.interfaces.cli.controller .runtime/controller-ci.json --ci-watch
+    python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --ci-once
+    python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --ci-watch
 
 Run exactly one of the commands above. Both modes read the durable webhook inbox
-from PostgreSQL through `PG_RUNTIME_DSN`. Use a config containing
-`controller_github_app` with the read-only App settings and omit the historical
-SQLite `database` field. At startup the Controller can recheck a bounded set
+from PostgreSQL through `PG_RUNTIME_DSN`. Use the canonical YAML `ci` identity and credential references. Unset legacy
+`WFC_CI_GATE_REQUIRED` and `WFC_SANDBOX_STATE_DIR` overrides for this CLI. At startup the Controller can recheck a bounded set
 of tracked PRs. After startup, watch mode checks PostgreSQL for pending
 notifications and queries GitHub when pending work needs reconciliation. A pass
 with an empty inbox after startup makes no GitHub requests.

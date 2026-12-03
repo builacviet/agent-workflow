@@ -1,15 +1,60 @@
 """Worker configuration and path validation regressions."""
 
-import json
-
 import pytest
 
+from agent_workflow.app_config import AppConfig, ResolvedControllerSettings
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
+from agent_workflow.infrastructure.config.resolved_controller import (
+    GitHubSettings,
+    WorkerSettings,
+    WorkerTaskSettings,
+)
 from agent_workflow.infrastructure.runtime.worker_config import (
     safe_path,
     validate_config,
 )
 from agent_workflow.workers.trusted_git.infrastructure.app_auth import REPOSITORY
+
+
+def worker_settings(values):
+    """Typed fixture adapter; preserve malformed values for admission regressions."""
+    if isinstance(values, WorkerSettings):
+        return values
+    values = dict(values)
+    unknown = values.keys() - WorkerSettings.model_fields.keys() - {"database"}
+    if unknown:
+        raise InvalidApplicationRequestError("unsupported fixture settings")
+    values.pop("database", None)  # Obsolete fixture path is never a runtime input.
+    if isinstance(values.get("tasks"), dict):
+        values["tasks"] = {
+            key: WorkerTaskSettings.model_construct(
+                **(dict(task) | {"write_paths": tuple(task.get("write_paths", ()))})
+            )
+            if isinstance(task, dict)
+            else task
+            for key, task in values["tasks"].items()
+        }
+    if isinstance(values.get("controller_github_app"), dict):
+        values["controller_github_app"] = GitHubSettings.model_construct(
+            **values["controller_github_app"]
+        )
+    return WorkerSettings.model_construct(**values)
+
+
+def controller_settings(values, app_config):
+    worker = worker_settings(values)
+    return ResolvedControllerSettings(
+        app_config=app_config,
+        controller=worker.controller_github_app
+        or GitHubSettings(
+            app_id=3,
+            installation_id=4,
+            app_slug="fixture-controller",
+            bot_id=456,
+            pem="/fixture/controller.pem",
+        ),
+        worker=worker,
+    )
 
 
 @pytest.mark.parametrize(
@@ -35,7 +80,7 @@ def test_reject_unsafe_paths(path):
 
 def test_configuration_requires_explicit_scope():
     with pytest.raises(InvalidApplicationRequestError):
-        validate_config({"repository": "other/repo", "tasks": {}})
+        validate_config(worker_settings({"repository": "other/repo", "tasks": {}}))
 
 
 @pytest.fixture
@@ -78,10 +123,10 @@ def config(tmp_path):
 
 
 def test_valid_config_and_profile_digest(config):
-    validate_config(config)
+    validate_config(worker_settings(config))
     config["seccomp_sha256"] = "0" * 64
     with pytest.raises(InvalidApplicationRequestError, match="digest"):
-        validate_config(config)
+        validate_config(worker_settings(config))
 
 
 @pytest.mark.parametrize(
@@ -94,7 +139,7 @@ def test_valid_config_and_profile_digest(config):
         ("agent_runtime_image_id", "bad image"),
         ("model", ""),
         ("timeout_seconds", 60.5),
-        ("database", "v2-path"),
+        ("scratch", "v2-path"),
     ],
 )
 def test_invalid_config_boundaries(config, key, value, tmp_path):
@@ -104,7 +149,7 @@ def test_invalid_config_boundaries(config, key, value, tmp_path):
         value = str(tmp_path / "agent_workflow_v2" / "data.sqlite3")
     config[key] = value
     with pytest.raises(InvalidApplicationRequestError):
-        validate_config(config)
+        validate_config(worker_settings(config))
 
 
 @pytest.mark.parametrize(
@@ -122,26 +167,19 @@ def test_cross_platform_path_aliases_are_rejected(path):
         safe_path(path)
 
 
-def test_documented_shared_database_configuration(config, tmp_path):
+def test_documented_yaml_configuration(config, tmp_path):
     from pathlib import Path
 
-    root = Path(__file__).resolve().parents[1]
-    sample = json.loads((root / ".runtime/controller.json.example").read_text())
-    assert sample["database"].endswith("data/controller/workflow.sqlite3")
-    for key in (
-        "pem",
-        "codex_auth_volume",
-        "scratch",
-        "seccomp_profile",
-        "seccomp_sha256",
-    ):
-        sample[key] = config[key]
-    sample["database"] = str(tmp_path / "data/controller/workflow.sqlite3")
-    sample["tasks"] = config["tasks"]
-    validate_config(sample)
-    sample["database"] = str(tmp_path / "agent_workflow_v2/data/workflow.sqlite3")
+    from agent_workflow.infrastructure.runtime.worker_config import independent_path
+
+    guide = Path("docs/guides/controller-configuration.md").read_text()
+    text = guide.split("```yaml\n", 1)[1].split("```", 1)[0]
+    sample = AppConfig.from_yaml(text, mode="dispatch")
+    assert sample.database.env == "PG_RUNTIME_DSN"
+    assert sample.dispatch.tasks
+    validate_config(worker_settings(config))
     with pytest.raises(InvalidApplicationRequestError, match="v2 paths"):
-        validate_config(sample)
+        independent_path(tmp_path / "agent_workflow_v2/data/workflow.sqlite3")
 
 
 @pytest.mark.parametrize(
@@ -286,7 +324,7 @@ def test_explicit_project_auth_volume_names(config, name):
 
     assert validate_codex_auth_volume(name) == name
     config["codex_auth_volume"] = name
-    validate_config(config)
+    validate_config(worker_settings(config))
 
 
 @pytest.mark.parametrize(
@@ -318,4 +356,48 @@ def test_auth_volume_name_rejects_untrusted_mount_syntax(config, name):
         validate_codex_auth_volume(name)
     config["codex_auth_volume"] = name
     with pytest.raises(InvalidApplicationRequestError):
-        validate_config(config)
+        validate_config(worker_settings(config))
+
+
+def ci_settings(values, app_config):
+    gate = values.get("controller_github_app", values)
+    return ResolvedControllerSettings(
+        app_config=app_config,
+        controller=GitHubSettings.model_construct(**gate),
+    )
+
+
+def yaml_document(values):
+    """Migrate old fixture selections to the canonical guide schema."""
+    from pathlib import Path
+
+    import yaml
+
+    guide = Path("docs/guides/controller-configuration.md").read_text()
+    data = yaml.safe_load(guide.split("```yaml\n", 1)[1].split("```", 1)[0])
+    data["sandbox_state_dir"] = str(Path(values["scratch"]).with_name("fences"))
+    data["system"]["scratch"] = values["scratch"]
+    data["trusted_git"]["image"] = values["trusted_git_image_id"]
+    for key in ("model", "runtime", "provider", "effort"):
+        if key in values:
+            data["agents"][0][key] = values[key]
+    data["agents"][0]["effort"] = values.get("effort")
+    data["agents"][0]["image"] = values["agent_runtime_image_id"]
+    data["credentials"][2]["volume"] = "agent-workflow-codex-auth-fixture"
+    data["dispatch"].update(
+        seccomp_profile=values["seccomp_profile"],
+        seccomp_sha256=values["seccomp_sha256"],
+        timeout_seconds=values.get("timeout_seconds", 1800),
+        tasks=[
+            dict(task, id=key, handoff_path=task.get("handoff_path", "docs/handoff.md"))
+            for key, task in values["tasks"].items()
+        ],
+    )
+    for target, source in (
+        (data["identities"][0], values["controller_github_app"]),
+        (data["identities"][1], values),
+    ):
+        for key in ("app_id", "installation_id", "app_slug", "bot_id"):
+            if key in source:
+                target[key] = source[key]
+    return yaml.safe_dump(data)

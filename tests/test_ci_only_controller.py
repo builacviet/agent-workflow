@@ -6,10 +6,13 @@ import subprocess
 import sys
 import textwrap
 from contextlib import contextmanager, nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+import yaml
+from test_worker_config import ci_settings
 
 from agent_workflow.app_config import AppConfig
 from agent_workflow.application.exceptions import ApplicationError
@@ -18,6 +21,17 @@ from agent_workflow.interfaces.cli import ci_controller as ci_cli
 from agent_workflow.interfaces.cli.controller_cli import run_controller_cli
 
 CONTROLLER_MODULE = "agent_workflow.interfaces.cli.controller"
+
+
+def ci_document(tmp_path, monkeypatch):
+    guide = Path("docs/guides/controller-configuration.md").read_text()
+    data = yaml.safe_load(guide.split("```yaml\n", 1)[1].split("```", 1)[0])
+    pem = tmp_path / "controller.pem"
+    pem.write_text("synthetic unused key")
+    monkeypatch.setenv("EXAMPLE_CONTROLLER_KEY_FILE", str(pem))
+    monkeypatch.delenv("WFC_SANDBOX_STATE_DIR", raising=False)
+    monkeypatch.delenv("WFC_CI_GATE_REQUIRED", raising=False)
+    return yaml.safe_dump(data)
 
 
 def _evidence(observed_count, blocked_count):
@@ -44,9 +58,8 @@ def test_ci_mode_requires_postgres_before_any_fallback(monkeypatch, tmp_path, mo
 def test_explicit_pg_routes_before_sqlite_or_coder_runtime(
     monkeypatch, tmp_path, mode, failure
 ):
-    config_file = tmp_path / "controller.json"
-    config = {"controller_github_app": {}}
-    config_file.write_text(json.dumps(config))
+    config_file = tmp_path / "controller.yaml"
+    config_file.write_text(ci_document(tmp_path, monkeypatch))
     dsn = "postgresql+psycopg://user:pass@127.0.0.1/workflow_ci"
     monkeypatch.setenv("PG_RUNTIME_DSN", dsn)
     monkeypatch.setattr(sys, "argv", ["controller", str(config_file), mode])
@@ -54,9 +67,10 @@ def test_explicit_pg_routes_before_sqlite_or_coder_runtime(
     use_case = Mock()
 
     @contextmanager
-    def compose_ci_execution(actual_config, app_config):
-        assert actual_config == config
-        assert app_config.pg_runtime_dsn == dsn
+    def compose_ci_execution(actual_config):
+        assert actual_config.worker is None
+        assert actual_config.controller.app_id == 1001
+        assert actual_config.app_config.pg_runtime_dsn == dsn
         calls.append("enter")
         try:
             yield use_case
@@ -95,8 +109,8 @@ def test_explicit_pg_routes_before_sqlite_or_coder_runtime(
 
 
 def test_pg_ci_cli_uses_injected_app_config(monkeypatch, tmp_path, capsys):
-    config = tmp_path / "controller-ci.json"
-    config.write_text("{}")
+    config = tmp_path / "controller-ci.yaml"
+    config.write_text(ci_document(tmp_path, monkeypatch))
     monkeypatch.setenv(
         "PG_RUNTIME_DSN", "postgresql+psycopg://user:pass@127.0.0.1/unused"
     )
@@ -114,13 +128,13 @@ def test_pg_ci_cli_uses_injected_app_config(monkeypatch, tmp_path, capsys):
     run_controller_cli(
         compose_ci=compose_ci,
         compose_dispatch=compose_dispatch,
-        load_app_config=load_app_config,
         log_scope=nullcontext,
     )
 
     AppConfig.from_env.assert_not_called()
-    load_app_config.assert_called_once_with()
-    compose_ci.assert_called_once_with({}, settings)
+    load_app_config.assert_not_called()
+    compose_ci.assert_called_once()
+    assert compose_ci.call_args.args[0].app_config.pg_runtime_dsn.endswith("/unused")
     compose_dispatch.assert_not_called()
     use_case.execute.assert_called_once_with(startup=True)
     assert capsys.readouterr().out == "CI reconciliation: 0 tracked observations\n"
@@ -130,12 +144,11 @@ def test_pg_ci_cli_uses_injected_app_config(monkeypatch, tmp_path, capsys):
 def test_pg_ci_launcher_does_not_import_dispatch_provider_or_worker(
     monkeypatch, tmp_path, mode
 ):
-    config = tmp_path / "controller-ci.json"
-    config.write_text("{}")
+    config = tmp_path / "controller-ci.yaml"
+    config.write_text(ci_document(tmp_path, monkeypatch))
     monkeypatch.setenv(
         "PG_RUNTIME_DSN", "postgresql+psycopg://user:pass@127.0.0.1/workflow_ci"
     )
-    monkeypatch.setenv("WFC_SANDBOX_STATE_DIR", str(tmp_path / "fences"))
     # A fresh interpreter exposes every attempted import during CLI startup.
     script = textwrap.dedent("""
         import runpy
@@ -185,8 +198,8 @@ def test_pg_ci_launcher_does_not_import_dispatch_provider_or_worker(
             return ()
 
         @contextmanager
-        def compose(config, app_config):
-            assert config == {}
+        def compose(config):
+            assert config.worker is None
             yield SimpleNamespace(execute=execute)
 
         ci_deps.compose_ci_execution = compose
@@ -318,7 +331,7 @@ def test_pg_entrypoint_closes_factory_and_refuses_denied_leader(monkeypatch):
     with (
         pytest.raises(ApplicationError, match="leadership unavailable"),
         ci_deps.compose_ci_execution(
-            config, app_config, checks=checks
+            ci_settings(config, app_config), checks=checks
         ) as scoped_use_case,
     ):
         ci_cli.run_ci_once(scoped_use_case)
@@ -336,7 +349,7 @@ def test_pg_entrypoint_propagates_failure_and_closes_factory(monkeypatch):
     with (
         pytest.raises(RuntimeError, match="failed"),
         ci_deps.compose_ci_execution(
-            config, app_config, checks=checks
+            ci_settings(config, app_config), checks=checks
         ) as scoped_use_case,
     ):
         ci_cli.run_ci_once(scoped_use_case)
@@ -353,7 +366,7 @@ def test_pg_watch_startup_polling_backoff_and_shutdown(monkeypatch):
     sleeps = []
 
     with ci_deps.compose_ci_execution(
-        config, app_config, checks=checks
+        ci_settings(config, app_config), checks=checks
     ) as scoped_use_case:
         ci_cli.run_ci_watch(
             scoped_use_case,
@@ -385,7 +398,7 @@ def test_pg_watch_denied_or_lost_leader_stops_without_retry(monkeypatch, failure
     with (
         pytest.raises(type(failure)),
         ci_deps.compose_ci_execution(
-            config, app_config, checks=checks
+            ci_settings(config, app_config), checks=checks
         ) as scoped_use_case,
     ):
         ci_cli.run_ci_watch(scoped_use_case, sleep=sleeps.append)
@@ -403,7 +416,7 @@ def test_pg_watch_failure_and_interrupt_close_factory(monkeypatch):
     with (
         pytest.raises(OSError, match="database unavailable"),
         ci_deps.compose_ci_execution(
-            config, app_config, checks=checks
+            ci_settings(config, app_config), checks=checks
         ) as scoped_use_case,
     ):
         ci_cli.run_ci_watch(scoped_use_case, sleep=Mock())
@@ -417,7 +430,7 @@ def test_pg_watch_failure_and_interrupt_close_factory(monkeypatch):
     with (
         pytest.raises(KeyboardInterrupt),
         ci_deps.compose_ci_execution(
-            config, app_config, checks=checks
+            ci_settings(config, app_config), checks=checks
         ) as scoped_use_case,
     ):
         ci_cli.run_ci_watch(scoped_use_case, sleep=Mock(side_effect=KeyboardInterrupt))
@@ -436,7 +449,7 @@ def test_composition_injects_once_and_presentation_maps_response(monkeypatch):
     ]
 
     with ci_deps.compose_ci_execution(
-        config, app_config, checks=checks
+        ci_settings(config, app_config), checks=checks
     ) as scoped_use_case:
         assert scoped_use_case is use_case
         first = ci_cli.run_ci_pass(scoped_use_case, CiRunRequest(startup=True))

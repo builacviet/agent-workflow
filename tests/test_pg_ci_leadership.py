@@ -7,6 +7,7 @@ from unittest.mock import DEFAULT, MagicMock, Mock, call
 
 import pytest
 from test_pg_controller_leadership import Leader
+from test_worker_config import ci_settings
 
 from agent_workflow.app_config import AppConfig
 from agent_workflow.application.ci.dtos import CiTrackedTaskSnapshot
@@ -134,14 +135,16 @@ def production_watcher(monkeypatch):
         factory=factory,
         compose=partial(
             compose_ci_execution,
-            {
-                "controller_github_app": {
-                    "app_id": 1,
-                    "installation_id": 17,
-                    "pem": "ci.pem",
-                }
-            },
-            AppConfig(),
+            ci_settings(
+                {
+                    "controller_github_app": {
+                        "app_id": 1,
+                        "installation_id": 17,
+                        "pem": "ci.pem",
+                    }
+                },
+                AppConfig(),
+            ),
             checks=checks,
         ),
     )
