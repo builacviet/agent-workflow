@@ -1,6 +1,14 @@
 # Agent Workflow V1 — authorized implementation task contract
 
-Use these fields in the **approved Notion task** or explicit Owner/TL assignment. This template does not grant permission by itself.
+Use these fields in the **approved Notion task** or explicit Owner/TL assignment. This template does not grant permission by itself. The [Notion Operating Guide](https://app.notion.com/p/418f92014abd815facdfd7642941e019) provides the copyable task body. [AGENTS.md](../../AGENTS.md) remains the governing repository policy.
+
+## Current Execution Contract and Decision History
+
+For new Notion tasks, keep the backlog task page itself as the single Current Execution Contract. Record its revision, current approval, and the task-specific fields below using top-level headings, paragraphs and flat bullets; do not hide mandatory authorization or AC in tables, toggles or nested blocks. The table below is a reference for authors, not the storage format. Put superseded proposals, approvals and amendments in a direct child page named Decision History, not in the parent contract. The child page records revision, decision, actor/date, rationale and previous/new authorization; it is historical evidence, not separate permission.
+
+The existing role-scoped Notion skill reads the task page and its immediate blocks (paginate if required); it does not recursively retrieve child-page content. Coder reads the current task, not Decision History by default. Read history only for a specific authorized reconciliation need. If a read is incomplete, the revision is unclear, or approval conflicts with scope, stop the affected action and ask TL. Do not reconstruct authority from old decisions or comments.
+
+For a proposed amendment, TL sets Owner Gate Pending before changing authorization, preserves the previous decision in history, and obtains the required approval. Publish the complete current revision with effective scope/AC/constraints/approval before restoring Approved and dispatching or resuming; do not send a resume against a partially updated contract. No approval is implied by a revision number or a history entry. Existing in-flight tasks retain their approved contract; migrate only through an authorized revision without expanding scope.
 
 | Field | Required task-specific value |
 | --- | --- |
@@ -10,8 +18,8 @@ Use these fields in the **approved Notion task** or explicit Owner/TL assignment
 | Worktree path / task branch | `.worktrees/<task>` / `codex/<task>` unless explicitly approved |
 | Module ownership | Relevant modules; check `architecture/policy.toml` on boundary changes |
 | **Suggested read entrypoints** | 2–3 source/test paths or symbols; hints, **not a read allowlist** |
-| **PRIMARY write scope** | Owned files/modules and likely initial paths; paths are concrete entrypoints, not the exclusive limit on already preauthorized RELATED edits |
-| **Bounded RELATED Scope Envelope** | Define allowed adjacent tests/docs/imports/typing (LOW) and, only if preauthorized, behavior-preserving private helpers within a named owned module (MEDIUM); include boundaries/exclusions; every new path needs an AC-linked reason in PR |
+| **PRIMARY write scope** | Owned feature/module and responsibility bounded by AC and explicit exclusions; likely paths are discovery hints, not an independent grant or an exclusive file list. Apply the existing risk rules to every edit. |
+| **Bounded RELATED Scope Envelope** | Define allowed classes of directly affected callers/tests/fixtures/docs/imports/typing (LOW only when the change meets the existing LOW rule) and, only if expressly preauthorized, behavior-preserving private helpers/factories within named owned modules (MEDIUM); include boundaries/exclusions. A path not named initially needs no amendment when the edit is already authorized by responsibility, risk and AC; every changed path needs an AC-linked reason in PR. |
 | **PROTECTED / HIGH exclusions and approvals** | List known trust/CI/policy/public API/transaction/isolation/schema/migration/deployment/external-effect touchpoints; record focused TL + applicable Owner approval **in the task before the edit**, even if named above |
 | Public APIs and cross-module dependencies | Expected compatibility or authorized change |
 | DB/schema/migration and external effects | Explicitly permitted changes or NONE |
@@ -35,6 +43,8 @@ Include an explicit **Execution environment** clause in each approved Notion tas
 - **Distinct execution boundaries:** This clause applies to a **manual repository-development Codex session**, not to the product's untrusted automated Coder Worker. It grants no automated Worker host execution, Docker socket, privileged container, GitHub credential mount, production/shared database access, public deployment or Owner-only merge right. Keep write-scope, execution, publication and merge permissions separate.
 
 ## Execution rules
+
+Scope is a responsibility and risk envelope, not a file-count budget. PRIMARY does not override PROTECTED/HIGH approval. Adding, modifying, renaming or deleting an unnamed file is permitted only when its actual change is covered by the approved envelope and current risk rules. A caller migration changing a public contract or semantic behavior is not automatically LOW merely because the caller is related.
 
 - Coder may discover and **read** other accessible repo code/tests to understand a dependency; reading does not widen **write** permissions. Discovery ends once AC, affected consumers and tests are mapped, not after a repo-wide scan.
 - **LOW:** make AC-required, directly related test/doc/import/typing/small internal cleanup changes **only inside the task's preauthorized RELATED envelope** without requesting approval per file. List added paths and justification in Draft PR.

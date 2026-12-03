@@ -61,7 +61,11 @@ The Agent Workflow SOP owns route selection and shared governance; the Commander
 
 ## 3. Required task definition
 
-Write the approved contract **once in Notion**. The following are the **10 core fields** of the agreed task brief, with the extra authorization fields required by repository policy.
+Write the Current Execution Contract **once in the backlog task page**, using the [copyable Notion template](https://app.notion.com/p/418f92014abd815facdfd7642941e019) and [task contract](../templates/agent-task-contract.md). Use top-level headings, paragraphs and flat bullets; the Coder Notion skill reads immediate blocks, not nested content. Keep effective revision, scope, AC and approval in the parent; put superseded decisions and approvals in the direct Decision History child page. History is on-demand for TL or a specific reconciliation, never a second source of write permission.
+
+For amendments, follow the [contract revision procedure](../templates/agent-task-contract.md#current-execution-contract-and-decision-history): pending gate during unapproved edits, authorized decision/history, complete current revision and Approved before resume. A comment alone does not amend scope. Verify the task link and full current read (including pagination when needed). Do not migrate in-flight contracts by silently widening authority.
+
+The following 10 core fields describe the minimum brief; the table is an author reference, not a Notion storage format.
 
 | Field | Minimum task-specific detail |
 | --- | --- |
@@ -69,7 +73,7 @@ Write the approved contract **once in Notion**. The following are the **10 core 
 | **Goal** | One observable outcome; avoid bundling unrelated cleanup. |
 | **Dependencies** | Required merged PR/task and what must be verified first. |
 | **Base SHA** | Exact verified `origin/main` commit at handoff, or justified alternative. |
-| **Scope / authorization** | PRIMARY owned files/modules, bounded RELATED LOW/MEDIUM changes and PROTECTED/HIGH exclusions or recorded approvals. Initial path examples are hints, not a separate per-file veto; include tests/docs/renames/deletions. Read entrypoints are suggestions, not a read ban. |
+| **Scope / authorization** | PRIMARY feature/module responsibilities, bounded RELATED LOW/MEDIUM change classes and PROTECTED/HIGH exclusions or recorded approvals. Initial path examples are hints, not a separate per-file veto or grant; include tests/docs/renames/deletions. Read entrypoints are suggestions, not a read ban. |
 | **AC / DoD** | Numbered, observable positive/negative behavior and completion conditions. |
 | **Constraints** | Public API, architecture, security, transaction, configuration, external effects and expressly forbidden changes. |
 | **Tests / verification** | Scoped pytest and integration/concurrency/negative tests when relevant, Ruff format/check for changed Python, architecture and exact-HEAD GitHub CI. Explain N/A for docs-only changes. |
@@ -82,7 +86,7 @@ Use the [Coder assignment template](../templates/coder-assignment.md) for every 
 
 ## 4. Scope and risk governance
 
-**Policy (effective only after DEV-PROC-01A is merged):** The approved Notion task and [AGENTS.md](../../AGENTS.md) use a preauthorized **Scope Envelope**; this is not carte-blanche file editing. Each task identifies PRIMARY owned paths/modules, a bounded RELATED class of anticipated changes and PROTECTED/HIGH touchpoints. Reading any accessible file for dependency discovery does not grant write permission.
+The approved Notion task and [AGENTS.md](../../AGENTS.md) use a preauthorized **Scope Envelope**; this is not carte-blanche file editing. Each task identifies PRIMARY feature/module responsibilities, a bounded RELATED class of anticipated changes and PROTECTED/HIGH touchpoints. A new path inside an already authorized responsibility, AC and risk class does not itself require amendment. Reading any accessible file for dependency discovery does not grant write permission. Existing risk boundaries apply; no broader policy is activated by this template.
 
 - **LOW:** Coder may edit directly AC-related tests/docs/imports/typing and small internal cleanups **only inside the preauthorized RELATED envelope**, without requesting per-file permission. Report actual extra paths and reasons in the Draft PR.
 - **MEDIUM:** Coder may make small, behavior-preserving private helper/factory changes **only within named, preauthorized owned module/adapter boundaries**. Report affected callers, test coverage and why public/semantic behavior is unchanged; escalate to HIGH when this cannot be assured.
