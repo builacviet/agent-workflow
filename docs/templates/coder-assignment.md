@@ -9,7 +9,7 @@ ROLE: CODER
 Task: <task_id>
 Notion: <task_url>
 
-Follow the applicable Coder instructions in AGENTS.md.
+Read AGENTS.md first and follow its Coder instructions.
 Read and execute the approved Current Execution Contract in Notion.
 ```
 
@@ -21,10 +21,10 @@ Task: <task_id>
 
 Resume the existing task.
 Read the current approved Current Execution Contract and address:
-<approved follow-up or top-level GitHub findings comment permalink>
+<approved follow-up or native GitHub review permalink and exact reviewed SHA>
 ```
 
-Use the existing session, repository and worktree; reconcile current revision, HEAD and the approved follow-up. Include the Notion URL or revision if needed to identify the current contract unambiguously. A findings comment permalink routes Coder to the existing GitHub Conversation read capability; it is technical evidence, not new scope or approval. Resume never grants additional permissions.
+Use the existing session, repository and worktree; reconcile current revision, HEAD and the approved follow-up. Include the Notion URL or revision if needed to identify the current contract unambiguously. A native review permalink and exact reviewed SHA route Coder to the installed native review read commands; they are technical evidence, not new scope or approval. Do not copy findings into the prompt. Resume never grants additional permissions.
 
 ## Conditional additions
 

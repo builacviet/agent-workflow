@@ -19,7 +19,13 @@
 
 ## Context and discovery
 
-Use bounded searches; reuse verified evidence matching the current revision/base. Stop once design/AC/risk (TL) or affected consumers, implementation and verification (Coder) are mapped; no exhaustive inventory or repeated unchanged reads. Recheck stale, incomplete, contradicted or affected evidence. On resume verify contract, session/HEAD and approved follow-up; focus on new findings. Limit excess tool output, retaining errors, exit codes and evidence. No fixed context cutoff or weakened checks.
+Load context in three stages:
+
+1. **Mandatory:** AGENTS, README on cold start, assigned role, architecture and engineering standards; include role-specific mandatory references. Do not preload the other role.
+2. **Task:** complete approved Current Execution Contract, dependencies, verified base/HEAD and suggested Read Entry Points. On resume reconcile the current revision, session/HEAD and approved follow-up; reuse unchanged verified context.
+3. **On demand:** identify the missing fact or risk; start with task Read Entry Points for source/tests, or [INDEX](docs/INDEX.md) for relevant documentation. Follow only necessary references, callers, tests and GitHub evidence; read applicable skill instructions before using a skill. Distinguish current source/evidence from target or historical documents.
+
+Use bounded searches and stop when design/AC/risk (TL) or affected consumers, implementation and verification (Coder) are sufficiently mapped. Reopen discovery only for material new, stale, incomplete or conflicting evidence. Escalate unresolved material risk or authority conflicts before the affected action; read access never widens scope. Limit excess output while retaining errors, exit codes and evidence. No exhaustive inventory, fixed context cutoff or weakened checks.
 
 ## Scope Envelope and safety
 
