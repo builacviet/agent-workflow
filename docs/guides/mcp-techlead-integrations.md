@@ -78,6 +78,17 @@ adds a page-level comment if the page is accessible to the integration. Both
 tools validate UUIDs; Notion enforces connection access and inaccessible pages
 fail closed. Comment bodies must contain 1–2,000 characters.
 
+## Manual DEVELOPMENT identity references
+
+The following nonsecret identifiers are historical verification evidence, not credentials, access grants or proof of current identity:
+
+- Dedicated TL GitHub bot `wf-teamlead[bot]`, numeric bot ID `356641672`, and TL Notion bot `416f9201-4abd-81fe-89a8-00271ffec7fb`: verified 2026-12-03.
+- AW Coder Notion bot `416f9201-4abd-81be-9dff-00276707fc9e`: verified during PERF-02. Coder GitHub identity is verified using the configured [github-coder skill](https://github.com/builacviet/codex-skills).
+
+Verify the actual actor and repository/page permission at use; follow the governing role instructions. Owner-connected documentation publication requires explicit Owner approval and actual actor attribution; it is not independent review.
+
+The historical Owner-approved diagnostic exception of 2026-11-16 is retained in the [Notion decision record](https://app.notion.com/p/418f92014abd815facdfd7642941e019). It does not grant general sandbox or network access. Any applicable narrow diagnostic authorization must be recorded in the current task and accepted by the supported native approval mechanism. A denial is binding; no retry, credential substitution, widened privilege or alternate execution. A timeout, OAuth warning or unavailable connector alone does not establish invalid Coder credentials.
+
 ## Separately authorized end-to-end verification
 
 After the Owner merges and separately authorizes a test under
