@@ -18,7 +18,7 @@
 | `<scoped test / Ruff / architecture>` | `<OS, Python, SHA>` | `<exit; counts>` | `<NONE or NOT VERIFIED + reason>` |
 | `<push HEAD / pull_request merge ref>` | `<actual event + SHA>` | `<result>` | `<gaps>` |
 
-- Record the required final-candidate verification from [AGENTS.md](../../AGENTS.md#finish-and-hand-off); identify any checks rerun after material changes. CI **push HEAD** and **pull_request merge-ref** are different evidence. If CI is pending or not observed, say `NOT VERIFIED`, not PASS. New HEAD invalidates old SHA-bound evidence.
+- Record the required final-candidate verification from [Coder instructions](../roles/coder.md#finish-and-hand-off); identify any checks rerun after material changes. CI **push HEAD** and **pull_request merge-ref** are different evidence. If CI is pending or not observed, say `NOT VERIFIED`, not PASS. New HEAD invalidates old SHA-bound evidence.
 
 ## Concise checked self-review
 
@@ -31,6 +31,6 @@ Each checked item means *inspected*, not automatically passed. Mark each relevan
 - [ ] **Security / external effects:** `<verdict; issues or NONE>`
 - [ ] **Tests / CI coverage and skipped checks:** `<verdict; links or NOT VERIFIED>`
 
-**Self-review fixes:** `<brief or NONE>`. **Risks/blockers:** `<brief or NONE>`. **Requested status:** `READY_FOR_TL_REVIEW` or `BLOCKED`.
+**Self-review fixes:** `<brief or NONE>`. **Risks/blockers:** `<brief or NONE>`. **Requested status:** `PR_OPENED / CI_PENDING`, `READY_FOR_TL_REVIEW` or `BLOCKED`.
 
-**Handoff:** Coder may ordinary-push/open Draft PR only if the approved task grants remote publish. When the PR opens but required CI is still pending, comment `PR_OPENED / CI_PENDING — PR #<n> <url>`. Only after required CI/evidence is verified, comment `READY_FOR_TL_REVIEW — PR #<n> <url>`. These are **routing notices**, not evidence or approval. Detailed findings stay in GitHub review; only Owner merges.
+**Handoff:** Follow [Coder final handoff](../roles/coder.md#finish-and-hand-off) for updating CI evidence in this PR description, pending status, supported GitHub Conversation events and subsequent Notion routing. Do not submit READY while checks are pending or unverified.

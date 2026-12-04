@@ -8,10 +8,10 @@ This document reconciles **CL-12.1–CL-12.6** against the actual merged archite
 
 | Subtask | Governing artifact | State for this synthesis |
 | --- | --- | --- |
-| CL-12.1 | [Task/review contract](../tasks/CL-12.md) | Owner Approved/merged previously |
-| CL-12.2 | [Current 24-module inventory and trust boundaries](CL-12-current-state.md); PR #8 | Approved/merged |
-| CL-12.3 | [Target package/DI/DRY boundaries](CL-12-module-boundaries.md); PR #9 | Approved/merged |
-| CL-12.4 | [SQLite persistence, migration and recovery](CL-12-persistence.md); PR #10 | Approved/merged |
+| CL-12.1 | [Task/review contract](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/tasks/CL-12.md) | Owner Approved/merged previously |
+| CL-12.2 | [Current 24-module inventory and trust boundaries](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/adr/CL-12-current-state.md); PR #8 | Approved/merged |
+| CL-12.3 | [Target package/DI/DRY boundaries](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/adr/CL-12-module-boundaries.md); PR #9 | Approved/merged |
+| CL-12.4 | [SQLite persistence, migration and recovery](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/adr/CL-12-persistence.md); PR #10 | Approved/merged |
 | CL-12.5 | [Trusted Executor security ADR](CL-12-executor-security.md); [PR #11](https://github.com/builacviet/agent-workflow/pull/11), squash `e4ce254d24cd46d952ff5d814304c58fde3941b3` | **Merged**: B3 Rootless Podman **development architecture**, security gates deferred |
 | CL-12.6 | [Linux deployment, workspaces and operations](CL-12-deployment.md); [PR #12](https://github.com/builacviet/agent-workflow/pull/12), squash `4d7aa10db7992a0735bf095771b258db4d9eb5e6` | **Merged**: host Executor topology, GHCR/versioning, staged Grafana |
 | CL-12.7 | This consolidated ADR; [PR #13](https://github.com/builacviet/agent-workflow/pull/13) | **Owner-merged** as `5cae1207bc40f9c75185017ae9f7f630e9f9feb6`; separate parent CL-12 sign-off/implementation gates remain open |

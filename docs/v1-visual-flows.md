@@ -162,6 +162,6 @@ flowchart TD
 ## 5. Where to read next
 
 - [V1 Scope & Gate Contract](v1-scope-and-gates.md): authoritative detailed rules.
-- [Current architecture](architecture.md) and [historical Phase 3.1 runbook](phase-3.1.md): distinguish as-built source from historical procedures; neither proves WSL2 deployment.
+- [Current architecture](architecture.md) and [historical Phase 3.1 runbook](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/phase-3.1.md): distinguish as-built source from historical procedures; neither proves WSL2 deployment.
 - [Notion V1-01 readiness task](https://app.notion.com/412f92014abd812486e2f8a7e3145850): verify the Ubuntu WSL2 environment and startup availability.
 - [Notion V1 backlog](https://app.notion.com/p/ad495e0645a74aebb326d29c1818ede7): execution order and Owner gates.
