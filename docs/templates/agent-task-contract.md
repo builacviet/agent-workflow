@@ -1,6 +1,6 @@
 # Agent Workflow V1 — authorized implementation task contract
 
-Use these fields in the **approved Notion task** or explicit Owner/TL assignment. This template does not grant permission by itself. The [Notion Operating Guide](https://app.notion.com/p/418f92014abd815facdfd7642941e019) provides the copyable task body. [AGENTS.md](../../AGENTS.md) remains the governing repository policy.
+Use these fields in the **approved Notion task** or explicit Owner/TL assignment. This template does not grant permission by itself. The copyable task body below is the canonical template. [AGENTS.md](../../AGENTS.md) remains the governing repository policy.
 
 ## Current Execution Contract and Decision History
 
@@ -32,6 +32,53 @@ For a proposed amendment, TL sets Owner Gate Pending before changing authorizati
 | Review / rollback considerations | Important failure modes and recovery |
 | GitHub PR / Notion communication | Task links to PR; Notion Comments carry short status and PR/review links only, never duplicate technical evidence |
 | Handoff format | Checked evidence in [Draft PR template](handoff.md), not a new task evidence file |
+
+## Copyable Notion task body
+
+Copy this skeleton into an individual [backlog task](https://app.notion.com/p/ad495e0645a74aebb326d29c1818ede7). Fill task-specific values in Vietnamese, keeping technical identifiers in English. Use flat headings and bullets. See the contract fields above and the governing role/policy references; the skeleton is not a permission grant. Do not copy general procedures or historical evidence into each task.
+
+```markdown
+## Current Execution Contract — <revision>
+
+- Owner approval: <Pending/Approved, actor, date, decision>
+
+### Mục tiêu
+<observable task outcome>
+
+### Dependencies
+- <verified prerequisite, evidence, blocker or assumption>
+
+### Scope
+- PRIMARY: <owned responsibility and boundary>
+- RELATED: <bounded preauthorized related classes>
+- PROTECTED/HIGH: <exclusions and focused pre-edit approvals>
+
+### AC
+- AC-01: <observable positive/negative behavior>
+
+### DoD
+- <required verification, independent review, Owner merge and reconciliation>
+
+### Constraints
+- <compatibility, invariants, security, approved external effects and exclusions>
+
+### Verification
+- <applicable focused/final checks and hosted CI; evidence requirements>
+
+### Execution
+- <repository, exact BASE, branch/worktree, Coder/TL and actual actors>
+- <approved route, environment, risk, Coder model/effort and rationale>
+- <publication YES/NO, actual permitted actions and destination>
+- <task-specific approval, escalation and recovery constraints>
+
+### Read Entry Points
+- <few relevant paths/symbols and evidence links>
+
+### Handoff
+- <PR/evidence link and short status routing>
+```
+
+Record task-specific Owner decisions and amendments in the task and its Decision History according to the revision procedure above. See [TL development loop](../roles/team-lead.md#5-execute-the-manual-development-loop) and [Coder handoff](../roles/coder.md#finish-and-hand-off) for coordination; do not duplicate their procedures. The [integration guide](../guides/mcp-techlead-integrations.md) owns connector and expected identity references.
 
 ## Execution environment and sandbox authorization — manual DEVELOPMENT
 

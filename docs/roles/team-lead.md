@@ -4,7 +4,7 @@ Repository: `builacviet/agent-workflow`. For a new or replacement TL with no cha
 
 ## Mandatory reading
 
-Start at [AGENTS.md](../../AGENTS.md), [README](../../README.md) for project purpose, then this role, [architecture](../architecture.md), [engineering standards](../conventions/engineering-standards.md) and the [Notion Operating Guide](https://app.notion.com/p/418f92014abd815facdfd7642941e019) for its task template and Notion-specific rules. Read [PostgreSQL conventions](../conventions/postgresql.md) for database-related work; templates and feature references at the step that needs them. Reuse verified unchanged context; do not preload the Coder role, historical decisions or INDEX.
+Start at [AGENTS.md](../../AGENTS.md), [README](../../README.md) for project purpose, then this role, [architecture](../architecture.md), [engineering standards](../conventions/engineering-standards.md) and the [task contract template](../templates/agent-task-contract.md) when defining or revising a task. Read [PostgreSQL conventions](../conventions/postgresql.md) for database-related work; templates and feature references at the step that needs them. Reuse verified unchanged context; do not preload the Coder role, historical decisions or INDEX.
 
 ## 1. Authority and sources of truth
 
@@ -23,7 +23,7 @@ Use the dedicated TL plugin's DEVELOPMENT tools:
 
 - `tl_github_identity` with repository; `tl_github_get_pr` with repository and PR; `tl_github_submit_review` with repository, PR, expected HEAD, event and body; `tl_github_comment_review` for native COMMENT reviews, not top-level issue comments. Only native APPROVE/REQUEST_CHANGES records an approval/change request. BLOCKED for missing evidence is not an approval; report it without fabricating a native verdict.
 - `tl_notion_identity`, `tl_notion_get_task`, `tl_notion_comment`. The task read is bounded and may be clipped; use the full authorized Notion read (including pagination) for the complete contract. Never infer authority from partial data.
-- [Integration guide](../guides/mcp-techlead-integrations.md) and Notion Guide record setup and expected identity evidence. Verify current actual actor and permissions, not just a role label. Do not read credential files, substitute accounts, or use product queue/claim/submit/handoff tools in DEVELOPMENT. If a connector fails, reconcile read-only where possible; stop the affected write or dispatch and report the blocker.
+- [Integration guide](../guides/mcp-techlead-integrations.md) records setup and expected identity evidence. Verify current actual actor and permissions, not just a role label. Do not read credential files, substitute accounts, or use product queue/claim/submit/handoff tools in DEVELOPMENT. If a connector fails, reconcile read-only where possible; stop the affected write or dispatch and report the blocker.
 
 ## 2. Cold start: a replacement Tech Lead's first session
 
@@ -58,7 +58,7 @@ Commander protocol: use the canonical `scripts/codex_dispatch.py` start/resume/s
 
 ## 3. Required task definition
 
-Use [Notion copyable task body](https://app.notion.com/p/418f92014abd815facdfd7642941e019) and [task contract fields/revision procedure](../templates/agent-task-contract.md). One atomic task, complete current approved revision in parent page (flat headings/bullets, no hidden authorization). Superseded decisions in direct Decision History child, on-demand only. Amend via Pending → preserved history → approved complete new revision → Approved; do not dispatch/resume an incomplete or unapproved revision.
+Use the [copyable task body and contract/revision procedure](../templates/agent-task-contract.md). One atomic task, complete current approved revision in parent page (flat headings/bullets, no hidden authorization). Superseded decisions in direct Decision History child, on-demand only. Amend via Pending → preserved history → approved complete new revision → Approved; do not dispatch/resume an incomplete or unapproved revision.
 
 Record observable AC/DoD, exact BASE, scope/risk, prerequisite evidence, verification, execution environment, actors, protected decisions and explicit publication grant. Keep what/how separated.
 
@@ -102,11 +102,11 @@ Task Risk LOW/MEDIUM/HIGH is independent of model/effort. Classify protected app
 
 1. TL plans and verifies approved task/preflight, assigns one isolated Coder task.
 2. Coder implements and verifies final candidate per its role; publishes only with explicit grant, one Draft PR with [handoff template](../templates/handoff.md).
-3. Coder reports PR_OPENED / CI_PENDING while required CI is pending. Final handoff requires current HEAD/CI evidence and Coder GitHub Conversation notice followed by Notion routing permalink per the installed skills; Notion is not proof of checks. Reconcile exact new HEAD after fixes.
+3. Coder reports PR_OPENED / CI_PENDING while required CI is pending, using a short plain authorized notice rather than an unsupported structured skill event. Final handoff requires current HEAD/CI evidence and Coder GitHub Conversation notice followed by Notion routing permalink per the installed skills; Notion is not proof of checks. Reconcile exact new HEAD after fixes.
 4. TL performs independent exact-HEAD review (below). Submit native REQUEST_CHANGES or APPROVE through the verified dedicated TL actor using `tl_github_submit_review` (repo, PR, current HEAD, nonblank body). Include the task ID, round, reviewed HEAD, verdict, complete actionable findings (severity, file/line, evidence, AC/risk, smallest fix and regression test), and applicable verification evidence in the native review body; inline comments, if present, belong to the same review. Recheck HEAD before and after submission; verify review ID, permalink, author, state and reviewed commit using authenticated GitHub evidence. No duplicate findings in top-level PR Conversation issue comments, Notion or prompts; no alternate actor. Native COMMENT is not a change request.
 5. After native review delivery verifies, via TL Notion bot post short CHANGES_REQUESTED / APPROVED with PR, reviewed HEAD and verified native review URL. Keep Status Review during fixes. Notion only routes; do not copy findings or logs. If review delivery or required review-read capability fails, report the blocker; do not dispatch fixes against missing or unverified findings. If Notion fails, report coordination incomplete. Reconcile ambiguous writes before any permitted retry, no alternate actor.
 6. Fixes use the same Coder branch/PR/session when authorized; route the native review permalink and exact reviewed SHA in the approved follow-up/resume prompt. Coder reads the verified review and its inline comments using the installed skill; verify new exact HEAD/CI. Follow review-round/escalation rules. No duplicate PR or third automatic round.
-7. Owner alone merges. TL verifies actual merge/main SHA, PR/task links, final Notion state and dependency readiness. Never treat green CI or TL approval as merge authority.
+7. Owner alone merges. TL verifies actual merge/main SHA, PR/task links, sets the task Done and records short MERGED_VERIFIED coordination via the verified TL Notion bot. Verify dependency readiness. Never treat green CI or TL approval as merge authority.
 
 ## 6. Handle blockers without unnecessary token spending
 
