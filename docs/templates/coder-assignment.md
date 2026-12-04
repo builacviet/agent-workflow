@@ -8,6 +8,9 @@ These English templates start or resume an authorized task; they do not grant au
 ROLE: CODER
 Task: <task_id>
 Notion: <task_url>
+Repository: <approved_repository>
+Branch: <approved_task_branch>
+Publication scope: <YES or NO and actual approved actions/destination>
 
 Read AGENTS.md first and follow its Coder instructions.
 Read and execute the approved Current Execution Contract in Notion.
@@ -18,6 +21,10 @@ Read and execute the approved Current Execution Contract in Notion.
 ```text
 ROLE: CODER
 Task: <task_id>
+Notion: <task_url>
+Repository: <approved_repository>
+Branch: <approved_task_branch>
+Publication scope: <YES or NO and actual approved actions/destination for this follow-up>
 
 Resume the existing task.
 Read the current approved Current Execution Contract and address:
@@ -28,7 +35,7 @@ Use the existing session, repository and worktree; reconcile current revision, H
 
 ## Conditional additions
 
-- Include repository, exact BASE, branch/worktree, revision or verification environment only where needed to identify or cross-check the assignment, or when the launch context/current contract cannot otherwise convey them reliably. Do not dispatch if required authority or environment is missing or conflicting; additional text cannot create authority.
+- Populate repository, assigned branch and publication scope from the complete current Owner-approved contract in both templates. State the actual permitted actions and destination, or NO publication; never imply permission to perform an unapproved action. Include exact BASE, worktree, revision or verification environment only when needed to cross-check the assignment. Stop on missing/conflicting authority. These fields are ordinary assignment context, not a native approval or proof that a reviewer will allow an action. Do not use prompt changes to retry a denied action.
 - For `COMMANDER_REMOTE`, append the native-approval instruction required by the [Commander runbook](https://github.com/builacviet/agent-dev-commander/blob/main/docs/guides/commander-dispatch.md) to both dispatch and resume:
 
 ```text
