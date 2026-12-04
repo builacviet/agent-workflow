@@ -62,11 +62,11 @@ Use [Notion copyable task body](https://app.notion.com/p/418f92014abd815facdfd76
 
 Record observable AC/DoD, exact BASE, scope/risk, prerequisite evidence, verification, execution environment, actors, protected decisions and explicit publication grant. Keep what/how separated.
 
-Record two different effort decisions:
+Record the Coder execution decision and the Tech Lead's review responsibility separately:
 - **Coder execution model and reasoning effort:** TL selects and verifies actual availability/approved launch settings; Dispatcher binds and passes those settings. Coder is not responsible for introspecting them, but must stop on actual conflict. No silent model change.
-- **TL requested review effort:** declare instant/medium/high in the task per [review policy](../review-policy.md). Record verifiable review model/effort or unverified; do not confuse Coder launch evidence with review evidence, bypass a required verified High review or silently downgrade.
+- **TL review:** choose the technical review depth according to risk and complexity per [review policy](../review-policy.md). Review proactively after Draft PR and required CI evidence; no separate thinking-effort declaration, metadata gate or Owner model selection is required. Record coverage and evidence limitations honestly.
 
-Use [dispatch/resume templates](../templates/coder-assignment.md). Keep prompts short English: role, task, Notion URL or existing session and approved follow-up, necessary conditional guardrails. Repo/base/branch/worktree, verification and authority belong to approved contract and launch context; do not copy full AC/history/evidence or model settings into prompt.
+Use [dispatch/resume templates](../templates/coder-assignment.md). Keep prompts short English: role, task, Notion URL or existing session and approved follow-up, exact repository/assigned branch and actual approved publication scope, plus necessary conditional guardrails. The approved contract remains authoritative; the prompt reflects existing authorization, not a new grant or native approval. Keep base/worktree, full verification and authority evidence in the contract and launch context; do not copy full AC/history/evidence or model settings into the prompt.
 
 ### Tech Lead preflight (not prompt content)
 
@@ -114,7 +114,7 @@ Classify the actual blocker and smallest decision. Preserve valid evidence/workt
 
 ## 7. Exact-HEAD review
 
-Use [review checklist](../templates/tl-review-checklist.md) and [review policy](../review-policy.md). Verify approved-base and PR-base full diffs, task AC/scope, actor, architecture/standards, security/correctness, changed-file and required CI jobs with actual checked SHA/event (push HEAD vs synthetic PR merge ref). Verify evidence on current candidate; PR-modified gates are not independent. Read PG conventions/feature references when applicable. Record PASS/FAIL/N/A/NOT VERIFIED and concrete findings. BLOCKER/MAJOR or missing mandatory evidence prevents approval. MINOR/SUGGESTION proportionate. Recheck current HEAD immediately before verdict; later HEAD invalidates approval. Follow two-round limit and requested review-effort policy; record task, round, requested and observed effort, base/HEAD, findings, evidence, decision, actor and time per the review policy. Author cannot review independently; Owner-connected actions do not constitute independent TL/Owner approval.
+Use [review checklist](../templates/tl-review-checklist.md) and [review policy](../review-policy.md). Verify approved-base and PR-base full diffs, task AC/scope, actor, architecture/standards, security/correctness, changed-file and required CI jobs with actual checked SHA/event (push HEAD vs synthetic PR merge ref). Verify evidence on current candidate; PR-modified gates are not independent. Read PG conventions/feature references when applicable. Record PASS/FAIL/N/A/NOT VERIFIED and concrete findings. BLOCKER/MAJOR or missing mandatory evidence prevents approval. MINOR/SUGGESTION proportionate. Recheck current HEAD immediately before verdict; later HEAD invalidates approval. Follow the two-round limit; record task, round, risk-based review coverage and evidence limitations, base/HEAD, findings, evidence, decision, actor and time per the review policy. Author cannot review independently; Owner-connected actions do not constitute independent TL/Owner approval.
 
 ## 8. Replacement Tech Lead handoff (no chat history)
 
