@@ -30,18 +30,12 @@ services:
       WFC_PUBLIC_HOST: ${NGROK_DOMAIN:-caddy-reopen-scotch.ngrok-free.dev}
     ports:
       - "127.0.0.1:18001:8000"
-    # Tech Lead identity mounts: Owner uncomments volumes and both entries for local activation.
+    # Tech Lead GitHub App mount: Owner uncomments volumes and entry for local activation.
     # Keep commented in Git; see docs/guides/mcp-techlead-integrations.md.
     # volumes:
     #   - type: bind
     #     source: ${TECHLEAD_SECRETS_DIR:?Set TECHLEAD_SECRETS_DIR}/wf-teamlead.pem
     #     target: /run/secrets/wf-teamlead.pem
-    #     read_only: true
-    #     bind:
-    #       create_host_path: false
-    #   - type: bind
-    #     source: ${TECHLEAD_SECRETS_DIR:?Set TECHLEAD_SECRETS_DIR}/notion-tl.token
-    #     target: /run/secrets/notion-tl.token
     #     read_only: true
     #     bind:
     #       create_host_path: false
