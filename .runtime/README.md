@@ -14,7 +14,8 @@ Actual `.env`, `.yaml`, legacy `.json`, PEM, keys and tokens are local-only.
 
 | Template (tracked) | Local file (ignored) | Owner / purpose | Required by |
 | --- | --- | --- | --- |
-| `controller-mcp.env.example` | `controller-mcp.env` | MCP process auth (Auth0 default for this stack) | `compose.yaml` |
+| `controller-postgres.env.example` | `controller-postgres.env` | PostgreSQL 16 credentials (`POSTGRES_DB/USER/PASSWORD`) | `compose.yaml` |
+| `controller-mcp.env.example` | `controller-mcp.env` | MCP process auth (Auth0 default) and `PG_RUNTIME_DSN` | `compose.yaml` |
 | `controller-webhook.env.example` | `controller-webhook.env` | Ingress validation: Controller GitHub App installation ID | `compose.yaml` |
 | `agent-workflow.yaml.example` | `agent-workflow.yaml` | Host Controller canonical nonsecret settings and credential references | `--ci-once` / `--ci-watch` / `--once` |
 | `ngrok.env.example` | `ngrok.env` | ngrok authtoken | `compose.yaml` |

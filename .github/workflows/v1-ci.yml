@@ -1,12 +1,10 @@
 name: V1 CI
 
-# A branch push runs against the actual commit SHA; pull_request also tests
-# the synthetic merge result. The future Controller CI adapter must verify
-# the exact PR head SHA and a successful named check, never a stale merge SHA.
+# Run once on PR open/reopen/synchronize and once on push to main (no duplicate
+# branch-push + pull_request runs on PRs).
 on:
   push:
-    branches:
-      - '**'
+    branches: [main]
   pull_request:
     branches: [main]
     types: [opened, reopened, synchronize]

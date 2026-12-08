@@ -1,38 +1,50 @@
-# MCP + opt-in live local webhook. No automatic Controller/worker dispatch.
+# PostgreSQL 16 + MCP (Auth0 default) + opt-in live local webhook. No automatic Controller/worker dispatch.
 name: agent-workflow
 services:
+  postgres:
+    image: postgres:16
+    env_file:
+      - .runtime/controller-postgres.env
+    ports:
+      - "127.0.0.1:${PG_PORT:-55432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+    restart: "no"
   mcp:
     build:
       context: .
       dockerfile: docker/mcp.Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
     env_file:
       - .runtime/controller-mcp.env
     environment:
-      WFC_DB_PATH: /state/workflow.sqlite3
       WFC_MCP_HOST: 0.0.0.0
       WFC_PUBLIC_HOST: ${NGROK_DOMAIN:-caddy-reopen-scotch.ngrok-free.dev}
     ports:
       - "127.0.0.1:18001:8000"
-    volumes:
-      - type: bind
-        source: ./data/controller
-        target: /state
-        bind:
-          create_host_path: false
-      # Tech Lead identity mounts: Owner uncomments both entries for local activation.
-      # Keep commented in Git; see docs/guides/mcp-techlead-integrations.md.
-      # - type: bind
-      #   source: ${TECHLEAD_SECRETS_DIR:?Set TECHLEAD_SECRETS_DIR}/wf-teamlead.pem
-      #   target: /run/secrets/wf-teamlead.pem
-      #   read_only: true
-      #   bind:
-      #     create_host_path: false
-      # - type: bind
-      #   source: ${TECHLEAD_SECRETS_DIR:?Set TECHLEAD_SECRETS_DIR}/notion-tl.token
-      #   target: /run/secrets/notion-tl.token
-      #   read_only: true
-      #   bind:
-      #     create_host_path: false
+    # Tech Lead identity mounts: Owner uncomments volumes and both entries for local activation.
+    # Keep commented in Git; see docs/guides/mcp-techlead-integrations.md.
+    # volumes:
+    #   - type: bind
+    #     source: ${TECHLEAD_SECRETS_DIR:?Set TECHLEAD_SECRETS_DIR}/wf-teamlead.pem
+    #     target: /run/secrets/wf-teamlead.pem
+    #     read_only: true
+    #     bind:
+    #       create_host_path: false
+    #   - type: bind
+    #     source: ${TECHLEAD_SECRETS_DIR:?Set TECHLEAD_SECRETS_DIR}/notion-tl.token
+    #     target: /run/secrets/notion-tl.token
+    #     read_only: true
+    #     bind:
+    #       create_host_path: false
     read_only: true
     tmpfs:
       - /tmp
@@ -45,6 +57,9 @@ services:
     build:
       context: .
       dockerfile: docker/webhook.Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
     env_file:
       - .runtime/controller-webhook.env
     environment:
@@ -100,6 +115,8 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+volumes:
+  pg_data:
 networks:
   default:
     ipam:
