@@ -26,6 +26,7 @@ def test_active_runtime_templates_have_documented_owners() -> None:
     inventory = (RUNTIME / "README.md").read_text(encoding="utf-8")
     for path in (
         "agent-workflow.yaml.example",
+        "controller-postgres.env.example",
         "controller-mcp.env.example",
         "controller-webhook.env.example",
         "ngrok.env.example",
@@ -38,7 +39,7 @@ def test_active_runtime_templates_have_documented_owners() -> None:
     assert compose.exists()
     body = compose.read_text(encoding="utf-8")
     assert "name: agent-workflow" in body
-    for service in ("mcp:", "webhook:", "router:", "ngrok:"):
+    for service in ("postgres:", "mcp:", "webhook:", "router:", "ngrok:"):
         assert service in body
     assert not (ROOT / "compose.controller.yaml").exists()
 
@@ -263,6 +264,8 @@ def test_techlead_template_defaults() -> None:
     dockerfile = (ROOT / "docker/mcp.Dockerfile").read_text(encoding="utf-8")
     assert "--uid 10001" in dockerfile
     assert "USER appuser" in dockerfile
+    assert '".[mcp,postgres]"' in dockerfile
+    assert "/state" not in dockerfile
     assert "COPY src/my_wfc" not in dockerfile
     assert "COPY src/order_service" not in dockerfile
     assert not (ROOT / "compose.techlead.yaml").exists()
@@ -281,7 +284,12 @@ def compose_fixture(tmp_path):
     (tmp_path / "empty.env").write_text("", encoding="utf-8")
     runtime = tmp_path / ".runtime"
     runtime.mkdir()
-    for name in ("controller-mcp.env", "controller-webhook.env", "ngrok.env"):
+    for name in (
+        "controller-postgres.env",
+        "controller-mcp.env",
+        "controller-webhook.env",
+        "ngrok.env",
+    ):
         (runtime / name).write_text("", encoding="utf-8")
     source = (ROOT / "compose.yaml").read_text(encoding="utf-8")
     path = tmp_path / "compose.yaml"
@@ -315,12 +323,14 @@ def compose_config(fixture):
 def activate_mounts(path, source):
     lines = source.splitlines(keepends=True)
     declarations = [
-        line for line in lines if line.startswith(("      # -", "      #   "))
+        line
+        for line in lines
+        if line.startswith(("    # volumes:", "    #   -", "    #     "))
     ]
-    assert len(declarations) == 12
+    assert len(declarations) == 13
     path.write_text(
         "".join(
-            line.replace("      # ", "      ", 1) if line in declarations else line
+            line.replace("    # ", "    ", 1) if line in declarations else line
             for line in lines
         ),
         encoding="utf-8",
@@ -333,11 +343,15 @@ def test_default_and_activated_compose(compose_fixture, tmp_path):
     assert default.returncode == 0, default.stderr
     baseline = json.loads(default.stdout)
     services = baseline["services"]
-    assert set(services) == {"mcp", "webhook", "router", "ngrok"}
+    assert set(services) == {"postgres", "mcp", "webhook", "router", "ngrok"}
     assert "command" not in services["mcp"] or services["mcp"]["command"] is None
     assert "entrypoint" not in services["mcp"] or services["mcp"]["entrypoint"] is None
-    assert len(services["mcp"]["volumes"]) == 1
-    assert services["mcp"]["volumes"][0]["target"] == "/state"
+    assert "WFC_DB_PATH" not in (services["mcp"].get("environment") or {})
+    assert not services["mcp"].get("volumes")
+    assert services["mcp"]["depends_on"]["postgres"]["condition"] == "service_healthy"
+    assert (
+        services["webhook"]["depends_on"]["postgres"]["condition"] == "service_healthy"
+    )
     for name in ("mcp", "webhook"):
         assert services[name]["read_only"] is True
         assert services[name]["cap_drop"] == ["ALL"]
@@ -366,9 +380,7 @@ def test_default_and_activated_compose(compose_fixture, tmp_path):
         assert Path(mount["source"]) == secret_dir / name
         assert mount["read_only"] is True
         assert mount["bind"]["create_host_path"] is False
-    actual["services"]["mcp"]["volumes"] = [
-        m for m in mounts if m["target"] == "/state"
-    ]
+    actual["services"]["mcp"].pop("volumes", None)
     assert (
         actual == baseline
     )  # All other service, network and security fields unchanged.
