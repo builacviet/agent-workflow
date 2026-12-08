@@ -15,7 +15,7 @@ from agent_workflow.application.techlead.use_cases.create_backlog_task import (
     CreateBacklogTaskUseCase,
 )
 from agent_workflow.application.techlead.use_cases.dispatch_approved_task import (
-    DispatchApprovedTask,
+    DispatchApprovedTaskUseCase,
 )
 from agent_workflow.infrastructure.techlead.commander_dispatch import (
     InProcessDispatchLedger,
@@ -31,7 +31,7 @@ def _use_case(port):
     return CreateBacklogTaskUseCase(
         backlog=port,
         guard=InProcessTaskGuard(),
-        dispatch=DispatchApprovedTask(
+        dispatch=DispatchApprovedTaskUseCase(
             UnactivatedCommanderDispatch(), InProcessDispatchLedger()
         ),
     )

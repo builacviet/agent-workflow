@@ -12,7 +12,7 @@ from agent_workflow.application.techlead.use_cases.create_backlog_task import (
     CreateBacklogTaskUseCase,
 )
 from agent_workflow.application.techlead.use_cases.dispatch_approved_task import (
-    DispatchApprovedTask,
+    DispatchApprovedTaskUseCase,
 )
 from agent_workflow.application.techlead.use_cases.generate_approval_snapshot import (
     GenerateApprovalSnapshotUseCase,
@@ -126,7 +126,7 @@ def techlead_backlog_provider() -> tuple[
     if config.backlog_database_id is None:
         raise ValueError("Tech Lead Notion backlog connection disabled or invalid")
     backlog = create_techlead_backlog(config)
-    dispatch = DispatchApprovedTask(
+    dispatch = DispatchApprovedTaskUseCase(
         commander=create_commander_dispatch(),
         ledger=_DISPATCH_LEDGER,
     )

@@ -11,7 +11,7 @@ from agent_workflow.application.techlead.dtos import (
 )
 from agent_workflow.application.techlead.exceptions import TechLeadError
 from agent_workflow.application.techlead.use_cases.dispatch_approved_task import (
-    DispatchApprovedTask,
+    DispatchApprovedTaskUseCase,
 )
 from agent_workflow.application.techlead.use_cases.update_backlog_task import (
     UpdateBacklogTaskUseCase,
@@ -30,7 +30,7 @@ def _use_case(port):
     return UpdateBacklogTaskUseCase(
         backlog=port,
         guard=InProcessTaskGuard(),
-        dispatch=DispatchApprovedTask(
+        dispatch=DispatchApprovedTaskUseCase(
             UnactivatedCommanderDispatch(), InProcessDispatchLedger()
         ),
     )

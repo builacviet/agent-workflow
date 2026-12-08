@@ -117,8 +117,7 @@ def register_tools(
             UpdateBacklogTaskUseCase,
             GenerateApprovalSnapshotUseCase,
         ],
-    ]
-    | None = None,
+    ],
 ):
     """Resolve fresh dependencies only for authorized tool calls."""
 
@@ -317,9 +316,6 @@ def register_tools(
                 NotionCommentCommand(page_id, body)
             )
         )
-
-    if techlead_backlog_provider is None:
-        return
 
     @mcp.tool(meta=techlead_meta)
     async def tl_notion_create_task(request: CreateTaskRequest) -> dict:

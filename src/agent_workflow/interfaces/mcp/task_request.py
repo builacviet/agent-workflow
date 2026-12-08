@@ -38,10 +38,10 @@ class ContractBlockInput(_StrictModel):
 
 
 class ApprovalInput(_StrictModel):
-    approved_revision: StrictStr
-    base: StrictStr
-    branch: StrictStr
-    model: StrictStr
+    approved_revision: StrictStr = Field(min_length=64, max_length=64)
+    base: StrictStr = Field(min_length=40, max_length=40)
+    branch: StrictStr = Field(min_length=7, max_length=106)
+    model: StrictStr = Field(min_length=1, max_length=101)
     effort: CodexEffort
     network: StrictBool
     repository: GitHubRepository = "builacviet/agent-dev-commander"
@@ -68,7 +68,7 @@ class CreateTaskRequest(_StrictModel):
     priority: TaskPriority | None = None
     milestone: TaskMilestone | None = None
     qc_policy: QcPolicy | None = None
-    depends_on: StrictStr | None = None
+    depends_on: StrictStr | None = Field(default=None, max_length=300)
     dispatch: ApprovalInput | None = None
 
     def to_command(self) -> CreateTaskCommand:
@@ -88,15 +88,15 @@ class CreateTaskRequest(_StrictModel):
 
 
 class UpdateTaskRequest(_StrictModel):
-    page_id: StrictStr
+    page_id: StrictStr = Field(min_length=32, max_length=36)
     task_id: StrictStr = Field(min_length=1, max_length=64)
-    expected_revision: StrictStr
-    title: StrictStr | None = None
+    expected_revision: StrictStr = Field(min_length=64, max_length=64)
+    title: StrictStr | None = Field(default=None, min_length=1, max_length=300)
     status: TaskStatus | None = None
     priority: TaskPriority | None = None
     milestone: TaskMilestone | None = None
     qc_policy: QcPolicy | None = None
-    depends_on: StrictStr | None = None
+    depends_on: StrictStr | None = Field(default=None, max_length=300)
     contract: list[ContractBlockInput] | None = Field(
         default=None, min_length=1, max_length=MAX_CONTRACT_BLOCKS
     )
@@ -125,7 +125,7 @@ class UpdateTaskRequest(_StrictModel):
 
 
 class ApprovalSnapshotRequest(_StrictModel):
-    page_id: StrictStr
+    page_id: StrictStr = Field(min_length=32, max_length=36)
     task_id: StrictStr = Field(min_length=1, max_length=64)
     approval: ApprovalInput
 

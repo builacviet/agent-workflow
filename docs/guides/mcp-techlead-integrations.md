@@ -1,7 +1,7 @@
 
 # Tech Lead MCP integrations
 
-The existing FastMCP server registers six additional tools in Auth0 mode. Its
+The existing FastMCP server registers ten additional tools in Auth0 mode. Its
 protected-resource metadata advertises the configured workflow scope and
 `wfc:techlead`. Keep `WFC_AUTH0_SCOPE` set to a single workflow permission,
 normally `wfc:workflow`. A workflow-only access token still works for the nine
@@ -63,8 +63,11 @@ reconciliation before retrying; the tool does not retry automatically.
 
 Use a dedicated internal workspace integration. Grant **Read content** and
 **Insert comments** capabilities, and connect only the pages that this bot
-needs to access. Notion's native connection permissions determine which pages
-can be read or commented on. Use a token mount unique to this bot.
+needs to access. When `TECHLEAD_NOTION_BACKLOG_DATABASE_ID` is configured for
+backlog task creation/updates, also grant **Insert content** and **Update
+content** on that backlog database. Notion's native connection permissions
+determine which pages can be read, commented on or updated. Use a token mount
+unique to this bot.
 
 | Setting | Value |
 | --- | --- |

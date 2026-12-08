@@ -5,7 +5,12 @@ Dependencies: Standard library and Tech Lead application contracts.
 
 from dataclasses import replace
 
-from agent_workflow.application.techlead.approval import PENDING_GATE, contract_digest
+from agent_workflow.application.techlead.approval import (
+    PENDING_GATE,
+    contract_digest,
+    contract_projection,
+    desired_projection,
+)
 from agent_workflow.application.techlead.dtos import (
     CreateTaskCommand,
     TaskWriteResult,
@@ -13,7 +18,7 @@ from agent_workflow.application.techlead.dtos import (
 from agent_workflow.application.techlead.exceptions import TechLeadError
 from agent_workflow.application.techlead.ports import ITaskGuard, ITechLeadBacklog
 from agent_workflow.application.techlead.use_cases.dispatch_approved_task import (
-    DispatchApprovedTask,
+    DispatchApprovedTaskUseCase,
 )
 from agent_workflow.application.techlead.validators import (
     validate_approval,
@@ -30,7 +35,7 @@ class CreateBacklogTaskUseCase:
         self,
         backlog: ITechLeadBacklog,
         guard: ITaskGuard,
-        dispatch: DispatchApprovedTask,
+        dispatch: DispatchApprovedTaskUseCase,
     ) -> None:
         self._backlog = backlog
         self._guard = guard
@@ -65,6 +70,15 @@ class CreateBacklogTaskUseCase:
             state = await self._backlog.read_task(page_id)
             if state.task_id != task_id:
                 raise TechLeadError("Task ID does not match the backlog page")
+            if duplicate:
+                if state.archived:
+                    raise TechLeadError(
+                        "Existing backlog task is archived; reconcile first"
+                    )
+                if contract_projection(state.blocks) != desired_projection(contract):
+                    raise TechLeadError(
+                        "Task ID already exists with a different contract"
+                    )
             outcome = None
             if command.dispatch is not None:
                 outcome = await self._dispatch.execute(state, task_id, command.dispatch)

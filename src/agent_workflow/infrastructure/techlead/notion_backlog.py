@@ -40,7 +40,7 @@ def _rich(text: str) -> list[dict]:
     return [{"type": "text", "text": {"content": text}}] if text else []
 
 
-def _plain(value: object) -> str:
+def _plain(value: object, token: str) -> str:
     if not isinstance(value, list):
         raise TechLeadError("Unexpected Notion rich text")
     parts = []
@@ -49,7 +49,7 @@ def _plain(value: object) -> str:
         if not isinstance(text, str):
             raise TechLeadError("Unexpected Notion rich text")
         parts.append(text)
-    return "".join(parts)
+    return "".join(parts).replace(token, "[redacted]")
 
 
 def _properties(fields: TaskFields, owner_gate: str | None) -> dict:
@@ -87,7 +87,9 @@ def _option(properties: dict, name: str, kind: str) -> str | None:
     if option is None:
         return None
     name_value = object_field(option).get("name")
-    return name_value if isinstance(name_value, str) else None
+    if not isinstance(name_value, str):
+        raise TechLeadError("Unexpected Notion backlog page")
+    return name_value
 
 
 class TechLeadNotionBacklog(TechLeadNotion):
@@ -112,11 +114,13 @@ class TechLeadNotionBacklog(TechLeadNotion):
             and notion_uuid(parent.get("database_id")) == self.database_id
         )
 
-    def _ref(self, page: dict) -> BacklogTaskRef:
+    def _ref(self, page: dict, token: str) -> BacklogTaskRef:
         page_id = notion_uuid(page.get("id"))
         url = page.get("url")
         properties = object_field(page.get("properties"))
-        task_id = _plain(object_field(properties.get("Task ID")).get("rich_text"))
+        task_id = _plain(
+            object_field(properties.get("Task ID")).get("rich_text"), token
+        )
         if (
             page.get("object") != "page"
             or page_id is None
@@ -149,7 +153,7 @@ class TechLeadNotionBacklog(TechLeadNotion):
             or result.get("has_more") is not False
         ):
             raise TechLeadError("Unexpected Notion backlog query")
-        refs = tuple(self._ref(object_field(page)) for page in pages)
+        refs = tuple(self._ref(object_field(page), token) for page in pages)
         return tuple(ref for ref in refs if ref.task_id == task_id)
 
     async def create_task(
@@ -178,7 +182,7 @@ class TechLeadNotionBacklog(TechLeadNotion):
             )
         try:
             creator = object_field(page.get("created_by"))
-            ref = self._ref(page)
+            ref = self._ref(page, token)
         except TechLeadError:
             raise TechLeadError(MUTATION_UNVERIFIED) from None
         if (
@@ -250,7 +254,7 @@ class TechLeadNotionBacklog(TechLeadNotion):
         async with self._client() as client:
             token = await self._authenticate(client)
             page = await request_json(client, "GET", f"/v1/pages/{page_id}", token)
-            ref = self._ref(page)
+            ref = self._ref(page, token)
             if ref.page_id != page_id:
                 raise TechLeadError("Unexpected Notion task identity")
             blocks = await self._children(client, token, page_id, set())
@@ -305,6 +309,13 @@ class TechLeadNotionBacklog(TechLeadNotion):
             raise TechLeadError("Invalid contract block ID")
         async with self._client() as client:
             token = await self._authenticate(client)
+            page = await request_json(client, "GET", f"/v1/pages/{page_id}", token)
+            if (
+                page.get("object") != "page"
+                or notion_uuid(page.get("id")) != page_id
+                or not self._in_backlog(page)
+            ):
+                raise TechLeadError("Unexpected Notion backlog page")
             appended = await request_json(
                 client,
                 "PATCH",

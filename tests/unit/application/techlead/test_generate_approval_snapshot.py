@@ -26,7 +26,14 @@ def test_generate_approval_snapshot_returns_pinned_snapshot():
             "type": "paragraph",
             "has_children": False,
             "paragraph": {
-                "rich_text": [{"plain_text": f"BASE: {BASE} Branch: codex/lean-03"}]
+                "rich_text": [
+                    {
+                        "plain_text": (
+                            f"Repository: builacviet/agent-dev-commander\n"
+                            f"BASE: {BASE}\nBranch: codex/lean-03"
+                        )
+                    }
+                ]
             },
         },
     )

@@ -127,8 +127,14 @@ def removable_blocks(blocks: object) -> tuple[str, ...]:
 
 
 def _labeled(lines: tuple[str, ...], label: str, pattern: str) -> set[str]:
-    expression = re.compile(rf"(?<![A-Za-z]){label}:\s*({pattern})", re.IGNORECASE)
-    return {match.group(1) for line in lines for match in expression.finditer(line)}
+    expression = re.compile(
+        rf"(?<![A-Za-z])(?i:{label}):\s*(?:`({pattern})`|({pattern}))(?![A-Za-z0-9_/-])"
+    )
+    return {
+        match.group(1) or match.group(2)
+        for line in lines
+        for match in expression.finditer(line)
+    }
 
 
 def build_snapshot(
@@ -140,20 +146,29 @@ def build_snapshot(
     ``approved_revision`` pin, which must equal the complete live digest, so
     any later contract change invalidates it and requires a new approval.
     """
+    if approval.repository != COMMANDER_REPOSITORY:
+        raise TechLeadError("Approval snapshots support only the Commander repository")
     if state.task_id != task_id:
         raise TechLeadError("Task ID does not match the backlog page")
     if state.archived:
         raise TechLeadError("Archived task cannot be approved")
+    if state.status != DISPATCH_STATUS:
+        raise TechLeadError("Task status is not eligible for approval snapshot")
     if state.owner_gate != APPROVED_GATE:
         raise TechLeadError("Owner approval is not recorded for this task")
     if contract_digest(state.blocks) != approval.approved_revision:
         raise TechLeadError("Approval is stale: contract revision changed")
     lines = contract_text(state.blocks)
+    repositories = _labeled(
+        lines, "Repository", r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]*[A-Za-z0-9_-]"
+    )
+    if repositories != {approval.repository}:
+        raise TechLeadError("Approved repository does not match the contract")
     bases = _labeled(lines, "BASE", "[0-9a-f]{40}")
     if bases != {approval.base}:
         raise TechLeadError("Approved BASE does not match the contract")
-    branches = _labeled(lines, "Branch", r"codex/[A-Za-z0-9._/-]+")
-    if branches and branches != {approval.branch}:
+    branches = _labeled(lines, "Branch", r"codex/[A-Za-z0-9._/-]*[A-Za-z0-9_-]")
+    if branches != {approval.branch}:
         raise TechLeadError("Approved branch does not match the contract")
     intent = ApprovedIntent(
         task=task_id,

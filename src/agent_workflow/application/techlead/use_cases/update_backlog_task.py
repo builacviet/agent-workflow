@@ -19,7 +19,7 @@ from agent_workflow.application.techlead.exceptions import TechLeadError
 from agent_workflow.application.techlead.ports import ITaskGuard, ITechLeadBacklog
 from agent_workflow.application.techlead.use_cases.create_backlog_task import BUSY
 from agent_workflow.application.techlead.use_cases.dispatch_approved_task import (
-    DispatchApprovedTask,
+    DispatchApprovedTaskUseCase,
 )
 from agent_workflow.application.techlead.validators import (
     validate_approval,
@@ -36,7 +36,7 @@ class UpdateBacklogTaskUseCase:
         self,
         backlog: ITechLeadBacklog,
         guard: ITaskGuard,
-        dispatch: DispatchApprovedTask,
+        dispatch: DispatchApprovedTaskUseCase,
     ) -> None:
         self._backlog = backlog
         self._guard = guard
@@ -61,9 +61,11 @@ class UpdateBacklogTaskUseCase:
             if state.archived:
                 raise TechLeadError("Archived task cannot be updated")
             live = contract_digest(state.blocks)
-            already_applied = contract is not None and contract_projection(
-                state.blocks
-            ) == desired_projection(contract)
+            already_applied = (
+                contract is not None
+                and (live == expected or state.owner_gate == PENDING_GATE)
+                and contract_projection(state.blocks) == desired_projection(contract)
+            )
             if live != expected and not already_applied:
                 raise TechLeadError(
                     f"Task contract revision conflict; current revision {live}"

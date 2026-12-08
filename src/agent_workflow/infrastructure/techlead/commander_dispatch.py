@@ -8,8 +8,10 @@ from __future__ import annotations
 from threading import Lock
 
 from agent_workflow.application.techlead.dtos import ApprovalSnapshot, DispatchOutcome
+from agent_workflow.application.techlead.exceptions import TechLeadError
 
 NOT_ACTIVATED = "Commander dispatch transport is not activated"
+_MAX_LEDGER_ENTRIES = 1024
 
 
 class UnactivatedCommanderDispatch:
@@ -32,8 +34,9 @@ class InProcessDispatchLedger:
     registry gates; this ledger stops this process from re-sending an approval.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_entries: int = _MAX_LEDGER_ENTRIES) -> None:
         self._attempts: dict[str, DispatchOutcome] = {}
+        self._max_entries = max_entries
         self._lock = Lock()
 
     def claim(self, key: str) -> DispatchOutcome | None:
@@ -41,6 +44,8 @@ class InProcessDispatchLedger:
             prior = self._attempts.get(key)
             if prior is not None:
                 return prior
+            if len(self._attempts) >= self._max_entries:
+                raise TechLeadError("Dispatch ledger capacity reached; reconcile first")
             self._attempts[key] = DispatchOutcome("reconcile_required")
             return None
 

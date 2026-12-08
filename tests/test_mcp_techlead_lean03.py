@@ -32,7 +32,7 @@ from agent_workflow.application.techlead.use_cases.create_backlog_task import (
     CreateBacklogTaskUseCase,
 )
 from agent_workflow.application.techlead.use_cases.dispatch_approved_task import (
-    DispatchApprovedTask,
+    DispatchApprovedTaskUseCase,
 )
 from agent_workflow.application.techlead.use_cases.generate_approval_snapshot import (
     GenerateApprovalSnapshotUseCase,
@@ -40,6 +40,7 @@ from agent_workflow.application.techlead.use_cases.generate_approval_snapshot im
 from agent_workflow.application.techlead.use_cases.update_backlog_task import (
     UpdateBacklogTaskUseCase,
 )
+from agent_workflow.composition.mcp_deps import techlead_backlog_provider
 from agent_workflow.infrastructure.techlead.commander_dispatch import (
     InProcessDispatchLedger,
     InProcessTaskGuard,
@@ -47,6 +48,7 @@ from agent_workflow.infrastructure.techlead.commander_dispatch import (
 )
 from agent_workflow.infrastructure.techlead.notion_backlog import TechLeadNotionBacklog
 from agent_workflow.interfaces.mcp.server import (
+    build_mcp_server,
     create_mcp_server,
     get_server_info,
     ping,
@@ -85,7 +87,7 @@ def _sample_blocks() -> tuple[dict, ...]:
         _raw_block(
             BLOCK_2,
             "bulleted_list_item",
-            f"BASE: {BASE_SHA} | Branch: codex/lean-03",
+            f"Repository: builacviet/agent-dev-commander | BASE: {BASE_SHA} | Branch: codex/lean-03",
             children=[_raw_block(CHILD_1, "paragraph", "Nested AC detail")],
         ),
         _raw_block(HISTORY_PAGE, "child_page", "Decision History"),
@@ -266,6 +268,72 @@ def test_approval_snapshot_binds_explicit_owner_pin_and_rejects_stale_or_unappro
     with pytest.raises(TechLeadError, match="Archived"):
         build_snapshot(replace(state, archived=True), "LEAN-03", _approval(digest))
 
+    for bad_status in ("Backlog", "Review", "Blocked", "Done"):
+        with pytest.raises(TechLeadError, match="status is not eligible"):
+            build_snapshot(
+                replace(state, status=bad_status), "LEAN-03", _approval(digest)
+            )
+
+    with pytest.raises(TechLeadError, match="Commander repository"):
+        build_snapshot(
+            state,
+            "LEAN-03",
+            _approval(digest, repository="builacviet/agent-workflow"),
+        )
+
+
+def test_approval_snapshot_labeled_parsing_handles_backticks_punctuation_and_fail_closed():
+    def _state_with(text: str) -> tuple[BacklogTaskState, str]:
+        blocks = (_raw_block(BLOCK_1, "paragraph", text),)
+        return (
+            BacklogTaskState(
+                page_id=PAGE_ID,
+                url="https://www.notion.so/test",
+                task_id="LEAN-03",
+                status="In Progress",
+                owner_gate="Approved",
+                archived=False,
+                blocks=blocks,
+            ),
+            contract_digest(blocks),
+        )
+
+    # Backticks and trailing punctuation are accepted cleanly.
+    ok_state, ok_digest = _state_with(
+        f"- Repository: `builacviet/agent-dev-commander`.\n"
+        f"- BASE: `{BASE_SHA}`.\n"
+        f"- Branch: `codex/lean-03`."
+    )
+    snap = build_snapshot(ok_state, "LEAN-03", _approval(ok_digest))
+    assert snap.approved_intent.branch == "codex/lean-03"
+
+    # Plain branch with trailing sentence period does not swallow the period.
+    dot_state, dot_digest = _state_with(
+        f"Repository: builacviet/agent-dev-commander.\nBASE: {BASE_SHA}.\nBranch: codex/lean-03."
+    )
+    assert build_snapshot(dot_state, "LEAN-03", _approval(dot_digest)).base == BASE_SHA
+
+    # Missing Branch: fails closed (no fail-open).
+    no_branch, nb_digest = _state_with(
+        f"Repository: builacviet/agent-dev-commander\nBASE: {BASE_SHA}"
+    )
+    with pytest.raises(TechLeadError, match="Approved branch"):
+        build_snapshot(no_branch, "LEAN-03", _approval(nb_digest))
+
+    # Mismatched Repository: (shared backlog task for agent-workflow) fails closed.
+    wrong_repo, wr_digest = _state_with(
+        f"Repository: builacviet/agent-workflow\nBASE: {BASE_SHA}\nBranch: codex/lean-03"
+    )
+    with pytest.raises(TechLeadError, match="Approved repository"):
+        build_snapshot(wrong_repo, "LEAN-03", _approval(wr_digest))
+
+    # Uppercase BASE hex is rejected.
+    upper_base, ub_digest = _state_with(
+        f"Repository: builacviet/agent-dev-commander\nBASE: {BASE_SHA.upper()}\nBranch: codex/lean-03"
+    )
+    with pytest.raises(TechLeadError, match="Approved BASE"):
+        build_snapshot(upper_base, "LEAN-03", _approval(ub_digest))
+
 
 def test_create_task_is_idempotent_and_defaults_to_pending_without_dispatch():
     backlog = FakeBacklog()
@@ -273,7 +341,7 @@ def test_create_task_is_idempotent_and_defaults_to_pending_without_dispatch():
     use_case = CreateBacklogTaskUseCase(
         backlog,
         InProcessTaskGuard(),
-        DispatchApprovedTask(commander, InProcessDispatchLedger()),
+        DispatchApprovedTaskUseCase(commander, InProcessDispatchLedger()),
     )
     cmd = CreateTaskCommand(
         task_id="LEAN-03",
@@ -300,6 +368,19 @@ def test_create_task_is_idempotent_and_defaults_to_pending_without_dispatch():
     assert second.page_id == first.page_id
     assert second.revision == first.revision
     assert backlog.create_calls == 1
+
+    # Retrying with the same task_id but different contract fails closed.
+    different_cmd = replace(
+        cmd, contract=(ContractBlock("paragraph", "Completely different contract"),)
+    )
+    with pytest.raises(TechLeadError, match="different contract"):
+        asyncio.run(use_case.execute(different_cmd))
+
+    # Retrying against an archived existing task fails closed.
+    backlog.pages[PAGE_ID] = replace(backlog.pages[PAGE_ID], archived=True)
+    with pytest.raises(TechLeadError, match="archived"):
+        asyncio.run(use_case.execute(cmd))
+    backlog.pages[PAGE_ID] = replace(backlog.pages[PAGE_ID], archived=False)
 
     # Multiple existing pages for the same task_id fail closed.
     backlog.extra_duplicates["LEAN-03"] = [
@@ -330,7 +411,7 @@ def test_update_task_enforces_revision_revokes_approval_and_preserves_history():
     use_case = UpdateBacklogTaskUseCase(
         backlog,
         InProcessTaskGuard(),
-        DispatchApprovedTask(commander, InProcessDispatchLedger()),
+        DispatchApprovedTaskUseCase(commander, InProcessDispatchLedger()),
     )
 
     # Stale expected_revision fails closed without touching Notion.
@@ -405,6 +486,22 @@ def test_update_task_enforces_revision_revokes_approval_and_preserves_history():
     assert retry_res.changed is False
     assert len(backlog.contract_replacements) == 1
 
+    # BLOCKER-02 regression: stale expected_revision on an Approved flat task
+    # MUST fail closed even when the supplied contract matches live plain text.
+    backlog.pages[PAGE_ID] = replace(backlog.pages[PAGE_ID], owner_gate="Approved")
+    with pytest.raises(TechLeadError, match="revision conflict"):
+        asyncio.run(
+            use_case.execute(
+                UpdateTaskCommand(
+                    page_id=PAGE_ID,
+                    task_id="LEAN-03",
+                    expected_revision="0" * 64,
+                    fields=TaskFields(qc_policy="skip"),
+                    contract=new_contract,
+                )
+            )
+        )
+
 
 def test_dispatch_partial_failure_does_not_retry_and_sanitizes_errors():
     blocks = _sample_blocks()
@@ -424,7 +521,7 @@ def test_dispatch_partial_failure_does_not_retry_and_sanitizes_errors():
     use_case = UpdateBacklogTaskUseCase(
         backlog,
         InProcessTaskGuard(),
-        DispatchApprovedTask(commander, ledger),
+        DispatchApprovedTaskUseCase(commander, ledger),
     )
 
     first = asyncio.run(
@@ -472,7 +569,7 @@ def test_unactivated_dispatch_reports_unavailable_and_releases_ledger():
         blocks=blocks,
     )
     ledger = InProcessDispatchLedger()
-    dispatcher = DispatchApprovedTask(UnactivatedCommanderDispatch(), ledger)
+    dispatcher = DispatchApprovedTaskUseCase(UnactivatedCommanderDispatch(), ledger)
 
     first = asyncio.run(dispatcher.execute(state, "LEAN-03", _approval(digest)))
     second = asyncio.run(dispatcher.execute(state, "LEAN-03", _approval(digest)))
@@ -487,7 +584,9 @@ def test_task_guard_blocks_concurrent_writes_for_same_task():
     use_case = CreateBacklogTaskUseCase(
         backlog,
         guard,
-        DispatchApprovedTask(UnactivatedCommanderDispatch(), InProcessDispatchLedger()),
+        DispatchApprovedTaskUseCase(
+            UnactivatedCommanderDispatch(), InProcessDispatchLedger()
+        ),
     )
     with pytest.raises(TechLeadError, match="in progress"):
         asyncio.run(
@@ -690,7 +789,7 @@ def test_mcp_tools_wire_create_update_and_snapshot_under_auth0(monkeypatch):
         }
     )
     commander = FakeCommander(DispatchOutcome("running", invocation="run-000042"))
-    dispatch = DispatchApprovedTask(commander, InProcessDispatchLedger())
+    dispatch = DispatchApprovedTaskUseCase(commander, InProcessDispatchLedger())
     guard = InProcessTaskGuard()
 
     def fake_backlog_provider():
@@ -774,3 +873,197 @@ def test_mcp_tools_wire_create_update_and_snapshot_under_auth0(monkeypatch):
 
     asyncio.run(exercise())
     assert len(commander.snapshots) == 1
+
+
+def test_build_mcp_server_auth0_and_real_techlead_backlog_provider_wiring(
+    monkeypatch, tmp_path
+):
+    secret = tmp_path / "notion.token"
+    secret.write_text(NOTION_TOKEN, encoding="ascii")
+    for setting, value in {
+        "WFC_AUTH_MODE": "auth0",
+        "WFC_PUBLIC_HOST": "test.example.org",
+        "WFC_AUTH0_ISSUER": "https://example.us.auth0.com/",
+        "WFC_AUTH0_ALLOWED_SUB": "auth0|test",
+        "WFC_AUTH0_CLIENT_ID": "https://chatgpt.com/oauth/client.json",
+        "WFC_AUTH0_SCOPE": "wfc:workflow",
+        "TECHLEAD_NOTION_BOT_ID": BOT_ID,
+        "TECHLEAD_NOTION_TOKEN_FILE": str(secret),
+    }.items():
+        monkeypatch.setenv(setting, value)
+    monkeypatch.delenv("TECHLEAD_NOTION_BACKLOG_DATABASE_ID", raising=False)
+
+    server = build_mcp_server()
+    tools = {tool.name for tool in asyncio.run(server.list_tools())}
+    assert len(tools) == 19
+    assert {
+        "tl_notion_create_task",
+        "tl_notion_update_task",
+        "tl_notion_approval_snapshot",
+    } <= tools
+
+    with pytest.raises(ValueError, match="connection disabled or invalid"):
+        techlead_backlog_provider()
+
+    monkeypatch.setenv("TECHLEAD_NOTION_BACKLOG_DATABASE_ID", DB_ID)
+    create_uc, update_uc, snapshot_uc = techlead_backlog_provider()
+    assert isinstance(create_uc, CreateBacklogTaskUseCase)
+    assert isinstance(update_uc, UpdateBacklogTaskUseCase)
+    assert isinstance(snapshot_uc, GenerateApprovalSnapshotUseCase)
+
+    blocks = _sample_blocks()
+    digest = contract_digest(blocks)
+    state = BacklogTaskState(
+        page_id=PAGE_ID,
+        url="https://www.notion.so/test",
+        task_id="LEAN-03",
+        status="In Progress",
+        owner_gate="Approved",
+        archived=False,
+        blocks=blocks,
+    )
+    outcome = asyncio.run(
+        update_uc._dispatch.execute(state, "LEAN-03", _approval(digest))
+    )
+    assert outcome.status == "unavailable"
+
+
+def test_notion_backlog_http_adapter_writes_and_query(tmp_path):
+    secret = tmp_path / "notion"
+    secret.write_text(NOTION_TOKEN, encoding="ascii")
+    config = TechLeadNotionConfig(BOT_ID, secret, backlog_database_id=DB_ID)
+
+    page_parent = {"type": "database_id", "database_id": DB_ID}
+    wrong_creator = False
+    fail_delete = False
+    wrong_db_on_replace = False
+    calls: list[tuple[str, str]] = []
+
+    def page_json(creator_id=BOT_ID, parent=None):
+        return {
+            "object": "page",
+            "id": PAGE_ID,
+            "url": f"https://www.notion.so/{PAGE_ID.replace('-', '')}",
+            "parent": parent or page_parent,
+            "archived": False,
+            "in_trash": False,
+            "created_by": {"object": "user", "id": creator_id},
+            "properties": {
+                "Task ID": {"rich_text": [{"plain_text": "LEAN-03"}]},
+                "Status": {"status": {"name": "In Progress"}},
+                "Owner Gate": {"select": {"name": "Pending"}},
+            },
+        }
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        calls.append((request.method, path))
+        if path == "/v1/users/me":
+            return httpx.Response(
+                200,
+                json={
+                    "object": "user",
+                    "id": BOT_ID,
+                    "type": "bot",
+                    "bot": {"owner": {"type": "workspace"}},
+                },
+            )
+        if path == f"/v1/databases/{DB_ID}/query" and request.method == "POST":
+            return httpx.Response(
+                200,
+                json={"object": "list", "results": [page_json()], "has_more": False},
+            )
+        if path == "/v1/pages" and request.method == "POST":
+            return httpx.Response(
+                200, json=page_json(creator_id=OTHER_DB if wrong_creator else BOT_ID)
+            )
+        if path == f"/v1/pages/{PAGE_ID}" and request.method == "PATCH":
+            return httpx.Response(200, json=page_json())
+        if path == f"/v1/pages/{PAGE_ID}" and request.method == "GET":
+            parent = (
+                {"type": "database_id", "database_id": OTHER_DB}
+                if wrong_db_on_replace
+                else page_parent
+            )
+            return httpx.Response(200, json=page_json(parent=parent))
+        if path == f"/v1/blocks/{PAGE_ID}/children" and request.method == "PATCH":
+            return httpx.Response(
+                200,
+                json={
+                    "object": "list",
+                    "results": [{"object": "block", "id": BLOCK_2}],
+                },
+            )
+        if path == f"/v1/blocks/{BLOCK_1}" and request.method == "DELETE":
+            if fail_delete:
+                return httpx.Response(503, text=NOTION_TOKEN)
+            return httpx.Response(
+                200, json={"object": "block", "id": BLOCK_1, "archived": True}
+            )
+        raise AssertionError(f"Unexpected {request.method} {path}")
+
+    adapter = TechLeadNotionBacklog(config, transport=httpx.MockTransport(handle))
+
+    # find_tasks queries the configured backlog database.
+    found = asyncio.run(adapter.find_tasks("LEAN-03"))
+    assert len(found) == 1 and found[0].page_id == PAGE_ID
+
+    # create_task succeeds when created_by matches BOT_ID, fails closed otherwise.
+    created = asyncio.run(
+        adapter.create_task(
+            "LEAN-03",
+            TaskFields(title="Task"),
+            "Pending",
+            (ContractBlock("paragraph", "Body"),),
+        )
+    )
+    assert created.page_id == PAGE_ID
+
+    wrong_creator = True
+    with pytest.raises(TechLeadError, match="BLOCKED.*reconcile"):
+        asyncio.run(
+            adapter.create_task(
+                "LEAN-03",
+                TaskFields(title="Task"),
+                "Pending",
+                (ContractBlock("paragraph", "Body"),),
+            )
+        )
+    wrong_creator = False
+
+    # update_properties sends PATCH /v1/pages/{PAGE_ID}.
+    asyncio.run(
+        adapter.update_properties(PAGE_ID, TaskFields(status="In Progress"), None)
+    )
+    assert ("PATCH", f"/v1/pages/{PAGE_ID}") in calls
+
+    # replace_contract verifies database membership, appends, then deletes old blocks.
+    asyncio.run(
+        adapter.replace_contract(
+            PAGE_ID, (BLOCK_1,), (ContractBlock("paragraph", "New"),)
+        )
+    )
+    assert ("PATCH", f"/v1/blocks/{PAGE_ID}/children") in calls
+    assert ("DELETE", f"/v1/blocks/{BLOCK_1}") in calls
+
+    # Partial failure during delete returns MUTATION_UNVERIFIED without token leak.
+    fail_delete = True
+    with pytest.raises(TechLeadError, match="BLOCKED.*reconcile") as exc:
+        asyncio.run(
+            adapter.replace_contract(
+                PAGE_ID, (BLOCK_1,), (ContractBlock("paragraph", "New"),)
+            )
+        )
+    assert NOTION_TOKEN not in str(exc.value)
+    fail_delete = False
+
+    # Page outside the configured database is rejected before any block mutation.
+    wrong_db_on_replace = True
+    calls.clear()
+    with pytest.raises(TechLeadError, match="Unexpected Notion backlog page"):
+        asyncio.run(
+            adapter.replace_contract(
+                PAGE_ID, (BLOCK_1,), (ContractBlock("paragraph", "New"),)
+            )
+        )
+    assert all(method == "GET" for method, _ in calls)

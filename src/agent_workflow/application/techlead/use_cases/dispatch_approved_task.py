@@ -25,7 +25,15 @@ UNVERIFIED = "Dispatch outcome unverified; reconcile before retrying"
 _TERMINAL = ("starting", "running", "stopped", "refused")
 
 
-class DispatchApprovedTask:
+def _safe_text(value: object, limit: int) -> bool:
+    return value is None or (
+        isinstance(value, str)
+        and 1 <= len(value) <= limit
+        and all(ord(char) >= 32 for char in value)
+    )
+
+
+class DispatchApprovedTaskUseCase:
     """Never retries: any attempt that may have had effects blocks a new one."""
 
     def __init__(self, commander: ICommanderDispatch, ledger: IDispatchLedger) -> None:
@@ -57,10 +65,11 @@ class DispatchApprovedTask:
         except Exception:
             # The effect may have happened; never echo adapter details.
             outcome = DispatchOutcome("reconcile_required", error=UNVERIFIED)
-        if type(outcome) is not DispatchOutcome or outcome.status not in (
-            *_TERMINAL,
-            "unavailable",
-            "reconcile_required",
+        if (
+            type(outcome) is not DispatchOutcome
+            or outcome.status not in (*_TERMINAL, "unavailable", "reconcile_required")
+            or not _safe_text(outcome.invocation, 64)
+            or not _safe_text(outcome.error, 200)
         ):
             outcome = DispatchOutcome("reconcile_required", error=UNVERIFIED)
         if outcome.status == "unavailable":
