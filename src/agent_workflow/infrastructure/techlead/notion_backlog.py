@@ -181,7 +181,10 @@ class TechLeadNotionBacklog(TechLeadNotion):
             ref = self._ref(page)
         except TechLeadError:
             raise TechLeadError(MUTATION_UNVERIFIED) from None
-        if notion_uuid(creator.get("id")) != self.config.bot_id or ref.task_id != task_id:
+        if (
+            notion_uuid(creator.get("id")) != self.config.bot_id
+            or ref.task_id != task_id
+        ):
             raise TechLeadError(MUTATION_UNVERIFIED)
         return ref
 

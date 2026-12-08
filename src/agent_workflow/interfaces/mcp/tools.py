@@ -19,11 +19,18 @@ from agent_workflow.application.review.use_cases.get_review_result import (
     GetReviewResultOutput,
 )
 from agent_workflow.application.review.use_cases.write_contracts import ClaimReviewInput
+from agent_workflow.application.techlead.approval import snapshot_document
 from agent_workflow.application.techlead.constants import DEFAULT_GITHUB_REPOSITORY
 from agent_workflow.application.techlead.dtos import NotionCommentCommand, ReviewCommand
 from agent_workflow.application.techlead.types import GitHubRepository, ReviewEvent
 from agent_workflow.application.techlead.use_cases.comment_notion_task import (
     CommentNotionTaskUseCase,
+)
+from agent_workflow.application.techlead.use_cases.create_backlog_task import (
+    CreateBacklogTaskUseCase,
+)
+from agent_workflow.application.techlead.use_cases.generate_approval_snapshot import (
+    GenerateApprovalSnapshotUseCase,
 )
 from agent_workflow.application.techlead.use_cases.get_github_pr import (
     GetGitHubPRUseCase,
@@ -33,6 +40,9 @@ from agent_workflow.application.techlead.use_cases.get_notion_task import (
 )
 from agent_workflow.application.techlead.use_cases.submit_github_review import (
     SubmitGitHubReviewUseCase,
+)
+from agent_workflow.application.techlead.use_cases.update_backlog_task import (
+    UpdateBacklogTaskUseCase,
 )
 from agent_workflow.application.techlead.use_cases.verify_github_identity import (
     VerifyGitHubIdentityUseCase,
@@ -48,6 +58,11 @@ from agent_workflow.interfaces.mcp.security import (
     TechLeadScopeRequired,
     authorize_context,
     authorize_techlead,
+)
+from agent_workflow.interfaces.mcp.task_request import (
+    ApprovalSnapshotRequest,
+    CreateTaskRequest,
+    UpdateTaskRequest,
 )
 from agent_workflow.interfaces.review_assignment_response import (
     coder_assignment_response,
@@ -95,6 +110,15 @@ def register_tools(
             VerifyNotionIdentityUseCase, GetNotionTaskUseCase, CommentNotionTaskUseCase
         ],
     ],
+    techlead_backlog_provider: Callable[
+        [],
+        tuple[
+            CreateBacklogTaskUseCase,
+            UpdateBacklogTaskUseCase,
+            GenerateApprovalSnapshotUseCase,
+        ],
+    ]
+    | None = None,
 ):
     """Resolve fresh dependencies only for authorized tool calls."""
 
@@ -293,3 +317,32 @@ def register_tools(
                 NotionCommentCommand(page_id, body)
             )
         )
+
+    if techlead_backlog_provider is None:
+        return
+
+    @mcp.tool(meta=techlead_meta)
+    async def tl_notion_create_task(request: CreateTaskRequest) -> dict:
+        """Create a task in the fixed Notion backlog idempotently, with optional approved dispatch."""
+        if challenge := techlead_challenge():
+            return challenge
+        return asdict(
+            await techlead_backlog_provider()[0].execute(request.to_command())
+        )
+
+    @mcp.tool(meta=techlead_meta)
+    async def tl_notion_update_task(request: UpdateTaskRequest) -> dict:
+        """Update a backlog task under revision concurrency, with optional approved dispatch."""
+        if challenge := techlead_challenge():
+            return challenge
+        return asdict(
+            await techlead_backlog_provider()[1].execute(request.to_command())
+        )
+
+    @mcp.tool(meta=techlead_meta)
+    async def tl_notion_approval_snapshot(request: ApprovalSnapshotRequest) -> dict:
+        """Generate a deterministic LEAN-01/02 approval snapshot from an explicit Owner pin."""
+        if challenge := techlead_challenge():
+            return challenge
+        snapshot = await techlead_backlog_provider()[2].execute(request.to_command())
+        return snapshot_document(snapshot)

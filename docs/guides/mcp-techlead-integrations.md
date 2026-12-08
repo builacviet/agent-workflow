@@ -70,6 +70,7 @@ can be read or commented on. Use a token mount unique to this bot.
 | --- | --- |
 | `TECHLEAD_NOTION_BOT_ID` | Exact bot user UUID reported by `/v1/users/me` |
 | `TECHLEAD_NOTION_TOKEN_FILE` | Absolute path to the mounted integration token |
+| `TECHLEAD_NOTION_BACKLOG_DATABASE_ID` | Optional fixed Notion backlog database UUID for task create/update and snapshot tools |
 
 `tl_notion_identity` checks the workspace bot against the configured UUID.
 `tl_notion_get_task(page_id)` returns a title and text from up to 20 top-level
@@ -77,6 +78,31 @@ blocks and marks clipped or omitted content. `tl_notion_comment(page_id, body)`
 adds a page-level comment if the page is accessible to the integration. Both
 tools validate UUIDs; Notion enforces connection access and inaccessible pages
 fail closed. Comment bodies must contain 1–2,000 characters.
+
+## Backlog writes, approval snapshots and Commander dispatch
+
+When `TECHLEAD_NOTION_BACKLOG_DATABASE_ID` is configured, three additional
+dual-scope Auth0 tools operate strictly inside that fixed backlog database:
+
+- `tl_notion_create_task(request)` creates a task page with `Owner Gate = Pending`
+  and uses `task_id` as the idempotency key so retries do not create duplicates.
+- `tl_notion_update_task(request)` updates selected properties and/or replaces
+  top-level contract blocks under optimistic `expected_revision` concurrency,
+  preserving unrelated fields and `child_page` history blocks. Any contract
+  rewrite sets `Owner Gate = Pending` before modifying content so stale
+  approvals cannot be reused.
+- `tl_notion_approval_snapshot(request)` verifies an explicit Owner-approved
+  `approved_revision` digest against the complete canonical contract block tree
+  (compatible with Commander LEAN-01/02) and emits the deterministic
+  `ApprovalSnapshot` JSON document without writing or dispatching.
+
+Optional dispatch on `tl_notion_create_task` and `tl_notion_update_task` is off
+by default (`dispatch = null`) and requires explicit Owner-approved intent
+matching the live `Approved` + `In Progress` contract. Because no trusted
+cross-container MCP-to-Commander transport is activated yet, the default
+`UnactivatedCommanderDispatch` adapter returns `status = "unavailable"` without
+shell execution, Docker socket access or credential forwarding. Live dispatch
+activation remains a separate deployment decision.
 
 ## Manual DEVELOPMENT identity references
 

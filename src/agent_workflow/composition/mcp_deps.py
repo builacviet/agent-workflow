@@ -8,6 +8,15 @@ from agent_workflow.application.techlead.types import GitHubRepository
 from agent_workflow.application.techlead.use_cases.comment_notion_task import (
     CommentNotionTaskUseCase,
 )
+from agent_workflow.application.techlead.use_cases.create_backlog_task import (
+    CreateBacklogTaskUseCase,
+)
+from agent_workflow.application.techlead.use_cases.dispatch_approved_task import (
+    DispatchApprovedTask,
+)
+from agent_workflow.application.techlead.use_cases.generate_approval_snapshot import (
+    GenerateApprovalSnapshotUseCase,
+)
 from agent_workflow.application.techlead.use_cases.get_github_pr import (
     GetGitHubPRUseCase,
 )
@@ -17,6 +26,9 @@ from agent_workflow.application.techlead.use_cases.get_notion_task import (
 from agent_workflow.application.techlead.use_cases.submit_github_review import (
     SubmitGitHubReviewUseCase,
 )
+from agent_workflow.application.techlead.use_cases.update_backlog_task import (
+    UpdateBacklogTaskUseCase,
+)
 from agent_workflow.application.techlead.use_cases.verify_github_identity import (
     VerifyGitHubIdentityUseCase,
 )
@@ -25,9 +37,16 @@ from agent_workflow.application.techlead.use_cases.verify_notion_identity import
 )
 from agent_workflow.application.techlead.validators import validate_github_repository
 from agent_workflow.composition.techlead_deps import (
+    create_commander_dispatch,
+    create_dispatch_ledger,
+    create_task_guard,
+    create_techlead_backlog,
     create_techlead_github,
     create_techlead_notion,
 )
+
+_TASK_GUARD = create_task_guard()
+_DISPATCH_LEDGER = create_dispatch_ledger()
 
 try:
     from agent_workflow.composition import postgres_mcp
@@ -94,4 +113,25 @@ def techlead_notion_provider() -> tuple[
         VerifyNotionIdentityUseCase(notion=notion),
         GetNotionTaskUseCase(notion=notion),
         CommentNotionTaskUseCase(notion=notion),
+    )
+
+
+def techlead_backlog_provider() -> tuple[
+    CreateBacklogTaskUseCase,
+    UpdateBacklogTaskUseCase,
+    GenerateApprovalSnapshotUseCase,
+]:
+    """Load backlog settings and assemble write/snapshot use cases on demand."""
+    config = AppConfig.techlead_notion()
+    if config.backlog_database_id is None:
+        raise ValueError("Tech Lead Notion backlog connection disabled or invalid")
+    backlog = create_techlead_backlog(config)
+    dispatch = DispatchApprovedTask(
+        commander=create_commander_dispatch(),
+        ledger=_DISPATCH_LEDGER,
+    )
+    return (
+        CreateBacklogTaskUseCase(backlog=backlog, guard=_TASK_GUARD, dispatch=dispatch),
+        UpdateBacklogTaskUseCase(backlog=backlog, guard=_TASK_GUARD, dispatch=dispatch),
+        GenerateApprovalSnapshotUseCase(backlog=backlog),
     )

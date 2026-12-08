@@ -128,9 +128,7 @@ def removable_blocks(blocks: object) -> tuple[str, ...]:
 
 def _labeled(lines: tuple[str, ...], label: str, pattern: str) -> set[str]:
     expression = re.compile(rf"(?<![A-Za-z]){label}:\s*({pattern})", re.IGNORECASE)
-    return {
-        match.group(1) for line in lines for match in expression.finditer(line)
-    }
+    return {match.group(1) for line in lines for match in expression.finditer(line)}
 
 
 def build_snapshot(

@@ -27,6 +27,7 @@ from agent_workflow.composition.mcp_deps import (
     review_reads_provider,
     review_writes_provider,
     task_operations_provider,
+    techlead_backlog_provider,
     techlead_github_provider,
     techlead_notion_provider,
 )
@@ -85,6 +86,35 @@ NEW = {
     "tl_notion_identity": {},
     "tl_notion_get_task": {"page_id": PAGE},
     "tl_notion_comment": {"page_id": PAGE, "body": "x"},
+    "tl_notion_create_task": {
+        "request": {
+            "task_id": "LEAN-03",
+            "title": "Example",
+            "contract": [{"type": "paragraph", "text": "Scope"}],
+        }
+    },
+    "tl_notion_update_task": {
+        "request": {
+            "page_id": PAGE,
+            "task_id": "LEAN-03",
+            "expected_revision": "0" * 64,
+            "status": "In Progress",
+        }
+    },
+    "tl_notion_approval_snapshot": {
+        "request": {
+            "page_id": PAGE,
+            "task_id": "LEAN-03",
+            "approval": {
+                "approved_revision": "0" * 64,
+                "base": HEAD,
+                "branch": "codex/lean-03",
+                "model": "gpt-5.4",
+                "effort": "medium",
+                "network": False,
+            },
+        }
+    },
 }
 
 
@@ -110,6 +140,7 @@ def _server(
     queue_provider=review_queue_provider,
     github_provider=techlead_github_provider,
     notion_provider=techlead_notion_provider,
+    backlog_provider=techlead_backlog_provider,
 ):
     mcp = create_mcp_server()
     mcp.tool()(ping)
@@ -122,6 +153,7 @@ def _server(
         review_writes_provider,
         github_provider,
         notion_provider,
+        backlog_provider,
     )
     return mcp
 
@@ -171,7 +203,11 @@ def test_every_tool_checks_auth0_and_config_before_io(
     server = (
         _server()
         if case == "disabled"
-        else _server(github_provider=denied_provider, notion_provider=denied_provider)
+        else _server(
+            github_provider=denied_provider,
+            notion_provider=denied_provider,
+            backlog_provider=denied_provider,
+        )
     )
     scopes = ["wfc:workflow", "wfc:techlead"]
     subject = "auth0|test"
@@ -1274,7 +1310,59 @@ def test_all_techlead_tool_success_wire_projections(auth_env, repository):
             CommentNotionTaskUseCase(port),
         )
 
-    server = _server(github_provider=github_provider, notion_provider=notion_provider)
+    def backlog_provider():
+        from agent_workflow.application.techlead.dtos import (
+            ApprovalSnapshot,
+            ApprovedIntent,
+            TaskWriteResult,
+        )
+
+        created = TaskWriteResult(
+            task_id="LEAN-03",
+            page_id=PAGE,
+            url="https://www.notion.so/test",
+            status="Backlog",
+            owner_gate="Pending",
+            revision="0" * 64,
+            created=True,
+            changed=True,
+            duplicate=False,
+            dispatch=None,
+        )
+        updated = replace(created, status="In Progress", created=False)
+        snapshot = ApprovalSnapshot(
+            task="LEAN-03",
+            page=PAGE,
+            revision="0" * 64,
+            base=HEAD,
+            approved_intent=ApprovedIntent(
+                task="LEAN-03",
+                repository="builacviet/agent-dev-commander",
+                base=HEAD,
+                branch="codex/lean-03",
+                model="gpt-5.4",
+                effort="medium",
+                network="false",
+                reviewer="auto_review",
+                operation="start",
+            ),
+            approved_blocks=(),
+        )
+
+        async def _ret(value):
+            return value
+
+        return (
+            SimpleNamespace(execute=lambda _cmd: _ret(created)),
+            SimpleNamespace(execute=lambda _cmd: _ret(updated)),
+            SimpleNamespace(execute=lambda _cmd: _ret(snapshot)),
+        )
+
+    server = _server(
+        github_provider=github_provider,
+        notion_provider=notion_provider,
+        backlog_provider=backlog_provider,
+    )
     token = AccessToken(
         token="synthetic",
         client_id="test",
@@ -1328,3 +1416,6 @@ def test_all_techlead_tool_success_wire_projections(auth_env, repository):
         "page_id": PAGE,
         "author_id": BOT_ID,
     }
+    assert outputs["tl_notion_create_task"]["created"] is True
+    assert outputs["tl_notion_update_task"]["status"] == "In Progress"
+    assert outputs["tl_notion_approval_snapshot"]["approved_blocks"] == []
