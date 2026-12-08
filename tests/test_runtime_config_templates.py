@@ -327,7 +327,7 @@ def activate_mounts(path, source):
         for line in lines
         if line.startswith(("    # volumes:", "    #   -", "    #     "))
     ]
-    assert len(declarations) == 13
+    assert len(declarations) == 7
     path.write_text(
         "".join(
             line.replace("    # ", "    ", 1) if line in declarations else line
@@ -367,19 +367,18 @@ def test_default_and_activated_compose(compose_fixture, tmp_path):
         assert "Set TECHLEAD_SECRETS_DIR" in missing.stderr
     secret_dir = tmp_path / "disposable-secrets"
     secret_dir.mkdir()
-    for name in ("wf-teamlead.pem", "notion-tl.token"):
-        (secret_dir / name).write_text("placeholder", encoding="utf-8")
+    (secret_dir / "wf-teamlead.pem").write_text("placeholder", encoding="utf-8")
     env["TECHLEAD_SECRETS_DIR"] = secret_dir.as_posix()
     enabled = compose_config(compose_fixture)
     assert enabled.returncode == 0, enabled.stderr
     actual = json.loads(enabled.stdout)
     mounts = actual["services"]["mcp"]["volumes"]
-    for name in ("wf-teamlead.pem", "notion-tl.token"):
-        mount = next(m for m in mounts if m["target"] == "/run/secrets/" + name)
-        assert mount["type"] == "bind"
-        assert Path(mount["source"]) == secret_dir / name
-        assert mount["read_only"] is True
-        assert mount["bind"]["create_host_path"] is False
+    assert len(mounts) == 1
+    mount = next(m for m in mounts if m["target"] == "/run/secrets/wf-teamlead.pem")
+    assert mount["type"] == "bind"
+    assert Path(mount["source"]) == secret_dir / "wf-teamlead.pem"
+    assert mount["read_only"] is True
+    assert mount["bind"]["create_host_path"] is False
     actual["services"]["mcp"].pop("volumes", None)
     assert (
         actual == baseline
@@ -395,9 +394,7 @@ def test_activated_mount_existing_files(compose_fixture, tmp_path):
     activate_mounts(path, source)
     secret_dir = tmp_path / "disposable-secrets"
     secret_dir.mkdir()
-    names = ("wf-teamlead.pem", "notion-tl.token")
-    for name in names:
-        (secret_dir / name).write_text("placeholder", encoding="utf-8")
+    (secret_dir / "wf-teamlead.pem").write_text("placeholder", encoding="utf-8")
     env["TECHLEAD_SECRETS_DIR"] = secret_dir.as_posix()
     result = compose_config(compose_fixture)
     assert result.returncode == 0, result.stderr
@@ -410,8 +407,7 @@ def test_activated_mount_existing_files(compose_fixture, tmp_path):
     # no real service env, ports, state or provider calls.
     check = (
         "import os, pathlib; assert os.getuid() == 10001; "
-        "paths=[pathlib.Path('/run/secrets/wf-teamlead.pem'),"
-        "pathlib.Path('/run/secrets/notion-tl.token')]; "
+        "paths=[pathlib.Path('/run/secrets/wf-teamlead.pem')]; "
         "assert all(p.is_file() for p in paths); "
         "[p.open('rb').close() for p in paths]"
     )
