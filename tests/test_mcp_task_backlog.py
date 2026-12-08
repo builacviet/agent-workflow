@@ -1,0 +1,374 @@
+"""MCP dispatch, ORM persistence/reader, and DRAFT isolation tests for SH-01."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import contextmanager, nullcontext
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from mcp.server.auth.middleware.auth_context import auth_context_var
+from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+from mcp.server.auth.provider import AccessToken
+from mcp.server.fastmcp.exceptions import ToolError
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.orm import Session
+
+from agent_workflow.application.task.backlog_dtos import (
+    CreateTaskInput,
+    ListTasksInput,
+    TaskSummary,
+    UpdateTaskInput,
+)
+from agent_workflow.application.task.use_cases.create_task import CreateTaskUseCase
+from agent_workflow.application.task.use_cases.list_tasks import ListTasksUseCase
+from agent_workflow.application.task.use_cases.update_task import UpdateTaskUseCase
+from agent_workflow.domain.states import WorkflowStatus
+from agent_workflow.infrastructure.database.models import (
+    Base,
+    Task,
+    TaskDependency,
+)
+from agent_workflow.infrastructure.database.readers.review_queue_reader import (
+    PostgresReviewQueueReader,
+)
+from agent_workflow.infrastructure.database.readers.task_backlog_reader import (
+    PostgresTaskBacklogReader,
+)
+from agent_workflow.infrastructure.database.repositories.review_writes import (
+    PostgresReviewWrites,
+)
+from agent_workflow.infrastructure.database.repositories.task_backlog_repository import (
+    PostgresTaskBacklogRepository,
+)
+from agent_workflow.infrastructure.database.repositories.task_handoff import (
+    PostgresHandoffRepository,
+)
+from agent_workflow.infrastructure.database.repositories.task_repository import (
+    SqlAlchemyTaskRepository,
+)
+from agent_workflow.interfaces.mcp.server import build_mcp_server
+
+REPO = "builacviet/agent-workflow"
+BASE_SHA = "19acc287ffd3b98f3f8f040870750ddc30ae0ffa"
+SUBJECT = "auth0|workflow-test"
+DSN = "postgresql+psycopg://user:pass@localhost/test"
+
+
+@contextmanager
+def _sqlite_session():
+    engine = create_engine("sqlite://")
+
+    @event.listens_for(engine, "connect")
+    def _enable_fk(dbapi_conn, _record):
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    Base.metadata.create_all(engine, tables=[Task.__table__, TaskDependency.__table__])
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE task_events ("
+                "event_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "task_id TEXT NOT NULL REFERENCES tasks(task_id), "
+                "previous_status TEXT, "
+                "next_status TEXT NOT NULL, "
+                "action TEXT NOT NULL, "
+                "sha TEXT, "
+                "timestamp REAL NOT NULL, "
+                "metadata TEXT NOT NULL"
+                ")"
+            )
+        )
+    try:
+        with Session(engine) as session:
+            yield session
+    finally:
+        engine.dispose()
+
+
+class _SqliteUoW:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+        self._committed = False
+
+    def __enter__(self) -> _SqliteUoW:
+        self._committed = False
+        return self
+
+    def __exit__(self, exc_type, _exc, _tb) -> None:
+        if exc_type is not None or not self._committed:
+            self._session.rollback()
+
+    def commit(self) -> None:
+        self._session.commit()
+        self._committed = True
+
+    def rollback(self) -> None:
+        self._session.rollback()
+
+
+class _NoLockBacklogRepository(PostgresTaskBacklogRepository):
+    """SQLite lacks pg_advisory_xact_lock; exercise all ORM SQL on SQLite."""
+
+    def acquire_backlog_lock(self) -> None:
+        return None
+
+
+def test_orm_backlog_lifecycle_ordering_filters_and_dependencies_met():
+    with _sqlite_session() as session:
+        uow = _SqliteUoW(session)
+        repo = _NoLockBacklogRepository(session)
+        reader = PostgresTaskBacklogReader(session)
+        clock_values = iter([10.0, 20.0, 30.0, 40.0, 50.0])
+        clock = lambda: next(clock_values)  # noqa: E731
+
+        create_uc = CreateTaskUseCase(uow, repo, clock=clock)
+        update_uc = UpdateTaskUseCase(uow, repo, clock=clock)
+        list_uc = ListTasksUseCase(reader)
+
+        # Parent task (priority 50, created at 10.0)
+        parent = create_uc.execute(
+            CreateTaskInput(
+                task_id="PARENT-1",
+                title="Parent task",
+                description="Parent desc",
+                acceptance_criteria=("AC-1",),
+                definition_of_done="DoD",
+                repository=REPO,
+                requested_effort="medium",
+                risk_level="low",
+                require_verified_effort=True,
+                context_paths=("README.md",),
+                priority=50,
+                branch="codex/parent-1",
+                base_sha=BASE_SHA,
+                authorize=True,
+            )
+        )
+        assert parent.status == WorkflowStatus.AWAITING_HANDOFF
+
+        # Child 1 (priority 10, depends on PARENT-1)
+        child1 = create_uc.execute(
+            CreateTaskInput(
+                task_id="CHILD-1",
+                title="High prio child",
+                description="Child 1 desc",
+                acceptance_criteria=("AC-1",),
+                definition_of_done="DoD",
+                repository=REPO,
+                requested_effort="medium",
+                risk_level="medium",
+                require_verified_effort=True,
+                context_paths=("src/agent_workflow/domain/states.py",),
+                allowed_write_paths=("src/agent_workflow/domain/states.py",),
+                parent_task_id="PARENT-1",
+                depends_on=("PARENT-1",),
+                priority=10,
+            )
+        )
+        assert child1.status == WorkflowStatus.DRAFT
+        assert child1.dependencies_met is False
+
+        # Child 2 (priority 50, created after PARENT-1)
+        create_uc.execute(
+            CreateTaskInput(
+                task_id="CHILD-2",
+                title="Later child",
+                description="Child 2 desc",
+                acceptance_criteria=("AC-1",),
+                definition_of_done="DoD",
+                repository=REPO,
+                requested_effort="instant",
+                risk_level="low",
+                require_verified_effort=False,
+                context_paths=("README.md",),
+                parent_task_id="PARENT-1",
+                priority=50,
+            )
+        )
+
+        # Ordered by priority ASC, created_at ASC
+        all_tasks = list_uc.execute(ListTasksInput())
+        assert [t.task_id for t in all_tasks] == ["CHILD-1", "PARENT-1", "CHILD-2"]
+
+        # Filter by status
+        drafts = list_uc.execute(ListTasksInput(status="DRAFT"))
+        assert [t.task_id for t in drafts] == ["CHILD-1", "CHILD-2"]
+
+        # Filter by parent_task_id
+        children = list_uc.execute(ListTasksInput(parent_task_id="PARENT-1"))
+        assert [t.task_id for t in children] == ["CHILD-1", "CHILD-2"]
+        assert children[0].dependencies_met is False
+
+        # Approve PARENT-1 -> CHILD-1 dependencies_met becomes True
+        with uow:
+            parent_row = session.get(Task, "PARENT-1")
+            assert parent_row is not None
+            parent_row.status = WorkflowStatus.APPROVED.value
+            uow.commit()
+
+        children_after = list_uc.execute(ListTasksInput(parent_task_id="PARENT-1"))
+        assert children_after[0].dependencies_met is True
+        assert children_after[0].depends_on == ("PARENT-1",)
+        assert children_after[0].allowed_write_paths == (
+            "src/agent_workflow/domain/states.py",
+        )
+
+        # Update CHILD-1 and authorize it
+        promoted = update_uc.execute(
+            UpdateTaskInput(
+                task_id="CHILD-1",
+                branch="codex/child-1",
+                base_sha=BASE_SHA,
+                authorize=True,
+            )
+        )
+        assert promoted.status == WorkflowStatus.AWAITING_HANDOFF
+        assert promoted.dependencies_met is True
+
+
+def test_draft_tasks_are_isolated_from_review_and_handoff_flows():
+    with _sqlite_session() as session:
+        uow = _SqliteUoW(session)
+        repo = _NoLockBacklogRepository(session)
+        create_uc = CreateTaskUseCase(uow, repo, clock=lambda: 10.0)
+        create_uc.execute(
+            CreateTaskInput(
+                task_id="DRAFT-ONLY",
+                title="Draft task",
+                description="Not ready",
+                acceptance_criteria=(),
+                definition_of_done="",
+                repository=REPO,
+                requested_effort="medium",
+                risk_level="low",
+                require_verified_effort=True,
+                context_paths=(),
+            )
+        )
+
+        assert PostgresReviewQueueReader(session).read(None) == ()
+        assert SqlAlchemyTaskRepository(session).get_task("DRAFT-ONLY") is None
+        assert PostgresHandoffRepository(session).lock_task("DRAFT-ONLY") is None
+        assert PostgresReviewWrites(session).lock_task("DRAFT-ONLY") is None
+
+
+def test_mcp_backlog_tools_require_auth_and_dispatch_in_auth0_and_bearer(monkeypatch):
+    mcp = build_mcp_server()
+    tool_names = {tool.name for tool in asyncio.run(mcp.list_tools())}
+    assert {"create_task", "update_task", "list_tasks"} <= tool_names
+
+    # Unauthenticated call fails closed.
+    monkeypatch.setenv("WFC_AUTH_MODE", "bearer")
+    monkeypatch.delenv("WFC_AUTH_TOKEN", raising=False)
+    with pytest.raises(ToolError, match="workflow access disabled"):
+        asyncio.run(mcp.call_tool("list_tasks", {}))
+
+    # Authorized call dispatches to providers and returns wire response.
+    monkeypatch.setenv("WFC_AUTH_MODE", "auth0")
+    monkeypatch.setenv("WFC_AUTH0_ALLOWED_SUB", SUBJECT)
+    monkeypatch.setenv("WFC_AUTH0_SCOPE", "wfc:workflow")
+    monkeypatch.setenv("PG_RUNTIME_DSN", DSN)
+
+    summary = TaskSummary(
+        task_id="SH-01",
+        title="Backlog",
+        status=WorkflowStatus.DRAFT,
+        repository=REPO,
+        branch=None,
+        base_sha=None,
+        requested_effort="medium",
+        risk_level="medium",
+        priority=100,
+        parent_task_id=None,
+        depends_on=(),
+        dependencies_met=True,
+        allowed_write_paths=("src/agent_workflow/domain/states.py",),
+        created_at=10.0,
+        updated_at=10.0,
+    )
+    create_uc = Mock()
+    create_uc.execute.return_value = summary
+    update_uc = Mock()
+    update_uc.execute.return_value = summary
+    list_uc = Mock()
+    list_uc.execute.return_value = (summary,)
+
+    from agent_workflow.composition import postgres_mcp
+
+    monkeypatch.setattr(
+        postgres_mcp,
+        "postgres_mcp_task_backlog_writes",
+        lambda _cfg: nullcontext((create_uc, update_uc)),
+    )
+    monkeypatch.setattr(
+        postgres_mcp,
+        "postgres_mcp_task_backlog_reads",
+        lambda _cfg: nullcontext(list_uc),
+    )
+
+    token = AccessToken(
+        token="synthetic",
+        client_id="test",
+        scopes=["wfc:workflow"],
+        subject=SUBJECT,
+    )
+    reset = auth_context_var.set(AuthenticatedUser(token))
+    try:
+        created_result = asyncio.run(
+            mcp.call_tool(
+                "create_task",
+                {
+                    "task_id": "SH-01",
+                    "title": "Backlog",
+                    "description": "Desc",
+                    "acceptance_criteria": ["AC-1"],
+                    "definition_of_done": "DoD",
+                    "repository": REPO,
+                    "requested_effort": "medium",
+                    "risk_level": "medium",
+                    "require_verified_effort": True,
+                    "context_paths": ["README.md"],
+                    "allowed_write_paths": ["src/agent_workflow/domain/states.py"],
+                },
+            )
+        )
+        created_blocks = (
+            created_result[0] if isinstance(created_result, tuple) else created_result
+        )
+        assert json.loads(created_blocks[0].text)["status"] == "DRAFT"
+
+        updated_result = asyncio.run(
+            mcp.call_tool("update_task", {"task_id": "SH-01", "priority": 20})
+        )
+        updated_blocks = (
+            updated_result[0] if isinstance(updated_result, tuple) else updated_result
+        )
+        assert json.loads(updated_blocks[0].text)["task_id"] == "SH-01"
+
+        listed_result = asyncio.run(mcp.call_tool("list_tasks", {"status": "DRAFT"}))
+        listed_blocks = (
+            listed_result[0] if isinstance(listed_result, tuple) else listed_result
+        )
+        listed = json.loads(listed_blocks[0].text)
+        assert listed["tasks"][0]["task_id"] == "SH-01"
+        assert listed["tasks"][0]["dependencies_met"] is True
+    finally:
+        auth_context_var.reset(reset)
+
+    # Also verify bearer mode auth succeeds when token + reviewer are configured.
+    monkeypatch.setenv("WFC_AUTH_MODE", "bearer")
+    monkeypatch.setenv("WFC_AUTH_TOKEN", "x" * 32)
+    monkeypatch.setenv("WFC_REVIEWER_ID", "tl-local")
+    list_tool = mcp._tool_manager.get_tool("list_tasks")
+    fake_ctx = SimpleNamespace(
+        request_context=SimpleNamespace(
+            request=SimpleNamespace(headers={"authorization": "Bearer " + "x" * 32})
+        )
+    )
+    result = list_tool.fn(ctx=fake_ctx, status="DRAFT", parent_task_id=None)
+    assert result["tasks"][0]["task_id"] == "SH-01"

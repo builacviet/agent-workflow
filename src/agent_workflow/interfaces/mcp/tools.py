@@ -19,6 +19,13 @@ from agent_workflow.application.review.use_cases.get_review_result import (
     GetReviewResultOutput,
 )
 from agent_workflow.application.review.use_cases.write_contracts import ClaimReviewInput
+from agent_workflow.application.task.backlog_dtos import (
+    UNSET,
+    CreateTaskInput,
+    ListTasksInput,
+    TaskSummary,
+    UpdateTaskInput,
+)
 from agent_workflow.application.techlead.constants import DEFAULT_GITHUB_REPOSITORY
 from agent_workflow.application.techlead.dtos import NotionCommentCommand, ReviewCommand
 from agent_workflow.application.techlead.types import GitHubRepository, ReviewEvent
@@ -77,6 +84,26 @@ def _review_result_response(output: GetReviewResultOutput) -> dict:
     return result
 
 
+def _task_summary_response(summary: TaskSummary) -> dict:
+    return {
+        "task_id": summary.task_id,
+        "title": summary.title,
+        "status": summary.status.value,
+        "repository": summary.repository,
+        "branch": summary.branch,
+        "base_sha": summary.base_sha,
+        "requested_effort": summary.requested_effort,
+        "risk_level": summary.risk_level,
+        "priority": summary.priority,
+        "parent_task_id": summary.parent_task_id,
+        "depends_on": list(summary.depends_on),
+        "dependencies_met": summary.dependencies_met,
+        "allowed_write_paths": list(summary.allowed_write_paths),
+        "created_at": summary.created_at,
+        "updated_at": summary.updated_at,
+    }
+
+
 def register_tools(
     mcp,
     task_operations_provider,
@@ -95,6 +122,8 @@ def register_tools(
             VerifyNotionIdentityUseCase, GetNotionTaskUseCase, CommentNotionTaskUseCase
         ],
     ],
+    task_backlog_writes_provider=None,
+    task_backlog_reads_provider=None,
 ):
     """Resolve fresh dependencies only for authorized tool calls."""
 
@@ -187,6 +216,122 @@ def register_tools(
         authorize_context(ctx)
         with task_operations_provider() as (_, assignment):
             return coder_assignment_response(assignment.execute(task_id))
+
+    @mcp.tool()
+    def create_task(
+        task_id: str,
+        title: str,
+        description: str,
+        acceptance_criteria: list[str],
+        definition_of_done: str,
+        repository: str,
+        requested_effort: str,
+        risk_level: str,
+        require_verified_effort: bool,
+        context_paths: list[str],
+        ctx: Context,
+        allowed_write_paths: list[str] | None = None,
+        parent_task_id: str | None = None,
+        depends_on: list[str] | None = None,
+        priority: int = 100,
+        branch: str | None = None,
+        base_sha: str | None = None,
+        authorize: bool = False,
+    ) -> dict:
+        """Authenticated mutation: create a DRAFT or immediately authorized task in PostgreSQL."""
+        authorize_context(ctx)
+        if task_backlog_writes_provider is None:
+            raise RuntimeError("task backlog writes provider is not configured")
+        request = CreateTaskInput(
+            task_id=task_id,
+            title=title,
+            description=description,
+            acceptance_criteria=tuple(acceptance_criteria),
+            definition_of_done=definition_of_done,
+            repository=repository,
+            requested_effort=requested_effort,
+            risk_level=risk_level,
+            require_verified_effort=require_verified_effort,
+            context_paths=tuple(context_paths),
+            allowed_write_paths=(
+                tuple(allowed_write_paths) if allowed_write_paths is not None else None
+            ),
+            parent_task_id=parent_task_id,
+            depends_on=tuple(depends_on) if depends_on is not None else (),
+            priority=priority,
+            branch=branch,
+            base_sha=base_sha,
+            authorize=authorize,
+        )
+        with task_backlog_writes_provider() as (create_uc, _):
+            return _task_summary_response(create_uc.execute(request))
+
+    @mcp.tool()
+    def update_task(
+        task_id: str,
+        ctx: Context,
+        title: str | None = None,
+        description: str | None = None,
+        acceptance_criteria: list[str] | None = None,
+        definition_of_done: str | None = None,
+        requested_effort: str | None = None,
+        risk_level: str | None = None,
+        context_paths: list[str] | None = None,
+        allowed_write_paths: list[str] | None = None,
+        parent_task_id: str | None = None,
+        depends_on: list[str] | None = None,
+        priority: int | None = None,
+        branch: str | None = None,
+        base_sha: str | None = None,
+        authorize: bool = False,
+    ) -> dict:
+        """Authenticated mutation: update a DRAFT task and optionally authorize it to AWAITING_HANDOFF."""
+        authorize_context(ctx)
+        if task_backlog_writes_provider is None:
+            raise RuntimeError("task backlog writes provider is not configured")
+        request = UpdateTaskInput(
+            task_id=task_id,
+            title=UNSET if title is None else title,
+            description=UNSET if description is None else description,
+            acceptance_criteria=(
+                UNSET if acceptance_criteria is None else tuple(acceptance_criteria)
+            ),
+            definition_of_done=(
+                UNSET if definition_of_done is None else definition_of_done
+            ),
+            requested_effort=(UNSET if requested_effort is None else requested_effort),
+            risk_level=UNSET if risk_level is None else risk_level,
+            context_paths=(UNSET if context_paths is None else tuple(context_paths)),
+            allowed_write_paths=(
+                UNSET if allowed_write_paths is None else tuple(allowed_write_paths)
+            ),
+            parent_task_id=UNSET if parent_task_id is None else parent_task_id,
+            depends_on=UNSET if depends_on is None else tuple(depends_on),
+            priority=UNSET if priority is None else priority,
+            branch=UNSET if branch is None else branch,
+            base_sha=UNSET if base_sha is None else base_sha,
+            authorize=authorize,
+        )
+        with task_backlog_writes_provider() as (_, update_uc):
+            return _task_summary_response(update_uc.execute(request))
+
+    @mcp.tool()
+    def list_tasks(
+        ctx: Context,
+        status: str | None = None,
+        parent_task_id: str | None = None,
+    ) -> dict:
+        """Authenticated read only: list backlog tasks ordered by priority and creation time."""
+        authorize_context(ctx)
+        if task_backlog_reads_provider is None:
+            raise RuntimeError("task backlog reads provider is not configured")
+        request = ListTasksInput(status=status, parent_task_id=parent_task_id)
+        with task_backlog_reads_provider() as list_uc:
+            return {
+                "tasks": [
+                    _task_summary_response(item) for item in list_uc.execute(request)
+                ]
+            }
 
     if mcp.settings.auth is None:
         return

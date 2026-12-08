@@ -26,6 +26,8 @@ from agent_workflow.composition.mcp_deps import (
     review_queue_provider,
     review_reads_provider,
     review_writes_provider,
+    task_backlog_reads_provider,
+    task_backlog_writes_provider,
     task_operations_provider,
     techlead_github_provider,
     techlead_notion_provider,
@@ -67,6 +69,9 @@ LEGACY = {
     "get_review_result",
     "register_task_handoff",
     "get_coder_assignment",
+    "create_task",
+    "update_task",
+    "list_tasks",
 }
 NEW = {
     "tl_github_identity": {},
@@ -122,6 +127,8 @@ def _server(
         review_writes_provider,
         github_provider,
         notion_provider,
+        task_backlog_writes_provider,
+        task_backlog_reads_provider,
     )
     return mcp
 

@@ -46,6 +46,7 @@ def test_postgres_baseline_tables_and_version():
         inspector = sa.inspect(engine)
         expected = {
             "tasks",
+            "task_dependencies",
             "review_attempts",
             "reviews",
             "review_findings",
@@ -78,7 +79,7 @@ def test_postgres_baseline_tables_and_version():
                 conn.execute(
                     sa.text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "pg02e_dispatch_identity"
+                == "pg02f_task_backlog"
             )
     finally:
         engine.dispose()
@@ -446,6 +447,116 @@ def test_dispatch_identity_upgrade_preserves_legacy_and_enforces_shape():
                         "INSERT INTO agent_dispatches (id, slot) VALUES ('other', 1)"
                     )
                 )
+            transaction.rollback()
+    finally:
+        engine.dispose()
+
+
+def test_task_backlog_upgrade_preserves_legacy_and_enforces_constraints():
+    import uuid
+
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+
+    config = Config()
+    config.set_main_option(
+        "script_location", str(Path(__file__).resolve().parents[1] / "alembic")
+    )
+    revision = ScriptDirectory.from_config(config).get_revision("pg02f_task_backlog")
+    assert revision.down_revision == "pg02e_dispatch_identity"
+    with pytest.raises(RuntimeError, match="downgrade is forbidden"):
+        revision.module.downgrade()
+
+    engine = _test_engine()
+    assert engine.url.database in {"workflow_test", "workflow_ci"}
+    schema = "pg02f_" + uuid.uuid4().hex
+    try:
+        with engine.connect() as conn, conn.begin() as transaction:
+            conn.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
+            conn.execute(sa.text(f'SET LOCAL search_path TO "{schema}"'))
+            conn.execute(
+                sa.text(
+                    "CREATE TABLE tasks ("
+                    "task_id TEXT PRIMARY KEY, "
+                    "metadata TEXT NOT NULL, "
+                    "repository TEXT NOT NULL, "
+                    "branch TEXT NOT NULL, "
+                    "base_sha TEXT NOT NULL, "
+                    "requested_effort TEXT NOT NULL, "
+                    "require_verified_effort INTEGER NOT NULL, "
+                    "status TEXT NOT NULL, "
+                    "created_at DOUBLE PRECISION NOT NULL, "
+                    "updated_at DOUBLE PRECISION NOT NULL, "
+                    "CONSTRAINT task_status_set CHECK ("
+                    "status IN ('AWAITING_HANDOFF','READY_IN_REVIEW','IN_REVIEW',"
+                    "'CHANGES_REQUESTED','APPROVED','ESCALATED'))"
+                    ")"
+                )
+            )
+            conn.execute(
+                sa.text(
+                    "INSERT INTO tasks VALUES ("
+                    "'legacy-1', '{}', 'builacviet/agent-workflow', 'codex/legacy', "
+                    "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'medium', 1, "
+                    "'AWAITING_HANDOFF', 1.0, 1.0)"
+                )
+            )
+            with Operations.context(MigrationContext.configure(conn)):
+                revision.module.upgrade()
+
+            assert conn.execute(
+                sa.text(
+                    "SELECT task_id, priority, parent_task_id FROM tasks WHERE task_id = 'legacy-1'"
+                )
+            ).one() == ("legacy-1", 100, None)
+
+            # DRAFT allows NULL branch and base_sha.
+            conn.execute(
+                sa.text(
+                    "INSERT INTO tasks (task_id, metadata, repository, branch, base_sha, "
+                    "requested_effort, require_verified_effort, status, created_at, updated_at) "
+                    "VALUES ('draft-1', '{}', 'builacviet/agent-workflow', NULL, NULL, "
+                    "'medium', 1, 'DRAFT', 2.0, 2.0)"
+                )
+            )
+
+            # Non-DRAFT rejects NULL branch or base_sha.
+            with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+                conn.execute(
+                    sa.text(
+                        "INSERT INTO tasks (task_id, metadata, repository, branch, base_sha, "
+                        "requested_effort, require_verified_effort, status, created_at, updated_at) "
+                        "VALUES ('bad-auth', '{}', 'builacviet/agent-workflow', NULL, NULL, "
+                        "'medium', 1, 'AWAITING_HANDOFF', 3.0, 3.0)"
+                    )
+                )
+
+            # Self-parent rejected.
+            with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+                conn.execute(
+                    sa.text(
+                        "UPDATE tasks SET parent_task_id = 'draft-1' WHERE task_id = 'draft-1'"
+                    )
+                )
+
+            # Self-dependency rejected.
+            with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+                conn.execute(
+                    sa.text(
+                        "INSERT INTO task_dependencies (task_id, depends_on_task_id) "
+                        "VALUES ('draft-1', 'draft-1')"
+                    )
+                )
+
+            # Valid dependency succeeds.
+            conn.execute(
+                sa.text(
+                    "INSERT INTO task_dependencies (task_id, depends_on_task_id) "
+                    "VALUES ('draft-1', 'legacy-1')"
+                )
+            )
             transaction.rollback()
     finally:
         engine.dispose()
