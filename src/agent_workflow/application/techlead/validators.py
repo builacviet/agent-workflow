@@ -4,10 +4,27 @@ Dependencies: Standard library and Tech Lead application contracts.
 """
 
 import re
+from typing import get_args
 from uuid import UUID
 
+from agent_workflow.application.techlead.dtos import (
+    ApprovalCommand,
+    ContractBlock,
+    TaskFields,
+)
 from agent_workflow.application.techlead.exceptions import TechLeadError
-from agent_workflow.application.techlead.types import GitHubRepository, ReviewEvent
+from agent_workflow.application.techlead.types import (
+    CodexEffort,
+    ContractBlockType,
+    GitHubRepository,
+    QcPolicy,
+    ReviewEvent,
+    TaskMilestone,
+    TaskPriority,
+    TaskStatus,
+)
+
+MAX_CONTRACT_BLOCKS = 90
 
 
 def validate_github_repository(repository: str) -> GitHubRepository:
@@ -67,3 +84,89 @@ def validate_page_id(value: str) -> str:
     if normalized is None:
         raise TechLeadError("Invalid Notion page ID")
     return normalized
+
+
+def validate_task_id(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", value
+    ):
+        raise TechLeadError("Invalid task ID")
+    return value
+
+
+def validate_revision(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise TechLeadError("Invalid contract revision")
+    return value
+
+
+def _text(value: object, limit: int, message: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not 1 <= len(value) <= limit
+        or not value.strip()
+        or any(ord(char) < 32 and char not in "\r\n\t" for char in value)
+    ):
+        raise TechLeadError(message)
+    return value
+
+
+def _choice(value: object, allowed: object, message: str) -> None:
+    if value is not None and (
+        not isinstance(value, str) or value not in get_args(allowed)
+    ):
+        raise TechLeadError(message)
+
+
+def validate_task_fields(fields: TaskFields) -> TaskFields:
+    if type(fields) is not TaskFields:
+        raise TechLeadError("Invalid task fields")
+    if fields.title is not None:
+        _text(fields.title, 300, "Task title must contain 1-300 characters")
+    if fields.depends_on is not None and fields.depends_on != "":
+        _text(fields.depends_on, 300, "Depends On must contain 0-300 characters")
+    _choice(fields.status, TaskStatus, "Invalid task status")
+    _choice(fields.priority, TaskPriority, "Invalid task priority")
+    _choice(fields.milestone, TaskMilestone, "Invalid task milestone")
+    _choice(fields.qc_policy, QcPolicy, "Invalid QC policy")
+    return fields
+
+
+def validate_contract(contract: object) -> tuple[ContractBlock, ...]:
+    if (
+        not isinstance(contract, tuple)
+        or not 1 <= len(contract) <= MAX_CONTRACT_BLOCKS
+        or any(type(block) is not ContractBlock for block in contract)
+    ):
+        raise TechLeadError(f"Contract must contain 1-{MAX_CONTRACT_BLOCKS} blocks")
+    for block in contract:
+        _choice(block.type, ContractBlockType, "Invalid contract block type")
+        _text(block.text, 2000, "Contract block text must contain 1-2000 characters")
+    return contract
+
+
+def validate_approval(approval: ApprovalCommand) -> ApprovalCommand:
+    if type(approval) is not ApprovalCommand:
+        raise TechLeadError("Explicit approval required")
+    validate_revision(approval.approved_revision)
+    if not valid_sha(approval.base):
+        raise TechLeadError("Invalid approved BASE")
+    if (
+        not isinstance(approval.branch, str)
+        or not re.fullmatch(r"codex/[A-Za-z0-9._/-]{1,100}", approval.branch)
+        or ".." in approval.branch
+        or approval.branch.endswith(("/", ".lock"))
+    ):
+        raise TechLeadError("Invalid approved branch")
+    if not isinstance(approval.model, str) or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}", approval.model
+    ):
+        raise TechLeadError("Invalid approved model")
+    _choice(approval.effort, CodexEffort, "Invalid approved effort")
+    if approval.effort is None or type(approval.network) is not bool:
+        raise TechLeadError("Invalid approved intent")
+    try:
+        validate_github_repository(approval.repository)
+    except ValueError:
+        raise TechLeadError("Invalid approved repository") from None
+    return approval

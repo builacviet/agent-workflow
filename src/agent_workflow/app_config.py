@@ -238,6 +238,11 @@ class AppConfig(BaseModel):
             return TechLeadNotionConfig(
                 bot_id=_notion_id(source["TECHLEAD_NOTION_BOT_ID"]),
                 token_file=_secret_file(source["TECHLEAD_NOTION_TOKEN_FILE"]),
+                backlog_database_id=(
+                    _notion_id(source["TECHLEAD_NOTION_BACKLOG_DATABASE_ID"])
+                    if source.get("TECHLEAD_NOTION_BACKLOG_DATABASE_ID")
+                    else None
+                ),
             )
         except (KeyError, ValueError):
             raise ValueError(
@@ -282,6 +287,8 @@ class TechLeadGitHubConfig:
 class TechLeadNotionConfig:
     bot_id: str
     token_file: Path = field(repr=False)
+    # Optional fixed backlog for task writes; unset disables those tools only.
+    backlog_database_id: str | None = None
 
 
 def resolve_controller_settings(
