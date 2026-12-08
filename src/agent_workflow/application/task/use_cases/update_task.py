@@ -1,0 +1,239 @@
+"""Layer: Application
+Responsibility: Update mutable backlog fields on DRAFT tasks and optionally authorize to AWAITING_HANDOFF.
+Dependencies: Unit of Work port, task backlog port/DTOs, and Domain task backlog rules.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+
+from agent_workflow.application.exceptions import InvalidApplicationRequestError
+from agent_workflow.application.shared.unit_of_work import IUnitOfWork
+from agent_workflow.application.task.backlog_dtos import (
+    UNSET,
+    TaskBacklogRecord,
+    TaskSummary,
+    UpdateTaskInput,
+)
+from agent_workflow.application.task.backlog_ports import ITaskBacklogRepository
+from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.domain.states import WorkflowStatus
+from agent_workflow.domain.task.backlog import (
+    validate_authorization_contract,
+    validate_branch,
+    validate_depends_on,
+    validate_no_dependency_cycle,
+    validate_no_parent_cycle,
+    validate_nonblank_str,
+    validate_optional_base_sha,
+    validate_parent_task_id,
+    validate_priority,
+    validate_repo_relative_paths,
+    validate_repository_and_effort,
+    validate_storage_text,
+)
+
+
+class UpdateTaskUseCase:
+    def __init__(
+        self,
+        uow: IUnitOfWork,
+        repository: ITaskBacklogRepository,
+        *,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._uow = uow
+        self._repository = repository
+        self._clock = clock
+
+    def execute(self, request: UpdateTaskInput) -> TaskSummary:
+        if type(request) is not UpdateTaskInput:
+            raise InvalidApplicationRequestError("UpdateTaskInput is required")
+        if type(request.authorize) is not bool:
+            raise BusinessRuleError("authorize must be a boolean")
+        task_id = validate_nonblank_str(request.task_id, "task_id")
+
+        with self._uow:
+            self._repository.acquire_backlog_lock()
+            existing = self._repository.get_for_update(task_id)
+            if existing is None:
+                raise BusinessRuleError("unknown task")
+            if existing.status != WorkflowStatus.DRAFT:
+                raise BusinessRuleError("only DRAFT tasks can be updated")
+
+            title = (
+                existing.title
+                if request.title is UNSET
+                else validate_nonblank_str(request.title, "title")
+            )
+            description = (
+                existing.description
+                if request.description is UNSET
+                else validate_nonblank_str(request.description, "description")
+            )
+            if request.acceptance_criteria is UNSET:
+                acceptance_criteria = existing.acceptance_criteria
+            else:
+                if type(request.acceptance_criteria) not in (list, tuple):
+                    raise BusinessRuleError(
+                        "acceptance_criteria must be a list of strings"
+                    )
+                acceptance_criteria = tuple(
+                    validate_storage_text(item, "acceptance_criteria")
+                    for item in request.acceptance_criteria
+                )
+            definition_of_done = (
+                existing.definition_of_done
+                if request.definition_of_done is UNSET
+                else validate_storage_text(
+                    request.definition_of_done, "definition_of_done"
+                )
+            )
+            requested_effort = (
+                existing.requested_effort
+                if request.requested_effort is UNSET
+                else request.requested_effort
+            )
+            validate_repository_and_effort(existing.repository, requested_effort)
+            risk_level = (
+                existing.risk_level
+                if request.risk_level is UNSET
+                else validate_nonblank_str(request.risk_level, "risk_level")
+            )
+            context_paths = (
+                existing.context_paths
+                if request.context_paths is UNSET
+                else validate_repo_relative_paths(
+                    request.context_paths, "context_paths"
+                )
+            )
+            if request.allowed_write_paths is UNSET:
+                allowed_write_paths = existing.allowed_write_paths
+            elif request.allowed_write_paths is None:
+                allowed_write_paths = ()
+            else:
+                allowed_write_paths = validate_repo_relative_paths(
+                    request.allowed_write_paths, "allowed_write_paths"
+                )
+            parent_task_id = (
+                existing.parent_task_id
+                if request.parent_task_id is UNSET
+                else validate_parent_task_id(task_id, request.parent_task_id)
+            )
+            depends_on = (
+                existing.depends_on
+                if request.depends_on is UNSET
+                else validate_depends_on(task_id, request.depends_on)
+            )
+            priority = (
+                existing.priority
+                if request.priority is UNSET
+                else validate_priority(request.priority)
+            )
+            branch = (
+                existing.branch
+                if request.branch is UNSET
+                else validate_branch(request.branch)
+            )
+            base_sha = (
+                existing.base_sha
+                if request.base_sha is UNSET
+                else validate_optional_base_sha(request.base_sha)
+            )
+
+            if request.authorize:
+                validate_authorization_contract(
+                    task_id=task_id,
+                    title=title,
+                    description=description,
+                    acceptance_criteria=acceptance_criteria,
+                    definition_of_done=definition_of_done,
+                    repository=existing.repository,
+                    branch=branch,
+                    base_sha=base_sha,
+                    requested_effort=requested_effort,
+                    risk_level=risk_level,
+                    require_verified_effort=existing.require_verified_effort,
+                    context_paths=context_paths,
+                )
+                next_status = WorkflowStatus.AWAITING_HANDOFF
+                event_action = "TASK_AUTHORIZED"
+            else:
+                next_status = WorkflowStatus.DRAFT
+                event_action = "TASK_UPDATED"
+
+            referenced_ids: list[str] = []
+            if parent_task_id is not None:
+                referenced_ids.append(parent_task_id)
+            referenced_ids.extend(depends_on)
+            if referenced_ids:
+                existing_ids = self._repository.existing_task_ids(referenced_ids)
+                if parent_task_id is not None and parent_task_id not in existing_ids:
+                    raise BusinessRuleError(
+                        f"parent_task_id does not exist: {parent_task_id}"
+                    )
+                missing_deps = [dep for dep in depends_on if dep not in existing_ids]
+                if missing_deps:
+                    raise BusinessRuleError(
+                        f"depends_on task does not exist: {', '.join(missing_deps)}"
+                    )
+
+            if parent_task_id is not None:
+                parent_links = self._repository.list_parent_links()
+                parent_links[task_id] = parent_task_id
+                validate_no_parent_cycle(task_id, parent_task_id, parent_links)
+            if depends_on:
+                dep_edges = self._repository.list_dependency_edges()
+                dep_edges[task_id] = depends_on
+                validate_no_dependency_cycle(task_id, depends_on, dep_edges)
+
+            now = self._clock()
+            updated = TaskBacklogRecord(
+                task_id=existing.task_id,
+                title=title,
+                description=description,
+                acceptance_criteria=acceptance_criteria,
+                definition_of_done=definition_of_done,
+                repository=existing.repository,
+                branch=branch,
+                base_sha=base_sha,
+                requested_effort=requested_effort,
+                risk_level=risk_level,
+                require_verified_effort=existing.require_verified_effort,
+                context_paths=context_paths,
+                allowed_write_paths=allowed_write_paths,
+                parent_task_id=parent_task_id,
+                depends_on=depends_on,
+                priority=priority,
+                status=next_status,
+                created_at=existing.created_at,
+                updated_at=now,
+                synthetic=existing.synthetic,
+            )
+            self._repository.update(updated, existing.status, event_action, now)
+            dep_statuses = (
+                self._repository.get_task_statuses(depends_on) if depends_on else {}
+            )
+            self._uow.commit()
+
+        dependencies_met = all(
+            dep_statuses.get(dep_id) == WorkflowStatus.APPROVED for dep_id in depends_on
+        )
+        return TaskSummary(
+            task_id=updated.task_id,
+            title=updated.title,
+            status=updated.status,
+            repository=updated.repository,
+            branch=updated.branch,
+            base_sha=updated.base_sha,
+            requested_effort=updated.requested_effort,
+            risk_level=updated.risk_level,
+            priority=updated.priority,
+            parent_task_id=updated.parent_task_id,
+            depends_on=updated.depends_on,
+            dependencies_met=dependencies_met,
+            allowed_write_paths=updated.allowed_write_paths,
+            created_at=updated.created_at,
+            updated_at=updated.updated_at,
+        )

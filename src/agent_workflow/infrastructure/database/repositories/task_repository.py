@@ -22,7 +22,9 @@ class SqlAlchemyTaskRepository:
 
     def get_task(self, task_id: str) -> ReviewTask | None:
         row = self._session.execute(
-            select(Task).where(Task.task_id == task_id)
+            select(Task).where(
+                Task.task_id == task_id, Task.status != WorkflowStatus.DRAFT
+            )
         ).scalar_one_or_none()
         if row is None:
             return None

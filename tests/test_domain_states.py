@@ -17,6 +17,7 @@ from agent_workflow.domain.states import (
         (
             WorkflowStatus,
             {
+                "DRAFT",
                 "AWAITING_HANDOFF",
                 "READY_IN_REVIEW",
                 "IN_REVIEW",

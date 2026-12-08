@@ -22,9 +22,12 @@ from agent_workflow.application.review.use_cases.list_review_queue import (
 from agent_workflow.application.review.use_cases.submit_review import (
     SubmitReviewUseCase,
 )
+from agent_workflow.application.task.use_cases.create_task import CreateTaskUseCase
 from agent_workflow.application.task.use_cases.get_coder_assignment import (
     GetCoderAssignmentUseCase,
 )
+from agent_workflow.application.task.use_cases.list_tasks import ListTasksUseCase
+from agent_workflow.application.task.use_cases.update_task import UpdateTaskUseCase
 from agent_workflow.composition.review_deps import (
     create_get_review_context_use_case,
 )
@@ -32,11 +35,17 @@ from agent_workflow.composition.task_handoff_deps import PostgresHandoffProvider
 from agent_workflow.infrastructure.database.readers.review_queue_reader import (
     PostgresReviewQueueReader,
 )
+from agent_workflow.infrastructure.database.readers.task_backlog_reader import (
+    PostgresTaskBacklogReader,
+)
 from agent_workflow.infrastructure.database.repositories.review_lease_repository import (
     PostgresReviewLeaseRepository,
 )
 from agent_workflow.infrastructure.database.repositories.review_writes import (
     PostgresReviewWrites,
+)
+from agent_workflow.infrastructure.database.repositories.task_backlog_repository import (
+    PostgresTaskBacklogRepository,
 )
 from agent_workflow.infrastructure.database.session_factory import PostgresFactory
 from agent_workflow.infrastructure.database.unit_of_work import SqlAlchemyUnitOfWork
@@ -112,3 +121,30 @@ def postgres_mcp_review_writes(
                 require_ci=app_config.ci_gate_required,
             ),
         )
+
+
+@contextmanager
+def postgres_mcp_task_backlog_writes(
+    app_config: AppConfig,
+) -> Iterator[tuple[CreateTaskUseCase, UpdateTaskUseCase]]:
+    with (
+        PostgresFactory.open(app_config) as factory,
+        factory.get_scoped_session() as session,
+    ):
+        uow = SqlAlchemyUnitOfWork(session)
+        repository = PostgresTaskBacklogRepository(session)
+        yield (
+            CreateTaskUseCase(uow, repository, clock=time),
+            UpdateTaskUseCase(uow, repository, clock=time),
+        )
+
+
+@contextmanager
+def postgres_mcp_task_backlog_reads(
+    app_config: AppConfig,
+) -> Iterator[ListTasksUseCase]:
+    with (
+        PostgresFactory.open(app_config) as factory,
+        factory.get_scoped_session() as session,
+    ):
+        yield ListTasksUseCase(PostgresTaskBacklogReader(session))

@@ -48,7 +48,9 @@ class PostgresReviewWrites:
 
     def lock_task(self, task_id: str) -> TaskFacts | None:
         row = self._session.scalar(
-            select(Task).where(Task.task_id == task_id).with_for_update()
+            select(Task)
+            .where(Task.task_id == task_id, Task.status != WorkflowStatus.DRAFT)
+            .with_for_update()
         )
         if row is None:
             return None

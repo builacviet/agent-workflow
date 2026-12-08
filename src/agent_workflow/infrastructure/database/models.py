@@ -41,15 +41,20 @@ class Task(Base):
             "completed_review_rounds BETWEEN 0 AND 2", name="completed_rounds_range"
         ),
         CheckConstraint(
-            "status IN ('AWAITING_HANDOFF','READY_IN_REVIEW','IN_REVIEW','CHANGES_REQUESTED','APPROVED','ESCALATED')",
+            "status IN ('DRAFT','AWAITING_HANDOFF','READY_IN_REVIEW','IN_REVIEW','CHANGES_REQUESTED','APPROVED','ESCALATED')",
             name="task_status_set",
+        ),
+        CheckConstraint("parent_task_id <> task_id", name="task_parent_not_self"),
+        CheckConstraint(
+            "status = 'DRAFT' OR (branch IS NOT NULL AND base_sha IS NOT NULL)",
+            name="task_branch_base_sha_when_authorized",
         ),
     )
     task_id: Mapped[str] = mapped_column(Text, primary_key=True)
     metadata_text: Mapped[str] = mapped_column("metadata", Text, nullable=False)
     repository: Mapped[str] = mapped_column(Text, nullable=False)
-    branch: Mapped[str] = mapped_column(Text, nullable=False)
-    base_sha: Mapped[str] = mapped_column(Text, nullable=False)
+    branch: Mapped[str | None] = mapped_column(Text)
+    base_sha: Mapped[str | None] = mapped_column(Text)
     current_head_sha: Mapped[str | None] = mapped_column(Text)
     requested_effort: Mapped[str] = mapped_column(Text, nullable=False)
     require_verified_effort: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -60,11 +65,26 @@ class Task(Base):
         Integer, nullable=False, server_default="0"
     )
     status: Mapped[str] = mapped_column(Text, nullable=False)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, server_default="100")
+    parent_task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.task_id"))
     created_at: Mapped[float] = mapped_column(Float(precision=53), nullable=False)
     updated_at: Mapped[float] = mapped_column(Float(precision=53), nullable=False)
     attempts: Mapped[list["ReviewAttempt"]] = relationship(back_populates="task")
     reviews: Mapped[list["Review"]] = relationship(back_populates="task")
     events: Mapped[list["TaskEvent"]] = relationship(back_populates="task")
+
+
+class TaskDependency(Base):
+    __tablename__ = "task_dependencies"
+    __table_args__ = (
+        CheckConstraint(
+            "task_id <> depends_on_task_id", name="task_dependency_not_self"
+        ),
+    )
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.task_id"), primary_key=True)
+    depends_on_task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.task_id"), primary_key=True
+    )
 
 
 class ReviewAttempt(Base):

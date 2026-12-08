@@ -72,6 +72,18 @@ def review_writes_provider():
     return postgres_mcp.postgres_mcp_review_writes(config)
 
 
+def task_backlog_writes_provider():
+    """Load settings for one authorized task backlog write command."""
+    config = _workflow_config()
+    return postgres_mcp.postgres_mcp_task_backlog_writes(config)
+
+
+def task_backlog_reads_provider():
+    """Load settings for one authorized task backlog read query."""
+    config = _workflow_config()
+    return postgres_mcp.postgres_mcp_task_backlog_reads(config)
+
+
 def techlead_github_provider(
     repository: GitHubRepository,
 ) -> tuple[VerifyGitHubIdentityUseCase, GetGitHubPRUseCase, SubmitGitHubReviewUseCase]:

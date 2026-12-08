@@ -1,0 +1,107 @@
+"""Layer: Application
+Responsibility: Define immutable DTOs for task backlog creation, updates, and listing.
+Dependencies: Standard library dataclasses and Domain workflow states.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Final
+
+from agent_workflow.domain.states import WorkflowStatus
+
+
+class _UnsetType:
+    """Sentinel distinguishing omitted update fields from explicit None."""
+
+
+UNSET: Final = _UnsetType()
+
+
+@dataclass(frozen=True)
+class CreateTaskInput:
+    task_id: str
+    title: str
+    description: str
+    acceptance_criteria: tuple[str, ...]
+    definition_of_done: str
+    repository: str
+    requested_effort: str
+    risk_level: str
+    require_verified_effort: bool
+    context_paths: tuple[str, ...]
+    allowed_write_paths: tuple[str, ...] | None = None
+    parent_task_id: str | None = None
+    depends_on: tuple[str, ...] = ()
+    priority: int = 100
+    branch: str | None = None
+    base_sha: str | None = None
+    authorize: bool = False
+
+
+@dataclass(frozen=True)
+class UpdateTaskInput:
+    task_id: str
+    title: str | _UnsetType = UNSET
+    description: str | _UnsetType = UNSET
+    acceptance_criteria: tuple[str, ...] | _UnsetType = UNSET
+    definition_of_done: str | _UnsetType = UNSET
+    requested_effort: str | _UnsetType = UNSET
+    risk_level: str | _UnsetType = UNSET
+    context_paths: tuple[str, ...] | _UnsetType = UNSET
+    allowed_write_paths: tuple[str, ...] | None | _UnsetType = UNSET
+    parent_task_id: str | None | _UnsetType = UNSET
+    depends_on: tuple[str, ...] | _UnsetType = UNSET
+    priority: int | _UnsetType = UNSET
+    branch: str | None | _UnsetType = UNSET
+    base_sha: str | None | _UnsetType = UNSET
+    authorize: bool = False
+
+
+@dataclass(frozen=True)
+class ListTasksInput:
+    status: str | WorkflowStatus | None = None
+    parent_task_id: str | None = None
+
+
+@dataclass(frozen=True)
+class TaskBacklogRecord:
+    task_id: str
+    title: str
+    description: str
+    acceptance_criteria: tuple[str, ...]
+    definition_of_done: str
+    repository: str
+    branch: str | None
+    base_sha: str | None
+    requested_effort: str
+    risk_level: str
+    require_verified_effort: bool
+    context_paths: tuple[str, ...]
+    allowed_write_paths: tuple[str, ...]
+    parent_task_id: str | None
+    depends_on: tuple[str, ...]
+    priority: int
+    status: WorkflowStatus
+    created_at: float
+    updated_at: float
+    synthetic: bool = False
+
+
+@dataclass(frozen=True)
+class TaskSummary:
+    task_id: str
+    title: str
+    status: WorkflowStatus
+    repository: str
+    branch: str | None
+    base_sha: str | None
+    requested_effort: str
+    risk_level: str
+    priority: int
+    parent_task_id: str | None
+    depends_on: tuple[str, ...]
+    dependencies_met: bool
+    allowed_write_paths: tuple[str, ...]
+    created_at: float
+    updated_at: float
