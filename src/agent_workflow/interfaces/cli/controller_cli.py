@@ -17,6 +17,7 @@ from agent_workflow.interfaces.cli import (
     ci_controller,
     dispatch_controller,
     review_controller,
+    watch_controller,
 )
 from agent_workflow.interfaces.cli.controller_config import read_controller_config
 
@@ -26,6 +27,7 @@ class _Mode(Enum):
     CI_ONCE = auto()
     CI_WATCH = auto()
     REVIEW_ONCE = auto()
+    WATCH = auto()
 
 
 class _ArgumentParser(argparse.ArgumentParser):
@@ -75,14 +77,54 @@ def run_controller_cli(
         const=_Mode.REVIEW_ONCE,
         help="run one autonomous TL review pass",
     )
+    modes.add_argument(
+        "--watch",
+        dest="mode",
+        action="store_const",
+        const=_Mode.WATCH,
+        help="run unified CI, review, and dispatch watch loop",
+    )
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=None,
+        help="watch loop interval in seconds (default: 15.0; only valid with --watch)",
+    )
+    parser.add_argument(
+        "--max-ticks",
+        type=int,
+        default=None,
+        help="optional maximum watch ticks before stopping (only valid with --watch)",
+    )
     args = parser.parse_args()
     mode: _Mode = args.mode
     config_path: Path = args.config
+    if mode is not _Mode.WATCH and (
+        args.interval is not None or args.max_ticks is not None
+    ):
+        parser.error("--interval and --max-ticks are only valid with --watch")
 
     def prepare() -> ResolvedControllerSettings:
         return read_controller_config(
             config_path, mode="dispatch" if mode is _Mode.DISPATCH else "ci"
         )
+
+    if mode is _Mode.WATCH:
+        if compose_review is None:
+            raise ValueError("review composition provider is required")
+        watch_controller.run_watch_command(
+            interval_seconds=15.0 if args.interval is None else args.interval,
+            max_ticks=args.max_ticks,
+            prepare_ci=lambda: read_controller_config(config_path, mode="ci"),
+            prepare_dispatch=lambda: read_controller_config(
+                config_path, mode="dispatch"
+            ),
+            compose_ci=compose_ci,
+            compose_review=compose_review,
+            compose_dispatch=compose_dispatch,
+            log_scope=log_scope,
+        )
+        return
 
     if mode is _Mode.DISPATCH:
         dispatch_controller.run_dispatch_command(

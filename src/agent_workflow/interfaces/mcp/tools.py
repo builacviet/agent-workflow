@@ -23,6 +23,7 @@ from agent_workflow.application.task.backlog_dtos import (
     UNSET,
     CreateTaskInput,
     ListTasksInput,
+    ReopenBlockedTaskInput,
     TaskSummary,
     UpdateTaskInput,
 )
@@ -134,6 +135,7 @@ def register_tools(
     ],
     task_backlog_writes_provider=None,
     task_backlog_reads_provider=None,
+    task_reopen_provider=None,
 ):
     """Resolve fresh dependencies only for authorized tool calls."""
 
@@ -354,6 +356,16 @@ def register_tools(
                     _task_summary_response(item) for item in list_uc.execute(request)
                 ]
             }
+
+    @mcp.tool()
+    def reopen_blocked_task(task_id: str, reason: str, ctx: Context) -> dict:
+        """Authenticated mutation: atomically acknowledge BLOCKED dispatch(es) and reopen task to DRAFT."""
+        authorize_context(ctx)
+        if task_reopen_provider is None:
+            raise RuntimeError("task reopen provider is not configured")
+        request = ReopenBlockedTaskInput(task_id=task_id, reason=reason)
+        with task_reopen_provider() as reopen_uc:
+            return _task_summary_response(reopen_uc.execute(request))
 
     if mcp.settings.auth is None:
         return

@@ -72,6 +72,7 @@ LEGACY = {
     "create_task",
     "update_task",
     "list_tasks",
+    "reopen_blocked_task",
 }
 NEW = {
     "tl_github_identity": {},
