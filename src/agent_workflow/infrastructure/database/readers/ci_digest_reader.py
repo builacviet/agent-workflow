@@ -75,3 +75,38 @@ class SqlAlchemyCiDigestReader:
             raise PersistenceUnavailableError(
                 "PostgreSQL CI digest read failed"
             ) from None
+
+    def read_pr_number(self, task_id: str, head_sha: str) -> int | None:
+        """Read the PR number for a task and exact HEAD SHA in a short READ ONLY transaction."""
+        try:
+            with self._session_scope() as session:
+                with session.begin() as transaction:
+                    try:
+                        transaction_options.set_repository_transaction_options(
+                            session.connection(), read_only=True
+                        )
+                        pr_number = session.scalar(
+                            select(CITask.pr_number).where(
+                                CITask.task_id == task_id,
+                                CITask.head_sha == head_sha,
+                            )
+                        )
+                        if pr_number is not None:
+                            return int(pr_number)
+                        obs_pr_number = session.scalar(
+                            select(CIObservation.pr_number)
+                            .where(
+                                CIObservation.task_id == task_id,
+                                CIObservation.head_sha == head_sha,
+                            )
+                            .order_by(CIObservation.id.desc())
+                            .limit(1)
+                        )
+                        return int(obs_pr_number) if obs_pr_number is not None else None
+                    finally:
+                        if transaction.is_active:
+                            transaction.rollback()
+        except SQLAlchemyError:
+            raise PersistenceUnavailableError(
+                "PostgreSQL PR number read failed"
+            ) from None
