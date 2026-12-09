@@ -30,6 +30,7 @@ from agent_workflow.application.review.dtos import (
     ReviewQueueItem,
     ReviewTask,
 )
+from agent_workflow.application.review.publisher import ReviewPublishResult
 from agent_workflow.application.review.use_cases.get_review_context import (
     GetReviewContextOutput,
 )
@@ -485,11 +486,238 @@ def test_compose_review_execution_holds_no_db_session_open_during_execution(
         worker=None,
     )
 
-    with review_deps.compose_review_execution(resolved, repo_path=tmp_path) as use_case:
+    with review_deps.compose_review_execution(
+        resolved, repo_path=tmp_path, environ={}
+    ) as use_case:
         # Zero DB sessions held open when yielding to the caller / during Docker execution
         assert active_sessions == 0
         assert total_sessions == 0
+        assert use_case._github_publisher is None
         result = use_case.execute()
         assert result == RunReviewPassOutput(reviewed=False)
         assert active_sessions == 0
         assert total_sessions == 1
+
+
+def test_run_review_pass_publishes_to_github_only_after_db_commit(tmp_path: Path):
+    call_order: list[str] = []
+
+    list_queue = Mock()
+    list_queue.execute.return_value = (
+        ReviewQueueItem(
+            task_id="SH-02B-3",
+            title="Review Task",
+            repository="builacviet/agent-workflow",
+            branch="codex/sh-02b-3-tl-reviewer",
+            head_sha=HEAD_SHA,
+            requested_effort="medium",
+            review_round=1,
+        ),
+    )
+    get_context = Mock()
+    get_context.execute.return_value = _review_context(review_round=1)
+    claim_review = Mock()
+    claim_review.execute.return_value = ClaimReviewOutput(
+        claim_token="claim-tok-gh",
+        task_id="SH-02B-3",
+        reviewed_sha=HEAD_SHA,
+        review_round=1,
+        lease_expiration=9999.0,
+    )
+    bundle_builder = Mock()
+    bundle_builder.build_and_stage.return_value = _staged_bundle(
+        tmp_path, "claim-tok-gh"
+    )
+    executor = Mock()
+    executor.execute.return_value = ReviewVerdictPayload(
+        verdict="APPROVED",
+        summary="Clean implementation.",
+        findings=[],
+        prior_resolutions={},
+    )
+
+    submit_review = Mock()
+
+    def _submit(req):
+        call_order.append("submit_review")
+        return SubmitReviewOutput(
+            task_id="SH-02B-3",
+            verdict="APPROVED",
+            reviewed_head_sha=HEAD_SHA,
+            review_id="rev-200",
+            review_round=1,
+        )
+
+    submit_review.execute.side_effect = _submit
+
+    pr_number_reader = Mock()
+
+    def _read_pr(task_id: str, head_sha: str) -> int:
+        call_order.append("read_pr_number")
+        assert task_id == "SH-02B-3"
+        assert head_sha == HEAD_SHA
+        return 55
+
+    pr_number_reader.read_pr_number.side_effect = _read_pr
+
+    github_publisher = Mock()
+
+    def _publish(req):
+        call_order.append("github_publish")
+        assert req.pr_number == 55
+        assert req.reviewed_head_sha == HEAD_SHA
+        assert req.verdict is WorkflowStatus.APPROVED
+        return ReviewPublishResult(
+            published=True,
+            duplicate=False,
+            review_id=888,
+            html_url="https://github.com/builacviet/agent-workflow/pull/55#pullrequestreview-888",
+            state="APPROVED",
+        )
+
+    github_publisher.publish.side_effect = _publish
+
+    use_case = RunReviewPassUseCase(
+        list_queue=list_queue,
+        get_context=get_context,
+        claim_review=claim_review,
+        submit_review=submit_review,
+        bundle_builder=bundle_builder,
+        executor=executor,
+        resolve_runtime_spec=lambda ctx: RuntimeSpec(
+            "claude", "anthropic", "claude-sonnet-4-6", "high"
+        ),
+        github_publisher=github_publisher,
+        pr_number_reader=pr_number_reader,
+    )
+
+    output = use_case.execute()
+    assert call_order == ["submit_review", "read_pr_number", "github_publish"]
+    assert (
+        output.github_review_url
+        == "https://github.com/builacviet/agent-workflow/pull/55#pullrequestreview-888"
+    )
+
+
+def test_run_review_pass_skips_github_publish_when_pr_missing_or_submit_fails(
+    tmp_path: Path,
+):
+    get_context = Mock()
+    get_context.execute.return_value = _review_context(review_round=1)
+    claim_review = Mock()
+    claim_review.execute.return_value = ClaimReviewOutput(
+        claim_token="claim-tok-skip",
+        task_id="SH-02B-3",
+        reviewed_sha=HEAD_SHA,
+        review_round=1,
+        lease_expiration=9999.0,
+    )
+    bundle_builder = Mock()
+    bundle_builder.build_and_stage.return_value = _staged_bundle(
+        tmp_path, "claim-tok-skip"
+    )
+    executor = Mock()
+    executor.execute.return_value = ReviewVerdictPayload(
+        verdict="APPROVED",
+        summary="Clean implementation.",
+        findings=[],
+        prior_resolutions={},
+    )
+    submit_review = Mock()
+    submit_review.execute.return_value = SubmitReviewOutput(
+        task_id="SH-02B-3",
+        verdict="APPROVED",
+        reviewed_head_sha=HEAD_SHA,
+        review_id="rev-201",
+        review_round=1,
+    )
+    pr_number_reader = Mock()
+    pr_number_reader.read_pr_number.return_value = None
+    github_publisher = Mock()
+
+    use_case = RunReviewPassUseCase(
+        list_queue=Mock(),
+        get_context=get_context,
+        claim_review=claim_review,
+        submit_review=submit_review,
+        bundle_builder=bundle_builder,
+        executor=executor,
+        resolve_runtime_spec=lambda ctx: RuntimeSpec(
+            "claude", "anthropic", "claude-sonnet-4-6", "high"
+        ),
+        github_publisher=github_publisher,
+        pr_number_reader=pr_number_reader,
+    )
+
+    output = use_case.execute(RunReviewPassInput(task_id="SH-02B-3"))
+    assert output.github_review_url is None
+    github_publisher.publish.assert_not_called()
+
+    # If submit_review raises, neither pr_number_reader nor github_publisher is called.
+    submit_review.execute.side_effect = RuntimeError("db commit failed")
+    pr_number_reader.reset_mock()
+    with pytest.raises(RuntimeError, match="db commit failed"):
+        use_case.execute(RunReviewPassInput(task_id="SH-02B-3"))
+    pr_number_reader.read_pr_number.assert_not_called()
+    github_publisher.publish.assert_not_called()
+
+
+def test_compose_review_execution_wires_optional_github_publisher_when_env_configured(
+    monkeypatch, tmp_path: Path
+):
+    from agent_workflow.composition import review_deps
+    from agent_workflow.infrastructure.config.controller_settings import SystemSettings
+    from agent_workflow.infrastructure.review.github_publisher import (
+        TrustedGitHubReviewPublisher,
+    )
+
+    class _FakeFactory:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        @contextmanager
+        def get_scoped_session(self):
+            yield Mock()
+
+    monkeypatch.setattr(
+        review_deps.PostgresFactory,
+        "open",
+        classmethod(lambda cls, cfg: _FakeFactory()),
+    )
+
+    pem_file = tmp_path / "wf-teamlead.pem"
+    pem_file.write_text("dummy", encoding="utf-8")
+
+    resolved = ResolvedControllerSettings(
+        app_config=AppConfig(
+            pg_runtime_dsn="postgresql+psycopg://user:pass@127.0.0.1/workflow_ci",
+            system=SystemSettings(
+                repository="builacviet/agent-workflow",
+                scratch="/tmp/review-scratch",
+            ),
+        ),
+        controller=GitHubSettings(
+            app_id=1001,
+            installation_id=2002,
+            app_slug="controller-app",
+            bot_id=3003,
+            pem="/tmp/unused.pem",
+        ),
+        worker=None,
+    )
+
+    env = {
+        "TECHLEAD_GITHUB_APP_ID": "101",
+        "TECHLEAD_GITHUB_INSTALLATION_ID": "202",
+        "TECHLEAD_GITHUB_APP_SLUG": "builacviet-wfc-teamlead",
+        "TECHLEAD_GITHUB_BOT_ID": "303",
+        "TECHLEAD_GITHUB_KEY_FILE": str(pem_file),
+    }
+    with review_deps.compose_review_execution(
+        resolved, repo_path=tmp_path, environ=env
+    ) as use_case:
+        assert isinstance(use_case._github_publisher, TrustedGitHubReviewPublisher)
+        assert use_case._pr_number_reader is not None

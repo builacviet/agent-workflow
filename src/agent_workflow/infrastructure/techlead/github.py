@@ -121,6 +121,46 @@ async def request_json(
         raise TechLeadError(message) from None
 
 
+async def request_json_list(
+    client: httpx.AsyncClient,
+    method: str,
+    path: str,
+    token: str,
+    *,
+    expected_status: int = 200,
+) -> list[dict]:
+    """Use a fixed provider client and make one bounded read expecting a JSON list."""
+    try:
+        async with asyncio.timeout(6):
+            async with client.stream(
+                method,
+                path,
+                headers={"Authorization": f"Bearer {token}"},
+            ) as response:
+                status = response.status_code
+                if status != expected_status:
+                    raise TechLeadError(
+                        f"Tech Lead provider rejected request (HTTP {status})"
+                    )
+                if response.headers.get("content-encoding", "identity") != "identity":
+                    raise ValueError
+                data = bytearray()
+                async for chunk in response.aiter_bytes(chunk_size=8192):
+                    data.extend(chunk)
+                    if len(data) > 256_000:
+                        raise ValueError
+                result = json.loads(data)
+                if not isinstance(result, list) or not all(
+                    isinstance(item, dict) for item in result
+                ):
+                    raise ValueError
+                return result
+    except (httpx.HTTPError, TimeoutError, ValueError, RecursionError):
+        raise TechLeadError(
+            "Tech Lead provider response unavailable or invalid"
+        ) from None
+
+
 def provider_client(
     origin: str, headers: dict[str, str], transport: httpx.AsyncBaseTransport | None
 ) -> httpx.AsyncClient:
@@ -301,6 +341,18 @@ class TechLeadGitHub:
         async with self._client() as client:
             token, _ = await self._authenticate(client)
             return await self._get_pr(client, token, pr_number)
+
+    async def list_reviews(self, pr_number: int) -> tuple[dict, ...]:
+        validate_pr_number(pr_number)
+        async with self._client() as client:
+            token, _ = await self._authenticate(client)
+            reviews = await request_json_list(
+                client,
+                "GET",
+                f"{self.repo_path}/pulls/{pr_number}/reviews?per_page=100",
+                token,
+            )
+        return tuple(reviews)
 
     async def submit_review(
         self, pr_number: int, expected_head_sha: str, event: ReviewEvent, body: str

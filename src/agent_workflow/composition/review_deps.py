@@ -5,7 +5,8 @@ Dependencies: Review use cases, PostgreSQL readers/repositories, runtime registr
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import os
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from time import time
@@ -63,7 +64,28 @@ from agent_workflow.infrastructure.review.bundle_builder import LocalReviewBundl
 from agent_workflow.infrastructure.review.docker_reviewer import (
     EphemeralDockerReviewExecutor,
 )
+from agent_workflow.infrastructure.review.github_publisher import (
+    TrustedGitHubReviewPublisher,
+)
 from agent_workflow.infrastructure.runtime.registry import resolve_phase_runtime_spec
+
+_TECHLEAD_GITHUB_ENV_KEYS = (
+    "TECHLEAD_GITHUB_APP_ID",
+    "TECHLEAD_GITHUB_INSTALLATION_ID",
+    "TECHLEAD_GITHUB_APP_SLUG",
+    "TECHLEAD_GITHUB_BOT_ID",
+    "TECHLEAD_GITHUB_KEY_FILE",
+)
+
+
+def _load_optional_github_publisher(
+    environ: Mapping[str, str] | None = None,
+) -> TrustedGitHubReviewPublisher | None:
+    """Opt-in host-side GitHub review publisher when Tech Lead App env vars are set."""
+    source = os.environ if environ is None else environ
+    if not any(source.get(key) for key in _TECHLEAD_GITHUB_ENV_KEYS):
+        return None
+    return TrustedGitHubReviewPublisher(AppConfig.techlead_github(source))
 
 
 def create_get_review_context_use_case(
@@ -145,6 +167,7 @@ def compose_review_execution(
     settings: ResolvedControllerSettings,
     *,
     repo_path: Path | None = None,
+    environ: Mapping[str, str] | None = None,
 ) -> Iterator[RunReviewPassUseCase]:
     """Assemble scoped PostgreSQL and ephemeral reviewer dependencies for --review-once."""
     if type(settings) is not ResolvedControllerSettings:
@@ -182,16 +205,18 @@ def compose_review_execution(
         submit_review = _ScopedSubmitReview(
             factory, require_ci=app_config.ci_gate_required
         )
+        ci_digest_reader = SqlAlchemyCiDigestReader(factory.get_scoped_session)
         bundle_builder = LocalReviewBundleBuilder(
             scratch_root=scratch_root,
             repo_path=checkout_path,
-            ci_digest_reader=SqlAlchemyCiDigestReader(factory.get_scoped_session),
+            ci_digest_reader=ci_digest_reader,
             allowed_write_paths_by_task=allowed_write_paths_by_task,
         )
         executor = EphemeralDockerReviewExecutor(
             agents=app_config.agents,
             credentials=app_config.credentials,
         )
+        github_publisher = _load_optional_github_publisher(environ)
         yield RunReviewPassUseCase(
             list_queue=list_queue,  # type: ignore[arg-type]
             get_context=get_context,
@@ -200,4 +225,6 @@ def compose_review_execution(
             bundle_builder=bundle_builder,
             executor=executor,
             resolve_runtime_spec=resolve_reviewer_spec,
+            github_publisher=github_publisher,
+            pr_number_reader=ci_digest_reader,
         )

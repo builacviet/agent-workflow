@@ -17,6 +17,11 @@ from agent_workflow.application.review.bundle import (
     ReviewExecutionRequest,
     ReviewVerdictPayload,
 )
+from agent_workflow.application.review.publisher import (
+    IGitHubReviewPublisher,
+    IReviewPrNumberReader,
+    ReviewPublishRequest,
+)
 from agent_workflow.application.review.use_cases.claim_review import ClaimReviewUseCase
 from agent_workflow.application.review.use_cases.get_review_context import (
     GetReviewContextInput,
@@ -90,6 +95,7 @@ class RunReviewPassOutput:
     verdict: str | None = None
     review_id: str | None = None
     bundle_path: Path | None = None
+    github_review_url: str | None = None
 
 
 def _parse_finding(raw: object) -> ReviewFinding:
@@ -181,6 +187,8 @@ class RunReviewPassUseCase:
         executor: IReviewExecutor,
         resolve_runtime_spec: Callable[[GetReviewContextOutput], RuntimeSpec],
         reviewer: str = "tl-reviewer",
+        github_publisher: IGitHubReviewPublisher | None = None,
+        pr_number_reader: IReviewPrNumberReader | None = None,
     ) -> None:
         if not isinstance(reviewer, str) or not reviewer.strip():
             raise InvalidApplicationRequestError("reviewer identity must be non-blank")
@@ -192,6 +200,8 @@ class RunReviewPassUseCase:
         self._executor = executor
         self._resolve_runtime_spec = resolve_runtime_spec
         self._reviewer = reviewer
+        self._github_publisher = github_publisher
+        self._pr_number_reader = pr_number_reader
 
     def execute(self, request: RunReviewPassInput | None = None) -> RunReviewPassOutput:
         req = request if request is not None else RunReviewPassInput()
@@ -262,6 +272,27 @@ class RunReviewPassUseCase:
             SubmitReviewInput(submission=submission, reviewer=self._reviewer)
         )
 
+        github_review_url: str | None = None
+        if self._github_publisher is not None and self._pr_number_reader is not None:
+            pr_number = self._pr_number_reader.read_pr_number(
+                task_id, claim.reviewed_sha
+            )
+            if type(pr_number) is int and pr_number > 0:
+                published = self._github_publisher.publish(
+                    ReviewPublishRequest(
+                        task_id=task_id,
+                        repository=context.task.repository,
+                        pr_number=pr_number,
+                        reviewed_head_sha=claim.reviewed_sha,
+                        review_round=claim.review_round,
+                        verdict=verdict,
+                        summary=summary,
+                        findings=findings,
+                        prior_resolutions=resolutions,
+                    )
+                )
+                github_review_url = published.html_url
+
         return RunReviewPassOutput(
             reviewed=True,
             task_id=task_id,
@@ -270,4 +301,5 @@ class RunReviewPassUseCase:
             verdict=submitted.verdict,
             review_id=submitted.review_id,
             bundle_path=staged.bundle_path,
+            github_review_url=github_review_url,
         )
