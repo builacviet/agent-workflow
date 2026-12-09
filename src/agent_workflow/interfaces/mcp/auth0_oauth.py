@@ -24,6 +24,42 @@ from mcp.server.auth.provider import AccessToken
 _LOG = logging.getLogger("agent_workflow.auth0_oauth")
 
 
+_CHATGPT_CIMD = re.compile(
+    r"https://chatgpt[.]com/oauth/(?:[A-Za-z0-9_-]{1,128}/)?client[.]json"
+)
+_ANTIGRAVITY_CIMD = re.compile(
+    r"https://antigravity[.]google/oauth/client-metadata[.]json"
+)
+_AUTH0_RECORD_ID = re.compile(r"tpc_[A-Za-z0-9_-]{6,256}")
+_MAX_ALLOWED_CLIENTS = 8
+
+
+def _is_cimd_url(value: str) -> bool:
+    return bool(_CHATGPT_CIMD.fullmatch(value) or _ANTIGRAVITY_CIMD.fullmatch(value))
+
+
+def _parse_allowed_client_ids(raw: str) -> tuple[str, ...]:
+    """Validate one or more comma-separated exact OAuth client identities."""
+    if not raw:
+        raise ValueError(
+            "WFC_OAUTH_EXPECTED_CLIENT_ID must be one or more exact ChatGPT/Antigravity "
+            "CIMD metadata URLs or Auth0 third-party application IDs"
+        )
+    parts = [item.strip() for item in raw.split(",")]
+    if len(parts) > _MAX_ALLOWED_CLIENTS or any(not item for item in parts):
+        raise ValueError(
+            "WFC_OAUTH_EXPECTED_CLIENT_ID must be one or more exact ChatGPT/Antigravity "
+            "CIMD metadata URLs or Auth0 third-party application IDs"
+        )
+    for item in parts:
+        if not (_is_cimd_url(item) or _AUTH0_RECORD_ID.fullmatch(item)):
+            raise ValueError(
+                "WFC_OAUTH_EXPECTED_CLIENT_ID must be one or more exact ChatGPT/Antigravity "
+                "CIMD metadata URLs or Auth0 third-party application IDs"
+            )
+    return tuple(dict.fromkeys(parts))
+
+
 @dataclass(frozen=True)
 class Auth0Config:
     issuer: str
@@ -31,6 +67,11 @@ class Auth0Config:
     allowed_sub: str
     client_id: str
     scope: str
+    allowed_client_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.allowed_client_ids:
+            object.__setattr__(self, "allowed_client_ids", (self.client_id,))
 
 
 def load_auth0_config(public_host: str) -> Auth0Config:
@@ -68,17 +109,9 @@ def load_auth0_config(public_host: str) -> Auth0Config:
     if not (1 <= len(allowed_sub) <= 256) or any(x.isspace() for x in allowed_sub):
         raise ValueError("WFC_AUTH0_ALLOWED_SUB must be the exact Auth0 user ID")
     # Auth0 may display an internal tpc_ ID, while CIMD uses a metadata URL.
-    # The operator pins ONE exact expected ID: no wildcard client trust.
-    cimd_url = re.fullmatch(
-        r"https://chatgpt[.]com/oauth/(?:[A-Za-z0-9_-]{1,128}/)?client[.]json",
-        client_id,
-    )
-    auth0_record_id = re.fullmatch(r"tpc_[A-Za-z0-9_-]{6,256}", client_id)
-    if not (cimd_url or auth0_record_id):
-        raise ValueError(
-            "WFC_OAUTH_EXPECTED_CLIENT_ID must be the exact ChatGPT CIMD metadata URL "
-            "or Auth0 third-party application ID"
-        )
+    # The operator pins exact expected IDs (comma-separated): no wildcard client trust.
+    allowed_client_ids = _parse_allowed_client_ids(client_id)
+    normalized_client_id = ",".join(allowed_client_ids)
     if not re.fullmatch(r"[A-Za-z0-9._:-]{1,100}", scope):
         raise ValueError("WFC_AUTH0_SCOPE must be a single OAuth permission")
     if not public_host:
@@ -90,8 +123,9 @@ def load_auth0_config(public_host: str) -> Auth0Config:
         # custom API's configured identifier (aud). An exact match is required.
         resource=f"https://{public_host}/mcp",
         allowed_sub=allowed_sub,
-        client_id=client_id,
+        client_id=normalized_client_id,
         scope=scope,
+        allowed_client_ids=allowed_client_ids,
     )
 
 
@@ -223,12 +257,9 @@ class Auth0TokenVerifier:
         client_id = claims.get("azp") or claims.get("client_id")
         if not isinstance(client_id, str) or not client_id:
             return self._reject("client_claim_missing")
-        if client_id != self.config.client_id:
+        if client_id not in self.config.allowed_client_ids:
             # Only a fixed diagnostic code. Never log the JWT, azp or client_id.
-            if re.fullmatch(
-                r"https://chatgpt[.]com/oauth/(?:[A-Za-z0-9_-]{1,128}/)?client[.]json",
-                client_id,
-            ):
+            if _is_cimd_url(client_id):
                 return self._reject("client_mismatch_cimd_url")
             return self._reject("client_mismatch")
         try:
