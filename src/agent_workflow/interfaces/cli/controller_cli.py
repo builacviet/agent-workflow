@@ -13,7 +13,11 @@ from pathlib import Path
 from typing import NoReturn
 
 from agent_workflow.app_config import ResolvedControllerSettings
-from agent_workflow.interfaces.cli import ci_controller, dispatch_controller
+from agent_workflow.interfaces.cli import (
+    ci_controller,
+    dispatch_controller,
+    review_controller,
+)
 from agent_workflow.interfaces.cli.controller_config import read_controller_config
 
 
@@ -21,6 +25,7 @@ class _Mode(Enum):
     DISPATCH = auto()
     CI_ONCE = auto()
     CI_WATCH = auto()
+    REVIEW_ONCE = auto()
 
 
 class _ArgumentParser(argparse.ArgumentParser):
@@ -34,9 +39,11 @@ def run_controller_cli(
     compose_ci: ci_controller.ComposeCi,
     compose_dispatch: dispatch_controller.ComposeDispatch,
     log_scope: Callable[[], AbstractContextManager[None]],
+    compose_review: review_controller.ComposeReview | None = None,
 ) -> None:
     parser = _ArgumentParser(
-        description="Run PostgreSQL dispatch or reconcile CI.", allow_abbrev=False
+        description="Run PostgreSQL dispatch, review, or reconcile CI.",
+        allow_abbrev=False,
     )
     parser.add_argument("config", type=Path)
     modes = parser.add_mutually_exclusive_group(required=True)
@@ -61,6 +68,13 @@ def run_controller_cli(
         const=_Mode.CI_WATCH,
         help="consume the CI inbox without dispatching agents",
     )
+    modes.add_argument(
+        "--review-once",
+        dest="mode",
+        action="store_const",
+        const=_Mode.REVIEW_ONCE,
+        help="run one autonomous TL review pass",
+    )
     args = parser.parse_args()
     mode: _Mode = args.mode
     config_path: Path = args.config
@@ -77,6 +91,15 @@ def run_controller_cli(
             reconciled=False,
             prepare=prepare,
             compose=compose_dispatch,
+        )
+        return
+
+    if mode is _Mode.REVIEW_ONCE:
+        if compose_review is None:
+            raise ValueError("review composition provider is required")
+        review_controller.run_review_command(
+            prepare=prepare,
+            compose=compose_review,
         )
         return
 

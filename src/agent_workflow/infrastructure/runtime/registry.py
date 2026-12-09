@@ -24,7 +24,10 @@ from agent_workflow.application.task.use_cases.get_coder_assignment import (
 )
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.task.backlog import validate_phase_assignments
-from agent_workflow.infrastructure.config.controller_settings import AgentSettings
+from agent_workflow.infrastructure.config.controller_settings import (
+    AgentSettings,
+    RoleSettings,
+)
 from agent_workflow.infrastructure.config.resolved_controller import WorkerSettings
 from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
 
@@ -34,63 +37,101 @@ def runtime_spec_from_config(config: WorkerSettings) -> RuntimeSpec:
     return RuntimeSpec(config.runtime, config.provider, config.model, config.effort)
 
 
+def _spec_from_agent(
+    agent: AgentSettings,
+    *,
+    provider_override: str | None = None,
+    model_override: str | None = None,
+    effort_override: str | None = None,
+) -> RuntimeSpec:
+    if agent.enabled is not True:
+        raise RuntimeAdmissionError("disabled agent in phase_assignments")
+    provider = provider_override if provider_override is not None else agent.provider
+    if agent.allowed_providers is not None:
+        if provider not in agent.allowed_providers:
+            raise RuntimeAdmissionError("provider override not in allowed_providers")
+    elif provider != agent.provider:
+        raise RuntimeAdmissionError("provider override not permitted")
+    model = model_override if model_override is not None else agent.resolved_model
+    if agent.allowed_models is not None:
+        if model not in agent.allowed_models:
+            raise RuntimeAdmissionError("model override not in allowed_models")
+    elif model != agent.resolved_model:
+        raise RuntimeAdmissionError("model override not permitted")
+    effort = effort_override if effort_override is not None else agent.resolved_effort
+    return RuntimeSpec(agent.runtime, provider, model, effort)
+
+
+def resolve_phase_runtime_spec(
+    *,
+    spec_json: str,
+    agents: tuple[AgentSettings, ...],
+    roles: tuple[RoleSettings, ...] = (),
+    phase_key: str = "dev.code",
+    fallback_config: WorkerSettings | None = None,
+) -> RuntimeSpec:
+    """Resolve <role>.<phase> runtime spec from task phase_assignments or YAML roles."""
+    parts = phase_key.split(".") if isinstance(phase_key, str) else []
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        raise RuntimeAdmissionError("invalid phase_key")
+    role_id, phase_name = parts
+    try:
+        metadata = json.loads(spec_json)
+    except (TypeError, ValueError):
+        raise RuntimeAdmissionError("invalid persisted task metadata") from None
+    if not isinstance(metadata, Mapping):
+        raise RuntimeAdmissionError("invalid persisted task metadata")
+
+    catalog = {agent.id: agent for agent in agents}
+    raw_assignments = metadata.get("phase_assignments")
+    if raw_assignments is not None and not isinstance(raw_assignments, Mapping):
+        raise RuntimeAdmissionError("invalid phase_assignments in task metadata")
+
+    raw_phase = raw_assignments.get(phase_key) if raw_assignments is not None else None
+    if raw_phase is not None:
+        try:
+            validated = validate_phase_assignments({phase_key: raw_phase})
+        except BusinessRuleError:
+            raise RuntimeAdmissionError(
+                f"invalid {phase_key} phase assignment"
+            ) from None
+        phase_assignment = validated[phase_key]
+        agent = catalog.get(phase_assignment.agent)
+        if agent is None:
+            raise RuntimeAdmissionError("unknown agent in phase_assignments")
+        return _spec_from_agent(
+            agent,
+            provider_override=phase_assignment.provider,
+            model_override=phase_assignment.model,
+            effort_override=phase_assignment.effort,
+        )
+
+    role_map = {(role.id, role.phase): role for role in roles}
+    role_entry = role_map.get((role_id, phase_name))
+    if role_entry is not None:
+        agent = catalog.get(role_entry.resolved_agent)
+        if agent is None:
+            raise RuntimeAdmissionError("unknown default agent for role phase")
+        return _spec_from_agent(agent)
+
+    if fallback_config is not None:
+        return runtime_spec_from_config(fallback_config)
+
+    raise RuntimeAdmissionError(f"no agent configured for {phase_key}")
+
+
 def resolve_task_runtime_spec(
     config: WorkerSettings,
     agents: tuple[AgentSettings, ...],
     assignment: CoderAssignmentOutput,
 ) -> RuntimeSpec:
     """Resolve dev.code phase_assignments from persisted task metadata against YAML agents."""
-    try:
-        metadata = json.loads(assignment.context.task.spec_json)
-    except (TypeError, ValueError):
-        raise RuntimeAdmissionError("invalid persisted task metadata") from None
-    if not isinstance(metadata, Mapping):
-        raise RuntimeAdmissionError("invalid persisted task metadata")
-    raw_assignments = metadata.get("phase_assignments")
-    if raw_assignments is None:
-        return runtime_spec_from_config(config)
-    if not isinstance(raw_assignments, Mapping):
-        raise RuntimeAdmissionError("invalid phase_assignments in task metadata")
-    raw_dev_code = raw_assignments.get("dev.code")
-    if raw_dev_code is None:
-        return runtime_spec_from_config(config)
-    try:
-        validated = validate_phase_assignments({"dev.code": raw_dev_code})
-    except BusinessRuleError:
-        raise RuntimeAdmissionError("invalid dev.code phase assignment") from None
-    phase_assignment = validated["dev.code"]
-    catalog = {agent.id: agent for agent in agents}
-    agent = catalog.get(phase_assignment.agent)
-    if agent is None:
-        raise RuntimeAdmissionError("unknown agent in phase_assignments")
-    if agent.enabled is not True:
-        raise RuntimeAdmissionError("disabled agent in phase_assignments")
-    provider = (
-        phase_assignment.provider
-        if phase_assignment.provider is not None
-        else agent.provider
+    return resolve_phase_runtime_spec(
+        spec_json=assignment.context.task.spec_json,
+        agents=agents,
+        phase_key="dev.code",
+        fallback_config=config,
     )
-    if agent.allowed_providers is not None:
-        if provider not in agent.allowed_providers:
-            raise RuntimeAdmissionError("provider override not in allowed_providers")
-    elif provider != agent.provider:
-        raise RuntimeAdmissionError("provider override not permitted")
-    model = (
-        phase_assignment.model
-        if phase_assignment.model is not None
-        else agent.resolved_model
-    )
-    if agent.allowed_models is not None:
-        if model not in agent.allowed_models:
-            raise RuntimeAdmissionError("model override not in allowed_models")
-    elif model != agent.resolved_model:
-        raise RuntimeAdmissionError("model override not permitted")
-    effort = (
-        phase_assignment.effort
-        if phase_assignment.effort is not None
-        else agent.resolved_effort
-    )
-    return RuntimeSpec(agent.runtime, provider, model, effort)
 
 
 def spec_allowed_by_agents(

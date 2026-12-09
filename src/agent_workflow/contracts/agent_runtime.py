@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, fields
 from typing import Self
 
 WIRE_VERSION = 1
+ALLOWED_AGENT_ROLES = frozenset(("dev", "tl-reviewer"))
 
 
 def _identifier(value: object) -> bool:
@@ -86,8 +87,8 @@ class ExecuteAgentRequest:
     def validate(self) -> None:
         _identity(self.version, self.dispatch_id, self.input_sha, self.spec)
         if not (
-            self.role == "dev"
-            and isinstance(self.role, str)
+            isinstance(self.role, str)
+            and self.role in ALLOWED_AGENT_ROLES
             and isinstance(self.prompt, str)
             and self.prompt.strip()
             and all(char.isprintable() or char in "\n\r\t" for char in self.prompt)
