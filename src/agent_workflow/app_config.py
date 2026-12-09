@@ -340,7 +340,10 @@ def resolve_controller_settings(
                 for item in config.roles
                 if (item.id, item.phase) == ("dev", "code")
             )
-            agent = next(item for item in config.agents if item.id == role.agent)
+            agent = next(
+                item for item in config.agents if item.id == role.resolved_agent
+            )
+            agent_credential = credentials[agent.credential]
             worker_app = github(identities[dispatch.worker_identity])
             worker = WorkerSettings(
                 repository=config.system.repository,
@@ -353,11 +356,13 @@ def resolve_controller_settings(
                 controller_github_app=controller,
                 runtime=agent.runtime,
                 provider=agent.provider,
-                model=agent.model,
-                effort=agent.effort,
+                model=agent.resolved_model,
+                effort=agent.resolved_effort,
                 trusted_git_image_id=config.trusted_git.image,
                 agent_runtime_image_id=agent.image,
-                codex_auth_volume=credentials[agent.credential].volume,
+                codex_auth_volume=agent_credential.volume or "",
+                agent_auth_env=agent_credential.env,
+                worktrees_root=dispatch.worktrees_root,
                 seccomp_profile=dispatch.seccomp_profile,
                 seccomp_sha256=dispatch.seccomp_sha256,
                 timeout_seconds=dispatch.timeout_seconds,

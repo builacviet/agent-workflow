@@ -122,7 +122,8 @@ def test_unsafe_yaml_rejected(text):
         (("credentials", 0, "value"), "inline-secret"),
         (("credentials", 2, "volume"), "techlead-review-poc_codex_auth"),
         (("credentials", 2, "volume"), "agent-workflow-codex-auth-x:/mount"),
-        (("credentials", 2, "purpose"), "other"),
+        (("credentials", 2, "purpose"), "INVALID_PURPOSE"),
+        (("credentials", 2, "purpose"), None),
         (("trusted_git", "image"), "latest"),
         (("agents", 0, "image"), "sha256:" + "A" * 64),
         (("agents", 0, "credential"), "worker-key"),
@@ -747,3 +748,191 @@ def test_fixture_image_is_not_a_production_yaml_setting(document):
     document["agents"][0]["runtime_image"] = "fixture:tag"
     with pytest.raises(ConfigurationError):
         load(document)
+
+
+def _posix_selected_env(monkeypatch):
+    monkeypatch.setattr(Path, "is_file", lambda self: str(self).endswith(".pem"))
+    return {
+        "PG_RUNTIME_DSN": "postgresql+psycopg://user:synthetic@127.0.0.1/config_test",
+        "EXAMPLE_CONTROLLER_KEY_FILE": "/run/secrets/controller.pem",
+        "EXAMPLE_WORKER_KEY_FILE": "/run/secrets/worker.pem",
+    }
+
+
+def test_ac01_plug_n_play_agent_settings_and_allowlists(document, monkeypatch):
+    from agent_workflow.app_config import resolve_controller_settings
+
+    selected_environment = _posix_selected_env(monkeypatch)
+    agent = document["agents"][0]
+    del agent["model"]
+    agent.pop("effort", None)
+    agent["enabled"] = True
+    agent["default_model"] = "gpt-5.4"
+    agent["default_effort"] = "high"
+    agent["allowed_models"] = ["gpt-5.4", "gpt-5.3-codex"]
+    agent["allowed_providers"] = ["openai"]
+
+    # Disabled unselected catalog agent is allowed.
+    disabled = copy.deepcopy(agent)
+    disabled.update(id="claude-code", runtime="claude", enabled=False)
+    document["agents"].append(disabled)
+
+    cfg = load(document)
+    assert cfg.agents[0].resolved_model == "gpt-5.4"
+    assert cfg.agents[0].resolved_effort == "high"
+    assert cfg.agents[0].allowed_models == ("gpt-5.4", "gpt-5.3-codex")
+    assert cfg.agents[0].allowed_providers == ("openai",)
+    assert cfg.agents[1].enabled is False
+
+    resolved = resolve_controller_settings(
+        cfg, mode="dispatch", environ=selected_environment
+    )
+    assert resolved.worker is not None
+    assert resolved.worker.model == "gpt-5.4"
+    assert resolved.worker.effort == "high"
+
+    # Selected agent disabled -> fail closed.
+    bad_disabled = copy.deepcopy(document)
+    bad_disabled["agents"][0]["enabled"] = False
+    with pytest.raises(ConfigurationError):
+        load(bad_disabled)
+
+    # Missing both model and default_model -> fail closed.
+    missing_model = copy.deepcopy(document)
+    del missing_model["agents"][0]["default_model"]
+    with pytest.raises(ConfigurationError):
+        load(missing_model)
+
+    # Conflicting model and default_model -> fail closed.
+    conflict_model = copy.deepcopy(document)
+    conflict_model["agents"][0]["model"] = "other-model"
+    with pytest.raises(ConfigurationError):
+        load(conflict_model)
+
+    # Model outside allowed_models -> fail closed.
+    bad_allow_model = copy.deepcopy(document)
+    bad_allow_model["agents"][0]["allowed_models"] = ["gpt-5.3-codex"]
+    with pytest.raises(ConfigurationError):
+        load(bad_allow_model)
+
+    # Provider outside allowed_providers -> fail closed.
+    bad_allow_provider = copy.deepcopy(document)
+    bad_allow_provider["agents"][0]["allowed_providers"] = ["anthropic"]
+    with pytest.raises(ConfigurationError):
+        load(bad_allow_provider)
+
+
+def test_ac02_generalized_agent_auth_credentials(document, monkeypatch):
+    from agent_workflow.app_config import resolve_controller_settings
+
+    selected_environment = _posix_selected_env(monkeypatch)
+    # Generalized volume + purpose slug.
+    doc_vol = copy.deepcopy(document)
+    doc_vol["credentials"][2]["volume"] = "agent-workflow-claude-auth-main"
+    doc_vol["credentials"][2]["purpose"] = "claude-auth"
+    assert load(doc_vol).credentials[2].purpose == "claude-auth"
+
+    # Env-var based agent-auth (API_KEY / TOKEN / AUTH_FILE).
+    for env_name, purpose in (
+        ("ANTHROPIC_API_KEY", "claude-auth"),
+        ("ANTIGRAVITY_TOKEN", "antigravity-auth"),
+        ("OPENCODE_AUTH_FILE", "opencode-auth"),
+    ):
+        doc_env = copy.deepcopy(document)
+        doc_env["credentials"][2] = {
+            "id": doc_env["credentials"][2]["id"],
+            "kind": "agent-auth",
+            "env": env_name,
+            "purpose": purpose,
+        }
+        cfg = load(doc_env)
+        assert cfg.credentials[2].env == env_name
+        assert cfg.credentials[2].volume is None
+        resolved = resolve_controller_settings(
+            cfg, mode="dispatch", environ=selected_environment
+        )
+        assert resolved.worker is not None
+        assert resolved.worker.agent_auth_env == env_name
+        assert resolved.worker.codex_auth_volume == ""
+
+    # Both volume and env set -> fail closed.
+    both = copy.deepcopy(document)
+    both["credentials"][2]["env"] = "OPENAI_API_KEY"
+    with pytest.raises(ConfigurationError):
+        load(both)
+
+    # Neither volume nor env set -> fail closed.
+    neither = copy.deepcopy(document)
+    del neither["credentials"][2]["volume"]
+    with pytest.raises(ConfigurationError):
+        load(neither)
+
+    # Invalid env suffix -> fail closed.
+    bad_env = copy.deepcopy(document)
+    bad_env["credentials"][2] = {
+        "id": bad_env["credentials"][2]["id"],
+        "kind": "agent-auth",
+        "env": "OPENAI_SECRET",
+        "purpose": "codex-auth",
+    }
+    with pytest.raises(ConfigurationError):
+        load(bad_env)
+
+
+def test_ac03_role_default_agent_and_worktrees_root(document, monkeypatch):
+    from agent_workflow.app_config import resolve_controller_settings
+
+    selected_environment = _posix_selected_env(monkeypatch)
+    # default_agent alias on RoleSettings + worktrees_root allowing empty/omitted tasks.
+    doc = copy.deepcopy(document)
+    agent_id = doc["roles"][0].pop("agent")
+    doc["roles"][0]["default_agent"] = agent_id
+    doc["dispatch"]["worktrees_root"] = "/srv/worktrees"
+    del doc["dispatch"]["tasks"]
+    cfg = load(doc)
+    assert cfg.roles[0].resolved_agent == agent_id
+    assert cfg.dispatch.worktrees_root == "/srv/worktrees"
+    assert cfg.dispatch.tasks == ()
+
+    resolved = resolve_controller_settings(
+        cfg, mode="dispatch", environ=selected_environment
+    )
+    assert resolved.worker is not None
+    assert resolved.worker.worktrees_root == "/srv/worktrees"
+    assert dict(resolved.worker.tasks) == {}
+
+    # Empty list tasks also allowed with worktrees_root.
+    doc["dispatch"]["tasks"] = []
+    assert load(doc).dispatch.tasks == ()
+
+    # Relative worktrees_root rejected.
+    bad_root = copy.deepcopy(doc)
+    bad_root["dispatch"]["worktrees_root"] = "relative/worktrees"
+    with pytest.raises(ConfigurationError):
+        load(bad_root)
+
+    # Neither agent nor default_agent -> rejected.
+    no_agent = copy.deepcopy(doc)
+    del no_agent["roles"][0]["default_agent"]
+    with pytest.raises(ConfigurationError):
+        load(no_agent)
+
+    # Conflicting agent and default_agent -> rejected.
+    conflict_agent = copy.deepcopy(doc)
+    conflict_agent["roles"][0]["agent"] = "other-agent"
+    with pytest.raises(ConfigurationError):
+        load(conflict_agent)
+
+    # Unselected role referencing unknown agent -> rejected in dispatch mode.
+    missing_ref = copy.deepcopy(doc)
+    missing_ref["roles"].append(
+        {
+            "id": "tl",
+            "phase": "review",
+            "default_agent": "nonexistent-agent",
+            "role_instructions": "docs/review-policy.md",
+            "phase_instructions": "docs/tasks/TASK-001.md",
+        }
+    )
+    with pytest.raises(ConfigurationError):
+        load(missing_ref)

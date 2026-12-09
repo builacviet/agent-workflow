@@ -6,17 +6,25 @@ Dependencies: Application task backlog DTOs, PostgreSQL models, and SQLAlchemy S
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agent_workflow.application.exceptions import CorruptedPersistenceDataError
 from agent_workflow.application.task.backlog_dtos import TaskSummary
+from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import WorkflowStatus
+from agent_workflow.domain.task.backlog import (
+    PhaseAssignment,
+    validate_phase_assignments,
+)
 from agent_workflow.infrastructure.database.models import Task, TaskDependency
 
 
-def _parse_summary_metadata(metadata_text: str) -> tuple[str, str, tuple[str, ...]]:
+def _parse_summary_metadata(
+    metadata_text: str,
+) -> tuple[str, str, tuple[str, ...], Mapping[str, PhaseAssignment]]:
     try:
         metadata = json.loads(metadata_text)
         if not isinstance(metadata, dict):
@@ -24,16 +32,19 @@ def _parse_summary_metadata(metadata_text: str) -> tuple[str, str, tuple[str, ..
         title = metadata["title"]
         risk_level = metadata.get("risk_level", "")
         allowed_write_paths = metadata.get("allowed_write_paths", [])
+        raw_phase_assignments = metadata.get("phase_assignments", {})
         if (
             not isinstance(title, str)
             or not isinstance(risk_level, str)
             or not isinstance(allowed_write_paths, list)
             or not all(isinstance(path, str) for path in allowed_write_paths)
+            or not isinstance(raw_phase_assignments, dict)
         ):
             raise TypeError
-    except (KeyError, TypeError, ValueError, RecursionError):
+        phase_assignments = validate_phase_assignments(raw_phase_assignments)
+    except (KeyError, TypeError, ValueError, RecursionError, BusinessRuleError):
         raise CorruptedPersistenceDataError("invalid persisted task metadata") from None
-    return title, risk_level, tuple(allowed_write_paths)
+    return title, risk_level, tuple(allowed_write_paths), phase_assignments
 
 
 class PostgresTaskBacklogReader:
@@ -86,8 +97,8 @@ class PostgresTaskBacklogReader:
 
         summaries: list[TaskSummary] = []
         for row in rows:
-            title, risk_level, allowed_write_paths = _parse_summary_metadata(
-                row.metadata_text
+            title, risk_level, allowed_write_paths, phase_assignments = (
+                _parse_summary_metadata(row.metadata_text)
             )
             depends_on = tuple(deps_by_task.get(row.task_id, ()))
             dependencies_met = all(
@@ -111,6 +122,7 @@ class PostgresTaskBacklogReader:
                     allowed_write_paths=allowed_write_paths,
                     created_at=row.created_at,
                     updated_at=row.updated_at,
+                    phase_assignments=phase_assignments,
                 )
             )
         return tuple(summaries)

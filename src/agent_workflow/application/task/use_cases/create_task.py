@@ -27,6 +27,7 @@ from agent_workflow.domain.task.backlog import (
     validate_nonblank_str,
     validate_optional_base_sha,
     validate_parent_task_id,
+    validate_phase_assignments,
     validate_priority,
     validate_repo_relative_paths,
     validate_repository_and_effort,
@@ -86,6 +87,7 @@ class CreateTaskUseCase:
         priority = validate_priority(request.priority)
         branch = validate_branch(request.branch)
         base_sha = validate_optional_base_sha(request.base_sha)
+        phase_assignments = validate_phase_assignments(request.phase_assignments)
 
         if request.authorize:
             validate_authorization_contract(
@@ -159,6 +161,7 @@ class CreateTaskUseCase:
                 status=status,
                 created_at=now,
                 updated_at=now,
+                phase_assignments=phase_assignments,
             )
             self._repository.create(record, event_action, now)
             dep_statuses = (
@@ -185,4 +188,5 @@ class CreateTaskUseCase:
             allowed_write_paths=record.allowed_write_paths,
             created_at=record.created_at,
             updated_at=record.updated_at,
+            phase_assignments=record.phase_assignments,
         )

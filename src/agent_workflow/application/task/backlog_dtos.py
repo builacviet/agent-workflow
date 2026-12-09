@@ -5,10 +5,15 @@ Dependencies: Standard library dataclasses and Domain workflow states.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Final
 
 from agent_workflow.domain.states import WorkflowStatus
+from agent_workflow.domain.task.backlog import PhaseAssignment
+
+_EMPTY_PHASE_ASSIGNMENTS: Final[Mapping[str, PhaseAssignment]] = MappingProxyType({})
 
 
 class _UnsetType:
@@ -37,6 +42,9 @@ class CreateTaskInput:
     branch: str | None = None
     base_sha: str | None = None
     authorize: bool = False
+    phase_assignments: Mapping[str, PhaseAssignment | Mapping[str, object]] | None = (
+        None
+    )
 
 
 @dataclass(frozen=True)
@@ -56,6 +64,9 @@ class UpdateTaskInput:
     branch: str | None | _UnsetType = UNSET
     base_sha: str | None | _UnsetType = UNSET
     authorize: bool = False
+    phase_assignments: (
+        Mapping[str, PhaseAssignment | Mapping[str, object]] | None | _UnsetType
+    ) = UNSET
 
 
 @dataclass(frozen=True)
@@ -86,6 +97,9 @@ class TaskBacklogRecord:
     created_at: float
     updated_at: float
     synthetic: bool = False
+    phase_assignments: Mapping[str, PhaseAssignment] = field(
+        default_factory=lambda: _EMPTY_PHASE_ASSIGNMENTS
+    )
 
 
 @dataclass(frozen=True)
@@ -105,3 +119,6 @@ class TaskSummary:
     allowed_write_paths: tuple[str, ...]
     created_at: float
     updated_at: float
+    phase_assignments: Mapping[str, PhaseAssignment] = field(
+        default_factory=lambda: _EMPTY_PHASE_ASSIGNMENTS
+    )

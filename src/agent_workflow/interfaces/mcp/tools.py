@@ -56,6 +56,7 @@ from agent_workflow.interfaces.mcp.security import (
     authorize_context,
     authorize_techlead,
 )
+from agent_workflow.interfaces.mcp.task_request import PhaseAssignment
 from agent_workflow.interfaces.review_assignment_response import (
     coder_assignment_response,
     review_context_response,
@@ -99,6 +100,15 @@ def _task_summary_response(summary: TaskSummary) -> dict:
         "depends_on": list(summary.depends_on),
         "dependencies_met": summary.dependencies_met,
         "allowed_write_paths": list(summary.allowed_write_paths),
+        "phase_assignments": {
+            key: {
+                "agent": value.agent,
+                "provider": value.provider,
+                "model": value.model,
+                "effort": value.effort,
+            }
+            for key, value in summary.phase_assignments.items()
+        },
         "created_at": summary.created_at,
         "updated_at": summary.updated_at,
     }
@@ -237,6 +247,7 @@ def register_tools(
         branch: str | None = None,
         base_sha: str | None = None,
         authorize: bool = False,
+        phase_assignments: dict[str, PhaseAssignment] | None = None,
     ) -> dict:
         """Authenticated mutation: create a DRAFT or immediately authorized task in PostgreSQL."""
         authorize_context(ctx)
@@ -262,6 +273,11 @@ def register_tools(
             branch=branch,
             base_sha=base_sha,
             authorize=authorize,
+            phase_assignments=(
+                {key: item.to_domain() for key, item in phase_assignments.items()}
+                if phase_assignments is not None
+                else None
+            ),
         )
         with task_backlog_writes_provider() as (create_uc, _):
             return _task_summary_response(create_uc.execute(request))
@@ -284,6 +300,7 @@ def register_tools(
         branch: str | None = None,
         base_sha: str | None = None,
         authorize: bool = False,
+        phase_assignments: dict[str, PhaseAssignment] | None = None,
     ) -> dict:
         """Authenticated mutation: update a DRAFT task and optionally authorize it to AWAITING_HANDOFF."""
         authorize_context(ctx)
@@ -311,6 +328,11 @@ def register_tools(
             branch=UNSET if branch is None else branch,
             base_sha=UNSET if base_sha is None else base_sha,
             authorize=authorize,
+            phase_assignments=(
+                UNSET
+                if phase_assignments is None
+                else {key: item.to_domain() for key, item in phase_assignments.items()}
+            ),
         )
         with task_backlog_writes_provider() as (_, update_uc):
             return _task_summary_response(update_uc.execute(request))
