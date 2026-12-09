@@ -24,7 +24,7 @@ from agent_workflow.interfaces.cli.controller_config import (
 
 @dataclass(frozen=True, slots=True)
 class DispatchRunRequest:
-    task_ids: frozenset[str]
+    task_ids: frozenset[str] | None
     timeout_seconds: int
 
 
@@ -51,26 +51,35 @@ def run_dispatch_pass(
         raise InvalidApplicationRequestError("typed dispatch settings required")
     validate_pg_runtime_dsn(config.app_config.pg_runtime_dsn)
     worker = config.worker
-    if (
-        not isinstance(worker.tasks, Mapping)
-        or not worker.tasks
-        or any(
+    if not isinstance(worker.tasks, Mapping):
+        raise InvalidApplicationRequestError("explicit task mapping required")
+    if worker.tasks:
+        if any(
             not isinstance(key, str)
             or not key.strip()
             or not isinstance(task, WorkerTaskSettings)
             for key, task in worker.tasks.items()
+        ):
+            raise InvalidApplicationRequestError("explicit task mapping required")
+        task_ids: frozenset[str] | None = frozenset(worker.tasks)
+    elif isinstance(worker.worktrees_root, str) and worker.worktrees_root.strip():
+        task_ids = None
+    else:
+        raise InvalidApplicationRequestError(
+            "explicit task mapping or worktrees_root required"
         )
-    ):
-        raise InvalidApplicationRequestError("explicit task mapping required")
     if (
         type(worker.timeout_seconds) is not int
         or not 60 <= worker.timeout_seconds <= 3600
     ):
         raise InvalidApplicationRequestError("invalid dispatch timeout")
-    request = DispatchRunRequest(frozenset(worker.tasks), worker.timeout_seconds)
+    request = DispatchRunRequest(task_ids, worker.timeout_seconds)
 
     with compose(config) as use_case:
-        completed = use_case.execute(set(request.task_ids), request.timeout_seconds)
+        completed = use_case.execute(
+            None if request.task_ids is None else set(request.task_ids),
+            request.timeout_seconds,
+        )
     return DispatchRunResponse(worker_completed=completed)
 
 

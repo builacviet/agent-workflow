@@ -71,7 +71,11 @@ def create_runtime_adapters(
     )
     return RuntimeAdapters(
         engine=DockerRuntime(
-            config, sandbox=sandbox, dispatch=dispatch, leadership_guard=guard
+            config,
+            sandbox=sandbox,
+            dispatch=dispatch,
+            leadership_guard=guard,
+            allowed_agents=app_config.agents,
         ),
         workspace=RuntimeWorkspace(config),
     )

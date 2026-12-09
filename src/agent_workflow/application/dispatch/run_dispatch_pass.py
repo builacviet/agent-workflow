@@ -58,7 +58,7 @@ class RunDispatchPassUseCase:
         self._assignment = assignment
         self._agent_execution = agent_execution
 
-    def execute(self, task_ids: set[str], timeout: int = 1800) -> bool:
+    def execute(self, task_ids: set[str] | None, timeout: int = 1800) -> bool:
         """Attempt one claim and give the Worker a guard for its own effects."""
         leadership = self._leadership
 
@@ -90,9 +90,8 @@ class RunDispatchPassUseCase:
                         claimed_input_sha=claim.input_sha,
                     )
                     if (
-                        claim.task_id not in task_ids
-                        or context.get("task_id") != claim.task_id
-                    ):
+                        task_ids is not None and claim.task_id not in task_ids
+                    ) or context.get("task_id") != claim.task_id:
                         raise RuntimeContractError(
                             "dispatch outside exact task allowlist"
                         )

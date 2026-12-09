@@ -11,6 +11,7 @@ from agent_workflow.domain.task.backlog import (
     validate_no_parent_cycle,
     validate_optional_base_sha,
     validate_parent_task_id,
+    validate_phase_assignments,
     validate_priority,
     validate_repo_relative_paths,
 )
@@ -114,3 +115,14 @@ def test_authorization_contract_requires_branch_base_sha_ac_dod_context_paths():
             require_verified_effort=True,
             context_paths=("src/agent_workflow/domain/states.py",),
         )
+
+
+def test_phase_key_enforces_strict_name_dot_name():
+    valid = validate_phase_assignments(
+        {"dev.code": {"agent": "codex-dev"}, "dev-1.code-2": {"agent": "codex-dev"}}
+    )
+    assert set(valid) == {"dev.code", "dev-1.code-2"}
+
+    for bad_key in ("dev-.code", "dev.code-", "dev--1.code", "dev.code--2", "dev"):
+        with pytest.raises(BusinessRuleError, match="phase_assignments key"):
+            validate_phase_assignments({bad_key: {"agent": "codex-dev"}})

@@ -20,6 +20,7 @@ _MAX_ACTIONS_RUNS = 2_000
 _MAX_ACTIONS_JOBS = 2_000
 _REQUIRED_WORKFLOW = ".github/workflows/v1-ci.yml"
 _REQUIRED_JOB = "Python tests"
+_ALLOWED_EVENTS = frozenset({"push", "pull_request"})
 
 
 class ControllerChecksClient:
@@ -116,7 +117,7 @@ class ControllerChecksClient:
             check_by_id[check_id] = check
 
         runs = self._pages(
-            f"/repos/{repository}/actions/runs?head_sha={sha}&event=push",
+            f"/repos/{repository}/actions/runs?head_sha={sha}",
             "workflow_runs",
             _MAX_ACTIONS_RUNS,
         )
@@ -124,6 +125,9 @@ class ControllerChecksClient:
         seen_jobs: set[int] = set()
         for run in runs:
             if run.get("path") != _REQUIRED_WORKFLOW:
+                continue
+            run_event = run.get("event")
+            if run_event not in _ALLOWED_EVENTS:
                 continue
             run_id, suite, attempt = (
                 run.get("id"),
@@ -138,14 +142,13 @@ class ControllerChecksClient:
                 or suite <= 0
                 or type(attempt) is not int
                 or attempt <= 0
-                or run.get("event") != "push"
                 or run.get("head_sha") != sha
                 or run.get("name") != "V1 CI"
                 or not isinstance(repo, Mapping)
                 or repo.get("full_name") != repository
                 or run.get("status") != GitHubRunStatus.COMPLETED
             ):
-                raise OSError("trusted push workflow provenance unavailable")
+                raise OSError("trusted workflow provenance unavailable")
 
             jobs = self._pages(
                 f"/repos/{repository}/actions/runs/{run_id}/jobs?filter=all",
@@ -210,7 +213,7 @@ class ControllerChecksClient:
                 verified.append(
                     {
                         **check,
-                        "event": "push",
+                        "event": run_event,
                         "workflow_path": _REQUIRED_WORKFLOW,
                         "workflow_run_id": run_id,
                         "run_attempt": job_attempt,

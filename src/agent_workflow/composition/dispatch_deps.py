@@ -44,6 +44,7 @@ from agent_workflow.infrastructure.postgres_leadership import (
 from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
 from agent_workflow.infrastructure.runtime.registry import (
     RuntimeRegistry,
+    resolve_task_runtime_spec,
     runtime_spec_from_config,
 )
 from agent_workflow.infrastructure.runtime.worker_config import (
@@ -135,6 +136,7 @@ def create_dispatch_use_case(
             app_config=app_config,
         ),
         runtime_spec=partial(runtime_spec_from_config, config),
+        task_runtime_spec=partial(resolve_task_runtime_spec, config, app_config.agents),
         registry=registry,
         assignment_payload=worker_assignment_payload,
         dispatch=dispatch,

@@ -3,6 +3,8 @@ Responsibility: Register runtime adapters and validate plans and launch evidence
 Dependencies: Application runtime contracts and the built-in Codex adapter.
 """
 
+import json
+from collections.abc import Mapping
 from dataclasses import replace
 
 from agent_workflow.application.exceptions import (
@@ -17,6 +19,12 @@ from agent_workflow.application.runtime.dtos import (
     WorkerResult,
 )
 from agent_workflow.application.runtime.ports import IAgentRuntimePlugin
+from agent_workflow.application.task.use_cases.get_coder_assignment import (
+    CoderAssignmentOutput,
+)
+from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.domain.task.backlog import validate_phase_assignments
+from agent_workflow.infrastructure.config.controller_settings import AgentSettings
 from agent_workflow.infrastructure.config.resolved_controller import WorkerSettings
 from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
 
@@ -24,6 +32,91 @@ from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
 def runtime_spec_from_config(config: WorkerSettings) -> RuntimeSpec:
     """Resolve the current operator selection without executing an adapter."""
     return RuntimeSpec(config.runtime, config.provider, config.model, config.effort)
+
+
+def resolve_task_runtime_spec(
+    config: WorkerSettings,
+    agents: tuple[AgentSettings, ...],
+    assignment: CoderAssignmentOutput,
+) -> RuntimeSpec:
+    """Resolve dev.code phase_assignments from persisted task metadata against YAML agents."""
+    try:
+        metadata = json.loads(assignment.context.task.spec_json)
+    except (TypeError, ValueError):
+        raise RuntimeAdmissionError("invalid persisted task metadata") from None
+    if not isinstance(metadata, Mapping):
+        raise RuntimeAdmissionError("invalid persisted task metadata")
+    raw_assignments = metadata.get("phase_assignments")
+    if raw_assignments is None:
+        return runtime_spec_from_config(config)
+    if not isinstance(raw_assignments, Mapping):
+        raise RuntimeAdmissionError("invalid phase_assignments in task metadata")
+    raw_dev_code = raw_assignments.get("dev.code")
+    if raw_dev_code is None:
+        return runtime_spec_from_config(config)
+    try:
+        validated = validate_phase_assignments({"dev.code": raw_dev_code})
+    except BusinessRuleError:
+        raise RuntimeAdmissionError("invalid dev.code phase assignment") from None
+    phase_assignment = validated["dev.code"]
+    catalog = {agent.id: agent for agent in agents}
+    agent = catalog.get(phase_assignment.agent)
+    if agent is None:
+        raise RuntimeAdmissionError("unknown agent in phase_assignments")
+    if agent.enabled is not True:
+        raise RuntimeAdmissionError("disabled agent in phase_assignments")
+    provider = (
+        phase_assignment.provider
+        if phase_assignment.provider is not None
+        else agent.provider
+    )
+    if agent.allowed_providers is not None:
+        if provider not in agent.allowed_providers:
+            raise RuntimeAdmissionError("provider override not in allowed_providers")
+    elif provider != agent.provider:
+        raise RuntimeAdmissionError("provider override not permitted")
+    model = (
+        phase_assignment.model
+        if phase_assignment.model is not None
+        else agent.resolved_model
+    )
+    if agent.allowed_models is not None:
+        if model not in agent.allowed_models:
+            raise RuntimeAdmissionError("model override not in allowed_models")
+    elif model != agent.resolved_model:
+        raise RuntimeAdmissionError("model override not permitted")
+    effort = (
+        phase_assignment.effort
+        if phase_assignment.effort is not None
+        else agent.resolved_effort
+    )
+    return RuntimeSpec(agent.runtime, provider, model, effort)
+
+
+def spec_allowed_by_agents(
+    config: WorkerSettings,
+    spec: RuntimeSpec,
+    agents: tuple[AgentSettings, ...],
+) -> bool:
+    """Return True if spec matches default config or an enabled YAML catalog agent."""
+    if spec == runtime_spec_from_config(config):
+        return True
+    for agent in agents:
+        if agent.enabled is not True or agent.runtime != spec.runtime:
+            continue
+        provider_ok = (
+            spec.provider in agent.allowed_providers
+            if agent.allowed_providers is not None
+            else spec.provider == agent.provider
+        )
+        model_ok = (
+            spec.model in agent.allowed_models
+            if agent.allowed_models is not None
+            else spec.model == agent.resolved_model
+        )
+        if provider_ok and model_ok:
+            return True
+    return False
 
 
 class RuntimeRegistry:

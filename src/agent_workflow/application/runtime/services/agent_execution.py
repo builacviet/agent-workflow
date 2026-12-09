@@ -71,12 +71,14 @@ class AgentExecutionService:
         handoff_provider: HandoffUseCaseProvider,
         require_ci_tracking: bool,
         ci: ICiTracking | None = None,
+        task_runtime_spec: Callable[[CoderAssignmentOutput], RuntimeSpec] | None = None,
     ) -> None:
         if type(require_ci_tracking) is not bool:
             raise InvalidApplicationRequestError("explicit boolean CI policy required")
         if (
             not callable(adapter_factory)
             or not callable(runtime_spec)
+            or (task_runtime_spec is not None and not callable(task_runtime_spec))
             or not callable(getattr(registry, "plan", None))
             or not callable(getattr(registry, "approved_image_id", None))
             or not callable(getattr(registry, "result", None))
@@ -90,6 +92,7 @@ class AgentExecutionService:
             )
         self._adapter_factory = adapter_factory
         self._runtime_spec = runtime_spec
+        self._task_runtime_spec = task_runtime_spec
         self._registry = registry
         self._assignment_payload = assignment_payload
         self._dispatch = dispatch
@@ -130,8 +133,13 @@ class AgentExecutionService:
             raise RuntimeContractError("CI tracking required but not configured")
         guard()
         check_deadline()
+        spec = (
+            self._task_runtime_spec(details)
+            if self._task_runtime_spec is not None
+            else self._runtime_spec()
+        )
         request = RuntimeRequest(
-            spec=self._runtime_spec(),
+            spec=spec,
             role="dev",
             phase="code",
             dispatch_id=claim.dispatch_id,
