@@ -20,6 +20,9 @@ if TYPE_CHECKING:
     from agent_workflow.application.dispatch.run_dispatch_pass import (
         RunDispatchPassUseCase,
     )
+    from agent_workflow.application.review.use_cases.run_review_pass import (
+        RunReviewPassUseCase,
+    )
 
 
 def compose_ci(
@@ -35,3 +38,10 @@ def compose_dispatch(
 ) -> AbstractContextManager[RunDispatchPassUseCase]:
     deps = import_module("agent_workflow.composition.dispatch_deps")
     return deps.compose_dispatch_execution(config)
+
+
+def compose_review(
+    config: ResolvedControllerSettings,
+) -> AbstractContextManager[RunReviewPassUseCase]:
+    deps = import_module("agent_workflow.composition.review_deps")
+    return deps.compose_review_execution(config)

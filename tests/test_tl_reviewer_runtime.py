@@ -1,0 +1,348 @@
+"""Unit tests for AC-02 (Plug-n-Play tl-reviewer runtime) and AC-04 (Ephemeral Docker reviewer)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from agent_workflow.application.exceptions import (
+    InvalidApplicationRequestError,
+    RuntimeAdmissionError,
+    RuntimeContractError,
+)
+from agent_workflow.application.review.bundle import ReviewExecutionRequest
+from agent_workflow.application.runtime.dtos import RuntimeSpec
+from agent_workflow.contracts.agent_runtime import (
+    WIRE_VERSION,
+    AgentSpec,
+    ExecuteAgentRequest,
+    decode_request,
+    encode_request,
+)
+from agent_workflow.infrastructure.config.controller_settings import (
+    AgentSettings,
+    CredentialSettings,
+    RoleSettings,
+)
+from agent_workflow.infrastructure.review.docker_reviewer import (
+    CONTAINER_BUNDLE_PATH,
+    EphemeralDockerReviewExecutor,
+)
+from agent_workflow.infrastructure.runtime.registry import resolve_phase_runtime_spec
+
+REVIEWER_IMAGE = "sha256:" + "a" * 64
+OTHER_IMAGE = "sha256:" + "b" * 64
+
+
+def _agent(
+    agent_id: str,
+    *,
+    runtime: str = "claude",
+    provider: str = "anthropic",
+    model: str = "claude-sonnet-4-6",
+    effort: str | None = "high",
+    enabled: bool = True,
+    allowed_models: tuple[str, ...] | None = None,
+    allowed_providers: tuple[str, ...] | None = None,
+    image: str = REVIEWER_IMAGE,
+    credential: str = "reviewer-auth",
+) -> AgentSettings:
+    return AgentSettings(
+        id=agent_id,
+        identity_ref="reviewer-id",
+        runtime=runtime,
+        provider=provider,
+        model=model,
+        effort=effort,
+        enabled=enabled,
+        allowed_models=allowed_models,
+        allowed_providers=allowed_providers,
+        image=image,
+        credential=credential,
+    )
+
+
+def _reviewer_role(agent_id: str = "claude-reviewer") -> RoleSettings:
+    return RoleSettings(
+        id="tl-reviewer",
+        phase="review",
+        default_agent=agent_id,
+        role_instructions="docs/roles/team-lead.md",
+        phase_instructions="docs/review-policy.md",
+    )
+
+
+def test_execute_agent_request_accepts_dev_and_tl_reviewer_only():
+    spec = AgentSpec("claude", "anthropic", "claude-sonnet-4-6", "high")
+    for role in ("dev", "tl-reviewer"):
+        req = ExecuteAgentRequest(
+            version=WIRE_VERSION,
+            dispatch_id="a" * 32,
+            input_sha="b" * 40,
+            spec=spec,
+            role=role,
+            prompt="Review bundle",
+            deadline=123456.0,
+        )
+        decoded = decode_request(encode_request(req))
+        assert decoded.role == role
+
+    with pytest.raises(ValueError, match="invalid agent request"):
+        ExecuteAgentRequest(
+            version=WIRE_VERSION,
+            dispatch_id="a" * 32,
+            input_sha="b" * 40,
+            spec=spec,
+            role="admin",
+            prompt="Review bundle",
+            deadline=123456.0,
+        )
+
+
+def test_resolve_phase_runtime_spec_uses_task_override_or_role_default():
+    claude = _agent(
+        "claude-reviewer",
+        runtime="claude",
+        provider="anthropic",
+        model="claude-sonnet-4-6",
+        allowed_providers=("anthropic", "vertex"),
+        allowed_models=("claude-sonnet-4-6", "claude-opus-4-6"),
+    )
+    gemini = _agent(
+        "gemini-reviewer",
+        runtime="gemini",
+        provider="google",
+        model="gemini-2.5-pro",
+        image=OTHER_IMAGE,
+    )
+    roles = (_reviewer_role("claude-reviewer"),)
+
+    # Explicit phase_assignments["tl-reviewer.review"] override
+    spec_override = resolve_phase_runtime_spec(
+        spec_json=json.dumps(
+            {
+                "phase_assignments": {
+                    "tl-reviewer.review": {
+                        "agent": "claude-reviewer",
+                        "provider": "vertex",
+                        "model": "claude-opus-4-6",
+                        "effort": "high",
+                    }
+                }
+            }
+        ),
+        agents=(claude, gemini),
+        roles=roles,
+        phase_key="tl-reviewer.review",
+    )
+    assert spec_override == RuntimeSpec(
+        runtime="claude",
+        provider="vertex",
+        model="claude-opus-4-6",
+        effort="high",
+    )
+
+    # Fallback to (tl-reviewer, review) default agent when phase_assignments absent
+    spec_default = resolve_phase_runtime_spec(
+        spec_json=json.dumps({"title": "No overrides"}),
+        agents=(claude, gemini),
+        roles=roles,
+        phase_key="tl-reviewer.review",
+    )
+    assert spec_default == RuntimeSpec(
+        runtime="claude",
+        provider="anthropic",
+        model="claude-sonnet-4-6",
+        effort="high",
+    )
+
+
+def test_resolve_phase_runtime_spec_fails_closed_on_disabled_or_disallowed():
+    disabled = _agent("disabled-reviewer", enabled=False)
+    restricted = _agent(
+        "restricted-reviewer",
+        allowed_providers=("anthropic",),
+        allowed_models=("claude-sonnet-4-6",),
+    )
+
+    with pytest.raises(RuntimeAdmissionError, match="disabled agent"):
+        resolve_phase_runtime_spec(
+            spec_json=json.dumps(
+                {
+                    "phase_assignments": {
+                        "tl-reviewer.review": {"agent": "disabled-reviewer"}
+                    }
+                }
+            ),
+            agents=(disabled,),
+            phase_key="tl-reviewer.review",
+        )
+
+    with pytest.raises(RuntimeAdmissionError, match="unknown agent"):
+        resolve_phase_runtime_spec(
+            spec_json=json.dumps(
+                {"phase_assignments": {"tl-reviewer.review": {"agent": "missing"}}}
+            ),
+            agents=(restricted,),
+            phase_key="tl-reviewer.review",
+        )
+
+    with pytest.raises(RuntimeAdmissionError, match="allowed_models"):
+        resolve_phase_runtime_spec(
+            spec_json=json.dumps(
+                {
+                    "phase_assignments": {
+                        "tl-reviewer.review": {
+                            "agent": "restricted-reviewer",
+                            "model": "unapproved-model",
+                        }
+                    }
+                }
+            ),
+            agents=(restricted,),
+            phase_key="tl-reviewer.review",
+        )
+
+    with pytest.raises(RuntimeAdmissionError, match="allowed_providers"):
+        resolve_phase_runtime_spec(
+            spec_json=json.dumps(
+                {
+                    "phase_assignments": {
+                        "tl-reviewer.review": {
+                            "agent": "restricted-reviewer",
+                            "provider": "openai",
+                        }
+                    }
+                }
+            ),
+            agents=(restricted,),
+            phase_key="tl-reviewer.review",
+        )
+
+    with pytest.raises(RuntimeAdmissionError, match="no agent configured"):
+        resolve_phase_runtime_spec(
+            spec_json=json.dumps({}),
+            agents=(restricted,),
+            roles=(),
+            phase_key="tl-reviewer.review",
+        )
+
+
+def test_ephemeral_docker_reviewer_mounts_ro_uses_rm_and_no_github_or_db_creds(
+    tmp_path: Path,
+):
+    bundle = tmp_path / "review_bundle.json"
+    bundle.write_text('{"task": {}}', encoding="utf-8")
+
+    agent = _agent("claude-reviewer", credential="claude-key")
+    agent_cred = CredentialSettings(
+        id="claude-key",
+        kind="agent-auth",
+        env="ANTHROPIC_API_KEY",
+        purpose="reviewer",
+    )
+
+    captured: dict[str, object] = {}
+
+    def fake_runner(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["stdin"] = kwargs["input"]
+        return subprocess.CompletedProcess(
+            args=cmd,
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "verdict": "APPROVED",
+                    "summary": "All acceptance criteria satisfied.",
+                    "findings": [],
+                    "prior_resolutions": {},
+                }
+            ),
+            stderr="",
+        )
+
+    executor = EphemeralDockerReviewExecutor(
+        agents=(agent,),
+        credentials=(agent_cred,),
+        runner=fake_runner,
+        environ={
+            "ANTHROPIC_API_KEY": "test-key",
+            "PG_RUNTIME_DSN": "postgresql+psycopg://secret:secret@127.0.0.1/db",
+            "GITHUB_TOKEN": "ghp_secret",
+        },
+    )
+
+    payload = executor.execute(
+        ReviewExecutionRequest(
+            attempt_id="attempt-123",
+            task_id="SH-02B-3",
+            reviewed_head_sha="c" * 40,
+            review_round=1,
+            bundle_path=bundle,
+            runtime_spec=RuntimeSpec(
+                runtime="claude",
+                provider="anthropic",
+                model="claude-sonnet-4-6",
+                effort="high",
+            ),
+        )
+    )
+
+    assert payload.verdict == "APPROVED"
+    cmd = captured["cmd"]
+    assert isinstance(cmd, list)
+    assert "--rm" in cmd
+    assert "--read-only" in cmd
+    assert f"type=bind,src={bundle},dst={CONTAINER_BUNDLE_PATH},readonly" in cmd
+    joined = " ".join(cmd)
+    assert "PG_RUNTIME_DSN" not in joined
+    assert "GITHUB_TOKEN" not in joined
+    assert ".pem" not in joined
+
+    wire_req = decode_request(captured["stdin"])
+    assert wire_req.role == "tl-reviewer"
+    assert wire_req.input_sha == "c" * 40
+
+
+def test_ephemeral_docker_reviewer_fails_closed_on_nonzero_exit_or_bad_json(
+    tmp_path: Path,
+):
+    bundle = tmp_path / "review_bundle.json"
+    bundle.write_text("{}", encoding="utf-8")
+    agent = _agent("claude-reviewer")
+    req = ReviewExecutionRequest(
+        attempt_id="attempt-err",
+        task_id="SH-02B-3",
+        reviewed_head_sha="d" * 40,
+        review_round=1,
+        bundle_path=bundle,
+        runtime_spec=RuntimeSpec("claude", "anthropic", "claude-sonnet-4-6", "high"),
+    )
+
+    failing_executor = EphemeralDockerReviewExecutor(
+        agents=(agent,),
+        runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "boom"),
+    )
+    with pytest.raises(RuntimeContractError, match="exited with status 1"):
+        failing_executor.execute(req)
+
+    bad_json_executor = EphemeralDockerReviewExecutor(
+        agents=(agent,),
+        runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "not-json", ""),
+    )
+    with pytest.raises(RuntimeContractError, match="non-JSON"):
+        bad_json_executor.execute(req)
+
+    missing_req = ReviewExecutionRequest(
+        attempt_id="attempt-missing",
+        task_id="SH-02B-3",
+        reviewed_head_sha="d" * 40,
+        review_round=1,
+        bundle_path=tmp_path / "missing.json",
+        runtime_spec=RuntimeSpec("claude", "anthropic", "claude-sonnet-4-6", "high"),
+    )
+    with pytest.raises(InvalidApplicationRequestError, match="existing non-symlink"):
+        bad_json_executor.execute(missing_req)

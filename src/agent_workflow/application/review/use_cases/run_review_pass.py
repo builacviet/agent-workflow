@@ -1,0 +1,273 @@
+"""Layer: Application
+Responsibility: Orchestrate one autonomous TL review pass using injected ports.
+Dependencies: Application review/runtime contracts and Domain review policy.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import cast, get_args
+
+from agent_workflow.application.exceptions import InvalidApplicationRequestError
+from agent_workflow.application.review.bundle import (
+    IReviewBundleBuilder,
+    IReviewExecutor,
+    ReviewExecutionRequest,
+    ReviewVerdictPayload,
+)
+from agent_workflow.application.review.use_cases.claim_review import ClaimReviewUseCase
+from agent_workflow.application.review.use_cases.get_review_context import (
+    GetReviewContextInput,
+    GetReviewContextOutput,
+    GetReviewContextUseCase,
+)
+from agent_workflow.application.review.use_cases.list_review_queue import (
+    ListReviewQueueUseCase,
+)
+from agent_workflow.application.review.use_cases.submit_review import (
+    SubmitReviewUseCase,
+)
+from agent_workflow.application.review.use_cases.write_contracts import (
+    ClaimReviewInput,
+    FindingSeverity,
+    Resolution,
+    ReviewFinding,
+    ReviewSubmission,
+    SubmitReviewInput,
+)
+from agent_workflow.application.runtime.dtos import RuntimeSpec
+from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.domain.review.policy import verdict_allowed
+from agent_workflow.domain.states import WorkflowStatus
+
+_ALLOWED_VERDICTS: Mapping[str, WorkflowStatus] = {
+    WorkflowStatus.APPROVED.value: WorkflowStatus.APPROVED,
+    WorkflowStatus.CHANGES_REQUESTED.value: WorkflowStatus.CHANGES_REQUESTED,
+    WorkflowStatus.ESCALATED.value: WorkflowStatus.ESCALATED,
+}
+
+_FINDING_REQUIRED_KEYS = frozenset(
+    (
+        "finding_id",
+        "severity",
+        "acceptance_criterion",
+        "file_path",
+        "description",
+        "suggested_correction",
+        "required_verification",
+    )
+)
+_FINDING_ALLOWED_KEYS = _FINDING_REQUIRED_KEYS | {"line"}
+
+
+@dataclass(frozen=True)
+class RunReviewPassInput:
+    task_id: str | None = None
+    requested_effort: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.task_id is not None and (
+            not isinstance(self.task_id, str) or not self.task_id.strip()
+        ):
+            raise InvalidApplicationRequestError("task_id must be a non-blank string")
+        if self.requested_effort is not None and (
+            not isinstance(self.requested_effort, str)
+            or not self.requested_effort.strip()
+        ):
+            raise InvalidApplicationRequestError(
+                "requested_effort must be a non-blank string"
+            )
+
+
+@dataclass(frozen=True)
+class RunReviewPassOutput:
+    reviewed: bool
+    task_id: str | None = None
+    reviewed_head_sha: str | None = None
+    review_round: int | None = None
+    verdict: str | None = None
+    review_id: str | None = None
+    bundle_path: Path | None = None
+
+
+def _parse_finding(raw: object) -> ReviewFinding:
+    if isinstance(raw, ReviewFinding):
+        return raw
+    if not isinstance(raw, Mapping):
+        raise InvalidApplicationRequestError("each finding must be a mapping")
+    keys = set(raw)
+    if not _FINDING_REQUIRED_KEYS <= keys or not keys <= _FINDING_ALLOWED_KEYS:
+        raise InvalidApplicationRequestError("finding has missing or unsupported keys")
+    severity = raw["severity"]
+    if not isinstance(severity, str) or severity not in get_args(FindingSeverity):
+        raise InvalidApplicationRequestError("invalid finding severity")
+    line = raw.get("line")
+    if line is not None and (type(line) is not int or line < 1):
+        raise InvalidApplicationRequestError("finding line must be a positive integer")
+    return ReviewFinding(
+        finding_id=cast(str, raw["finding_id"]),
+        severity=cast(FindingSeverity, severity),
+        acceptance_criterion=cast(str, raw["acceptance_criterion"]),
+        file_path=cast(str, raw["file_path"]),
+        description=cast(str, raw["description"]),
+        suggested_correction=cast(str, raw["suggested_correction"]),
+        required_verification=cast(str, raw["required_verification"]),
+        line=line,
+    )
+
+
+def validate_verdict_payload(
+    payload: object,
+    *,
+    review_round: int,
+    prior_finding_ids: set[str],
+) -> tuple[WorkflowStatus, str, tuple[ReviewFinding, ...], dict[str, Resolution]]:
+    """Strictly validate reviewer output before persisting; fail closed on any anomaly."""
+    if not isinstance(payload, ReviewVerdictPayload):
+        raise InvalidApplicationRequestError("invalid reviewer verdict payload")
+
+    raw_verdict = payload.verdict
+    if isinstance(raw_verdict, WorkflowStatus):
+        raw_verdict = raw_verdict.value
+    if not isinstance(raw_verdict, str) or raw_verdict not in _ALLOWED_VERDICTS:
+        raise InvalidApplicationRequestError("invalid review verdict")
+    verdict = _ALLOWED_VERDICTS[raw_verdict]
+
+    if not isinstance(payload.summary, str) or not payload.summary.strip():
+        raise InvalidApplicationRequestError("review summary must be non-empty")
+    summary = payload.summary.strip()
+
+    if not isinstance(payload.findings, list | tuple):
+        raise InvalidApplicationRequestError("findings must be a list or tuple")
+    findings = tuple(_parse_finding(item) for item in payload.findings)
+
+    if not isinstance(payload.prior_resolutions, Mapping):
+        raise InvalidApplicationRequestError("prior_resolutions must be a mapping")
+    allowed_resolutions = set(get_args(Resolution))
+    resolutions: dict[str, Resolution] = {}
+    for key, value in payload.prior_resolutions.items():
+        if (
+            not isinstance(key, str)
+            or not key.strip()
+            or not isinstance(value, str)
+            or value not in allowed_resolutions
+        ):
+            raise InvalidApplicationRequestError("invalid prior resolution")
+        resolutions[key] = cast(Resolution, value)
+
+    verdict_allowed(
+        review_round,
+        verdict,
+        prior_finding_ids,
+        dict(resolutions),
+        [finding.finding_id for finding in findings],
+    )
+    return verdict, summary, findings, resolutions
+
+
+class RunReviewPassUseCase:
+    """Select one READY_IN_REVIEW task, stage evidence, run ephemeral reviewer, persist verdict."""
+
+    def __init__(
+        self,
+        *,
+        list_queue: ListReviewQueueUseCase,
+        get_context: GetReviewContextUseCase,
+        claim_review: ClaimReviewUseCase,
+        submit_review: SubmitReviewUseCase,
+        bundle_builder: IReviewBundleBuilder,
+        executor: IReviewExecutor,
+        resolve_runtime_spec: Callable[[GetReviewContextOutput], RuntimeSpec],
+        reviewer: str = "tl-reviewer",
+    ) -> None:
+        if not isinstance(reviewer, str) or not reviewer.strip():
+            raise InvalidApplicationRequestError("reviewer identity must be non-blank")
+        self._list_queue = list_queue
+        self._get_context = get_context
+        self._claim_review = claim_review
+        self._submit_review = submit_review
+        self._bundle_builder = bundle_builder
+        self._executor = executor
+        self._resolve_runtime_spec = resolve_runtime_spec
+        self._reviewer = reviewer
+
+    def execute(self, request: RunReviewPassInput | None = None) -> RunReviewPassOutput:
+        req = request if request is not None else RunReviewPassInput()
+        task_id = req.task_id
+        if task_id is None:
+            queue = self._list_queue.execute(req.requested_effort)
+            if not queue:
+                return RunReviewPassOutput(reviewed=False)
+            task_id = queue[0].task_id
+
+        context = self._get_context.execute(GetReviewContextInput(task_id=task_id))
+        head_sha = context.task.current_head_sha
+        if not isinstance(head_sha, str) or not head_sha.strip():
+            raise BusinessRuleError("task has no current_head_sha to review")
+
+        claim = self._claim_review.execute(
+            ClaimReviewInput(
+                task_id=task_id,
+                expected_head_sha=head_sha,
+                reviewer=self._reviewer,
+            )
+        )
+
+        staged = self._bundle_builder.build_and_stage(
+            attempt_id=claim.claim_token,
+            context=context,
+            head_sha=claim.reviewed_sha,
+            review_round=claim.review_round,
+        )
+
+        runtime_spec = self._resolve_runtime_spec(context)
+        payload = self._executor.execute(
+            ReviewExecutionRequest(
+                attempt_id=claim.claim_token,
+                task_id=task_id,
+                reviewed_head_sha=claim.reviewed_sha,
+                review_round=claim.review_round,
+                bundle_path=staged.bundle_path,
+                runtime_spec=runtime_spec,
+            )
+        )
+
+        prior_finding_ids = {
+            finding.finding_id
+            for previous in context.previous_reviews
+            for finding in previous.findings
+        }
+        verdict, summary, findings, resolutions = validate_verdict_payload(
+            payload,
+            review_round=claim.review_round,
+            prior_finding_ids=prior_finding_ids,
+        )
+
+        submission = ReviewSubmission(
+            task_id=task_id,
+            claim_token=claim.claim_token,
+            reviewed_head_sha=claim.reviewed_sha,
+            review_round=claim.review_round,
+            verdict=verdict,
+            summary=summary,
+            findings=findings,
+            prior_resolutions=resolutions,
+            requested_effort=context.task.requested_effort,
+            actual_effort=payload.actual_effort,
+            verification_evidence=payload.verification_evidence,
+        )
+        submitted = self._submit_review.execute(
+            SubmitReviewInput(submission=submission, reviewer=self._reviewer)
+        )
+
+        return RunReviewPassOutput(
+            reviewed=True,
+            task_id=task_id,
+            reviewed_head_sha=claim.reviewed_sha,
+            review_round=claim.review_round,
+            verdict=submitted.verdict,
+            review_id=submitted.review_id,
+            bundle_path=staged.bundle_path,
+        )
