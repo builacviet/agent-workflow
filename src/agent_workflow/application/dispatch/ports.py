@@ -42,7 +42,11 @@ class IDispatchLeadership(Protocol):
 
 class IDispatchRepository(Protocol):
     def claim(
-        self, task_ids: set[str], timeout: int, *, track_pre_launch: bool
+        self,
+        task_ids: set[str] | None,
+        timeout: int,
+        *,
+        track_pre_launch: bool = False,
     ) -> DispatchClaim | None: ...
 
     def finish(self, dispatch_id: str, sha: str) -> None: ...

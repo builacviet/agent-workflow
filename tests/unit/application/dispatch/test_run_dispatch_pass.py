@@ -94,6 +94,23 @@ def test_success_fences_each_effect_and_cleans_up_before_release(ports):
     ]
 
 
+def test_dynamic_db_mode_accepts_none_task_ids_and_validates_assignment_task_id(ports):
+    assert use_case(ports).execute(None, 60)
+    ports.dispatch.claim.assert_called_once_with(None, 60, track_pre_launch=True)
+    ports.assignment.get_coder_assignment.assert_called_once_with("T")
+    ports.dispatch.finish.assert_called_once_with("pass", HEAD)
+
+
+def test_dynamic_db_mode_blocks_mismatched_assignment_task_id(ports):
+    ports.assignment.get_coder_assignment.return_value["task_id"] = "OTHER"
+    with pytest.raises(
+        RuntimeContractError, match="dispatch outside exact task allowlist"
+    ):
+        use_case(ports).execute(None, 60)
+    ports.agent_execution.execute.assert_not_called()
+    ports.dispatch.block.assert_called_once_with("pass")
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [

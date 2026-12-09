@@ -15,7 +15,9 @@ from agent_workflow.domain.task.authorization import TaskAuthorizationSpec
 from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
 
 _LOCAL_EFFORTS = frozenset(("instant", "medium", "high"))
-_PHASE_KEY_RE = re.compile(r"^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)$")
+_PHASE_KEY_RE = re.compile(
+    r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+)
 _NAME_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 _TEXT_RE = re.compile(r"^\S(?:.*\S)?$")
 _PHASE_ASSIGNMENT_FIELDS = frozenset(("agent", "provider", "model", "effort"))

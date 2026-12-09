@@ -6,22 +6,27 @@ shared local Worker App credential validation, runtime and Controller GitHub ada
 
 import hashlib
 import re
+import stat
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 
 from agent_workflow.application.exceptions import (
     InvalidApplicationRequestError,
     RuntimeAdmissionError,
+    RuntimeContractError,
 )
 from agent_workflow.domain.workflow_identity import REPOSITORY
 from agent_workflow.github_app_credentials import validate_worker_app_credentials
-from agent_workflow.infrastructure.config.resolved_controller import WorkerSettings
+from agent_workflow.infrastructure.config.resolved_controller import (
+    WorkerSettings,
+    WorkerTaskSettings,
+)
 from agent_workflow.infrastructure.github.app_token import ControllerAppToken
 from agent_workflow.infrastructure.github.client import GitHubClient
 from agent_workflow.infrastructure.runtime.registry import (
     RuntimeRegistry,
     runtime_spec_from_config,
 )
-from agent_workflow.infrastructure.runtime.workspace import is_linked
 
 DENIED = {".git", ".secret", ".runtime", ".codex", ".env", "AGENTS.md"}
 WINDOWS_DEVICES = {"con", "prn", "aux", "nul"} | {
@@ -29,8 +34,17 @@ WINDOWS_DEVICES = {"con", "prn", "aux", "nul"} | {
 }
 
 
+def is_linked(path: Path) -> bool:
+    info = path.lstat()
+    return path.is_symlink() or bool(
+        getattr(info, "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    )
+
+
 LEGACY_CODEX_AUTH_VOLUME = "techlead-review-poc_codex_auth"
 CODEX_AUTH_PURPOSE_LABEL = "org.agent-workflow.credential"
+_DYNAMIC_TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 
 
 def validate_codex_auth_volume(value: object) -> str:
@@ -97,13 +111,103 @@ def validate_image_ids(config: WorkerSettings) -> tuple[str, str]:
     return pins
 
 
+def resolve_dynamic_task_settings(
+    config: WorkerSettings,
+    task_id: object,
+    metadata: Mapping[str, object],
+) -> WorkerTaskSettings:
+    """Derive canonical worktree and write paths for a DB-claimed task fail-closed."""
+    if (
+        type(task_id) is not str
+        or not _DYNAMIC_TASK_ID_RE.fullmatch(task_id)
+        or ".." in task_id
+    ):
+        raise RuntimeContractError("unsafe dynamic task_id")
+    try:
+        safe_path(task_id)
+    except InvalidApplicationRequestError:
+        raise RuntimeContractError("unsafe dynamic task_id") from None
+    if not isinstance(config.worktrees_root, str) or not config.worktrees_root.strip():
+        raise RuntimeContractError("worktrees_root required for dynamic task")
+    wt_root = Path(config.worktrees_root)
+    if not wt_root.is_absolute() or is_linked(wt_root) or not wt_root.is_dir():
+        raise RuntimeContractError("dedicated canonical worktrees_root required")
+    wt_root_resolved = wt_root.resolve(strict=True)
+    if str(wt_root_resolved) != str(wt_root):
+        raise RuntimeContractError("noncanonical worktrees_root")
+    worktree = f"{config.worktrees_root}/{task_id}"
+    task_root = Path(worktree)
+    if not task_root.is_absolute() or is_linked(task_root) or not task_root.is_dir():
+        raise RuntimeContractError("dedicated canonical dynamic worktree required")
+    task_root_resolved = task_root.resolve(strict=True)
+    if (
+        not task_root_resolved.is_relative_to(wt_root_resolved)
+        or task_root_resolved == wt_root_resolved
+        or str(task_root_resolved) != str(task_root)
+    ):
+        raise RuntimeContractError("dynamic worktree escapes worktrees_root")
+    if not (task_root_resolved / ".git").is_file():
+        raise RuntimeContractError("dynamic task requires linked Git worktree")
+    try:
+        independent_path(task_root_resolved, directory=True)
+    except InvalidApplicationRequestError:
+        raise RuntimeContractError("v2 paths are forbidden") from None
+    raw_paths = metadata.get("allowed_write_paths")
+    if (
+        type(raw_paths) not in (list, tuple)
+        or not raw_paths
+        or not all(isinstance(prefix, str) for prefix in raw_paths)
+        or len(set(raw_paths)) != len(raw_paths)
+    ):
+        raise RuntimeContractError("valid non-empty allowed_write_paths required")
+    try:
+        for prefix in raw_paths:
+            safe_path(prefix)
+    except InvalidApplicationRequestError:
+        raise RuntimeContractError("unsafe allowed_write_paths entry") from None
+    raw_handoff = metadata.get("handoff_path")
+    if raw_handoff is None:
+        handoff_path = f".handoff/{task_id}.md"
+    elif isinstance(raw_handoff, str) and raw_handoff:
+        handoff_path = raw_handoff
+    else:
+        raise RuntimeContractError("invalid handoff_path in task metadata")
+    try:
+        safe_path(handoff_path)
+    except InvalidApplicationRequestError:
+        raise RuntimeContractError("unsafe handoff_path in task metadata") from None
+    return WorkerTaskSettings(
+        worktree=worktree,
+        write_paths=tuple(raw_paths),
+        handoff_path=handoff_path,
+    )
+
+
 def validate_config(config: WorkerSettings) -> None:
     if type(config) is not WorkerSettings:
         raise InvalidApplicationRequestError("typed Worker settings required")
-    if config.repository != REPOSITORY or not config.tasks:
+    if config.repository != REPOSITORY or (
+        not config.tasks and not config.worktrees_root
+    ):
         raise InvalidApplicationRequestError(
-            "explicit repository and task allowlist required"
+            "explicit repository and task allowlist or worktrees_root required"
         )
+    if config.worktrees_root is not None:
+        if (
+            not isinstance(config.worktrees_root, str)
+            or not config.worktrees_root.strip()
+        ):
+            raise InvalidApplicationRequestError(
+                "dedicated canonical worktrees_root required"
+            )
+        wt_root = Path(config.worktrees_root)
+        if not wt_root.is_absolute() or is_linked(wt_root) or not wt_root.is_dir():
+            raise InvalidApplicationRequestError(
+                "dedicated canonical worktrees_root required"
+            )
+        if str(wt_root.resolve()) != str(wt_root):
+            raise InvalidApplicationRequestError("noncanonical worktrees_root")
+        independent_path(wt_root, directory=True)
     for key in ("pem", "scratch"):
         path = Path(getattr(config, key))
         if not path.is_absolute():
@@ -192,6 +296,8 @@ def validate_dispatch_worker_config(
         roots = [Path(config.scratch).resolve()] + [
             Path(task.worktree).resolve() for task in config.tasks.values()
         ]
+        if config.worktrees_root is not None:
+            roots.append(Path(config.worktrees_root).resolve())
         if any(
             pem.is_relative_to(root)
             for pem in (worker_pem, controller_pem)

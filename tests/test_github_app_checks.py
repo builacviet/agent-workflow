@@ -426,3 +426,94 @@ def test_github_ci_wire_enum_contract_and_decisive_policy():
     assert GitHubCheckConclusion.CANCELLED not in DECISIVE_CONCLUSIONS
     assert GitHubCheckConclusion.TIMED_OUT not in DECISIVE_CONCLUSIONS
     assert GitHubCheckConclusion.SKIPPED not in DECISIVE_CONCLUSIONS
+
+
+def test_app_adapter_accepts_pull_request_event_with_exact_head_and_ignores_other_events():
+    def api(method, path, token):
+        assert method == "GET" and token == "tok"
+        if "/pulls/" in path:
+            return {
+                "number": 3,
+                "base": {"repo": {"full_name": REPO}},
+                "head": {"sha": SHA},
+            }
+        if "/commits/" in path and "/check-runs?" in path:
+            return {
+                "total_count": 1,
+                "check_runs": [
+                    {
+                        "id": 701,
+                        "name": "Python tests",
+                        "head_sha": SHA,
+                        "check_suite": {"id": 801},
+                        "app": {"slug": "github-actions"},
+                        "status": "completed",
+                        "conclusion": "success",
+                        "completed_at": "2026-11-11T00:00:00Z",
+                    }
+                ],
+            }
+        if "/actions/runs?" in path:
+            return {
+                "total_count": 2,
+                "workflow_runs": [
+                    {
+                        "id": 900,
+                        "check_suite_id": 800,
+                        "run_attempt": 1,
+                        "event": "workflow_dispatch",
+                        "head_sha": SHA,
+                        "name": "V1 CI",
+                        "path": ".github/workflows/v1-ci.yml",
+                        "repository": {"full_name": REPO},
+                        "status": "completed",
+                        "conclusion": "success",
+                    },
+                    {
+                        "id": 901,
+                        "check_suite_id": 801,
+                        "run_attempt": 1,
+                        "event": "pull_request",
+                        "head_sha": SHA,
+                        "name": "V1 CI",
+                        "path": ".github/workflows/v1-ci.yml",
+                        "repository": {"full_name": REPO},
+                        "status": "completed",
+                        "conclusion": "success",
+                    },
+                ],
+            }
+        if "/actions/runs/901/jobs?" in path:
+            return {
+                "total_count": 1,
+                "jobs": [
+                    {
+                        "id": 701,
+                        "name": "Python tests",
+                        "head_sha": SHA,
+                        "run_id": 901,
+                        "run_attempt": 1,
+                        "workflow_name": "V1 CI",
+                        "status": "completed",
+                        "conclusion": "success",
+                    }
+                ],
+            }
+        raise AssertionError("unexpected trusted API path: " + path)
+
+    client = ControllerChecksClient(
+        installation_id=17,
+        token_provider=lambda: "tok",
+        request_json=api,
+    )
+    ev = verify_ci(
+        CiRequest("task-pr", REPO, 17, 3, SHA, "Python tests"),
+        client,
+        allowed_repository=REPO,
+        allowed_check_names=frozenset({"Python tests"}),
+        failure_history_complete=True,
+        previous_failure_for_sha=False,
+    )
+    assert (ev.verdict, ev.reason) == ("SUCCESS", "REQUIRED_CHECK_PASSED")
+    assert ev.tested_sha == SHA
+    assert (ev.workflow_run_id, ev.run_attempt) == (901, 1)

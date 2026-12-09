@@ -155,9 +155,44 @@ def test_partial_actions_provenance_blocks():
     assert (ev.verdict, ev.reason) == ("BLOCKED", "REQUIRED_CHECK_MISSING")
 
 
-def test_pull_request_check_with_matching_head_cannot_pass():
-    ev = verdict(FakeGitHub([run(event="pull_request")]))
-    assert (ev.verdict, ev.reason) == ("BLOCKED", "REQUIRED_CHECK_MISSING")
+def test_pull_request_check_with_matching_head_passes_and_enforces_strict_binding():
+    ev = verdict(FakeGitHub([run(event="pull_request", tested_sha=None)]))
+    assert (ev.verdict, ev.reason) == ("SUCCESS", "REQUIRED_CHECK_PASSED")
+    assert ev.tested_sha == HEAD
+
+    ev_stale = verdict(FakeGitHub([run(event="pull_request", head_sha=OLD)]))
+    assert (ev_stale.verdict, ev_stale.reason) == ("BLOCKED", "REQUIRED_CHECK_MISSING")
+
+    ev_wrong_wf = verdict(
+        FakeGitHub(
+            [run(event="pull_request", workflow_path=".github/workflows/other.yml")]
+        )
+    )
+    assert (ev_wrong_wf.verdict, ev_wrong_wf.reason) == (
+        "BLOCKED",
+        "REQUIRED_CHECK_MISSING",
+    )
+
+    ev_wrong_event = verdict(FakeGitHub([run(event="workflow_dispatch")]))
+    assert (ev_wrong_event.verdict, ev_wrong_event.reason) == (
+        "BLOCKED",
+        "REQUIRED_CHECK_MISSING",
+    )
+
+    ev_bad_tested = verdict(FakeGitHub([run(event="pull_request", tested_sha=OLD)]))
+    assert (ev_bad_tested.verdict, ev_bad_tested.reason) == (
+        "BLOCKED",
+        "REQUIRED_CHECK_MISSING",
+    )
+
+    ev_conflict = verdict(
+        FakeGitHub([run(event="pull_request", conclusion="success")]),
+        previous_failure_for_sha=True,
+    )
+    assert (ev_conflict.verdict, ev_conflict.reason) == (
+        "BLOCKED",
+        "SAME_SHA_FAILURE_CONFLICT",
+    )
 
 
 def test_self_asserted_tested_sha_cannot_pass():

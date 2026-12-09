@@ -8,8 +8,9 @@ import time
 import uuid
 from typing import Callable
 
-from sqlalchemy import select, text
-from sqlalchemy.orm import Session
+from sqlalchemy import exists as sql_exists
+from sqlalchemy import or_, select, text
+from sqlalchemy.orm import Session, aliased
 
 from agent_workflow.application.dispatch.ports import DispatchClaim
 from agent_workflow.application.exceptions import (
@@ -32,6 +33,7 @@ from agent_workflow.infrastructure.database.models import (
     AgentDispatch,
     AgentExecutionEvidence,
     Task,
+    TaskDependency,
 )
 from agent_workflow.infrastructure.database.session_factory import PostgresFactory
 from agent_workflow.infrastructure.database.unit_of_work import SqlAlchemyUnitOfWork
@@ -105,12 +107,18 @@ class PostgresDispatchLedger:
         ).scalar_one_or_none()
 
     def claim(
-        self, task_ids: set[str], timeout: int, *, track_pre_launch: bool = False
+        self,
+        task_ids: set[str] | None,
+        timeout: int,
+        *,
+        track_pre_launch: bool = False,
     ) -> DispatchClaim | None:
         if type(timeout) is not int or not 60 <= timeout <= 3600:
             raise InvalidApplicationRequestError(
                 "runtime timeout must be 60..3600 seconds"
             )
+        if task_ids is not None and not task_ids:
+            return None
         with (
             self.factory.get_scoped_session() as session,
             SqlAlchemyUnitOfWork(session) as unit,
@@ -127,20 +135,38 @@ class PostgresDispatchLedger:
                 select(AgentDispatch.dispatch_id).where(AgentDispatch.slot == 1)
             ).first():
                 return None
-            candidates = session.execute(
-                select(Task)
-                .where(
-                    Task.task_id.in_(task_ids),
-                    Task.status.in_(
-                        [
-                            WorkflowStatus.AWAITING_HANDOFF.value,
-                            WorkflowStatus.CHANGES_REQUESTED.value,
-                        ]
-                    ),
-                    Task.completed_review_rounds < 2,
+            dep_task = aliased(Task)
+            unmet_dependency = (
+                select(TaskDependency.depends_on_task_id)
+                .outerjoin(
+                    dep_task, dep_task.task_id == TaskDependency.depends_on_task_id
                 )
-                .order_by(Task.task_id)
-                .with_for_update()
+                .where(
+                    TaskDependency.task_id == Task.task_id,
+                    or_(
+                        dep_task.task_id.is_(None),
+                        dep_task.status != WorkflowStatus.APPROVED.value,
+                    ),
+                )
+            )
+            query = select(Task).where(
+                Task.status.in_(
+                    [
+                        WorkflowStatus.AWAITING_HANDOFF.value,
+                        WorkflowStatus.CHANGES_REQUESTED.value,
+                    ]
+                ),
+                Task.completed_review_rounds < 2,
+                ~sql_exists(unmet_dependency),
+            )
+            if task_ids is not None:
+                query = query.where(Task.task_id.in_(task_ids))
+            candidates = session.execute(
+                query.order_by(
+                    Task.priority.asc(),
+                    Task.created_at.asc(),
+                    Task.task_id.asc(),
+                ).with_for_update()
             ).scalars()
             for task in candidates:
                 if task.repository != REPOSITORY:

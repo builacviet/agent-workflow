@@ -20,19 +20,17 @@ from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError, DomainError
 from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
 from agent_workflow.infrastructure.config.resolved_controller import WorkerSettings
+from agent_workflow.infrastructure.runtime.worker_config import (
+    is_linked as is_linked,
+)
+from agent_workflow.infrastructure.runtime.worker_config import (
+    resolve_dynamic_task_settings,
+)
 
 GENERATED = {".pytest_cache", "__pycache__"}
 MAX_SNAPSHOT_FILES = 10_000
 MAX_SNAPSHOT_FILE_BYTES = 16 * 1024 * 1024
 MAX_SNAPSHOT_TOTAL_BYTES = 64 * 1024 * 1024
-
-
-def is_linked(path: Path) -> bool:
-    info = path.lstat()
-    return path.is_symlink() or bool(
-        getattr(info, "st_file_attributes", 0)
-        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    )
 
 
 def source_digest(root: Path) -> str:
@@ -106,7 +104,11 @@ class RuntimeWorkspace:
             raise RuntimeContractError(
                 "configured dispatch identity differs from claim"
             )
-        task = self.config.tasks[context["task_id"]]
+        task_id = context["task_id"]
+        if task_id in self.config.tasks:
+            task = self.config.tasks[task_id]
+        else:
+            task = resolve_dynamic_task_settings(self.config, task_id, context)
         stage = Path(task.worktree) / ".runtime" / "dispatch" / claim.dispatch_id
         root = Path(task.worktree).resolve(strict=True)
         if not stage.resolve().is_relative_to(root):

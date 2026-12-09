@@ -34,6 +34,7 @@ def _check_run(run: object, sha: str, request: CiRequest) -> bool:
     if not isinstance(run, Mapping):
         return False
     app = run.get("app")
+    event = run.get("event")
     return (
         run.get("name") == request.check_name
         and run.get("head_sha") == sha
@@ -41,9 +42,13 @@ def _check_run(run: object, sha: str, request: CiRequest) -> bool:
         and app.get("slug") == request.check_app_slug
         and type(run.get("id")) is int
         and run["id"] > 0
-        and run.get("event") == "push"
+        and event in {"push", "pull_request"}
         and run.get("workflow_path") == ".github/workflows/v1-ci.yml"
-        and run.get("tested_sha") == sha
+        and (
+            run.get("tested_sha") == sha
+            if event == "push"
+            else run.get("tested_sha") in {None, sha}
+        )
         and type(run.get("workflow_run_id")) is int
         and run["workflow_run_id"] > 0
         and type(run.get("run_attempt")) is int
@@ -157,7 +162,9 @@ def verify_ci(
         ):
             return evidence("BLOCKED", "PR_HEAD_CHANGED_DURING_QUERY")
         latest = max(relevant, key=lambda run: (run["completed_at"], run["id"]))
-        tested = latest["tested_sha"]
+        tested = (
+            latest["tested_sha"] if latest.get("tested_sha") is not None else seen_head
+        )
         check_id, completed = latest["id"], latest["completed_at"]
         workflow_run_id, run_attempt = latest["workflow_run_id"], latest["run_attempt"]
         conclusions = {run.get("conclusion") for run in relevant}

@@ -28,9 +28,10 @@ from agent_workflow.contracts.agent_runtime import (
 )
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.infrastructure.config.controller_settings import AgentSettings
 from agent_workflow.infrastructure.config.resolved_controller import WorkerSettings
 from agent_workflow.infrastructure.runtime import sandbox
-from agent_workflow.infrastructure.runtime.registry import runtime_spec_from_config
+from agent_workflow.infrastructure.runtime.registry import spec_allowed_by_agents
 from agent_workflow.infrastructure.runtime.sandbox import (
     _DOCKER_HOST,
     SandboxManager,
@@ -63,6 +64,7 @@ class DockerRuntime:
         leadership_guard: Callable[[], bool],
         sandbox: SandboxManager,
         fixture_runtime_image: str | None = None,
+        allowed_agents: tuple[AgentSettings, ...] = (),
     ) -> None:
         if (
             not callable(getattr(dispatch, "is_pre_launch", None))
@@ -80,6 +82,7 @@ class DockerRuntime:
             raise TypeError("Worker requires typed settings")
         self.config = config
         self._fixture_runtime_image = fixture_runtime_image
+        self._allowed_agents = allowed_agents
         self.dispatch = dispatch
         self.sandbox = sandbox
         self._leadership_guard = leadership_guard
@@ -127,7 +130,9 @@ class DockerRuntime:
             or request.dispatch_id != claim.dispatch_id
             or request.input_sha != claim.input_sha
             or (request.role, request.phase) != ("dev", "code")
-            or request.spec != runtime_spec_from_config(self.config)
+            or not spec_allowed_by_agents(
+                self.config, request.spec, self._allowed_agents
+            )
         ):
             raise RuntimeContractError("runtime request differs from claim or config")
         if request.spec.runtime == "codex":

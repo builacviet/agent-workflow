@@ -72,6 +72,25 @@ def test_pass_builds_typed_response_and_preserves_exact_allowlist():
     assert result == cli.DispatchRunResponse(worker_completed=True)
 
 
+def test_pass_dynamic_db_mode_when_tasks_empty_and_worktrees_root_set():
+    execute_use_case = Mock()
+    execute_use_case.execute.return_value = False
+
+    @contextmanager
+    def compose(_config):
+        yield execute_use_case
+
+    result = cli.run_dispatch_pass(
+        controller_settings(
+            {"tasks": {}, "worktrees_root": "/srv/worktrees", "timeout_seconds": 300},
+            AppConfig(pg_runtime_dsn=DSN),
+        ),
+        compose=compose,
+    )
+    execute_use_case.execute.assert_called_once_with(None, 300)
+    assert result == cli.DispatchRunResponse(worker_completed=False)
+
+
 @pytest.mark.parametrize(
     "config",
     [
