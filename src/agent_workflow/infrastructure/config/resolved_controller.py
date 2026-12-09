@@ -50,6 +50,8 @@ class WorkerSettings(Settings):
     trusted_git_image_id: str = ""
     agent_runtime_image_id: str = ""
     codex_auth_volume: str = ""
+    agent_auth_env: str | None = None
+    worktrees_root: str | None = None
     seccomp_profile: str = ""
     seccomp_sha256: str = ""
     timeout_seconds: int = 1800

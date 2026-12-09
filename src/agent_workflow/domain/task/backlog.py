@@ -5,13 +5,32 @@ Dependencies: Canonical domain exceptions, workflow states, and task authorizati
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from types import MappingProxyType
 
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.task.authorization import TaskAuthorizationSpec
 from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
 
 _LOCAL_EFFORTS = frozenset(("instant", "medium", "high"))
+_PHASE_KEY_RE = re.compile(r"^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)$")
+_NAME_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+_TEXT_RE = re.compile(r"^\S(?:.*\S)?$")
+_PHASE_ASSIGNMENT_FIELDS = frozenset(("agent", "provider", "model", "effort"))
+_MAX_PHASE_ASSIGNMENTS = 16
+_MAX_PHASE_KEY_LENGTH = 100
+_MAX_NAME_LENGTH = 100
+_MAX_TEXT_LENGTH = 200
+
+
+@dataclass(frozen=True)
+class PhaseAssignment:
+    agent: str
+    provider: str | None = None
+    model: str | None = None
+    effort: str | None = None
 
 
 def validate_storage_text(value: str, field_name: str) -> str:
@@ -58,6 +77,83 @@ def validate_priority(priority: int) -> int:
     if type(priority) is not int:
         raise BusinessRuleError("priority must be an integer")
     return priority
+
+
+def _validate_slug_name(value: object, field_name: str) -> str:
+    if (
+        type(value) is not str
+        or len(value) > _MAX_NAME_LENGTH
+        or not _NAME_RE.fullmatch(value)
+    ):
+        raise BusinessRuleError(f"{field_name} must be a valid slug name")
+    return value
+
+
+def _validate_optional_text(value: object, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if (
+        type(value) is not str
+        or not 1 <= len(value) <= _MAX_TEXT_LENGTH
+        or not _TEXT_RE.fullmatch(value)
+    ):
+        raise BusinessRuleError(f"{field_name} must be nonblank text")
+    validate_storage_text(value, field_name)
+    return value
+
+
+def validate_phase_assignments(
+    assignments: Mapping[str, PhaseAssignment | Mapping[str, object]] | None,
+) -> Mapping[str, PhaseAssignment]:
+    if assignments is None:
+        return MappingProxyType({})
+    if not isinstance(assignments, Mapping):
+        raise BusinessRuleError("phase_assignments must be a mapping")
+    if len(assignments) > _MAX_PHASE_ASSIGNMENTS:
+        raise BusinessRuleError("phase_assignments must have at most 16 entries")
+    validated: dict[str, PhaseAssignment] = {}
+    for key, raw in assignments.items():
+        if (
+            type(key) is not str
+            or len(key) > _MAX_PHASE_KEY_LENGTH
+            or not _PHASE_KEY_RE.fullmatch(key)
+        ):
+            raise BusinessRuleError("phase_assignments key must match <role>.<phase>")
+        validate_storage_text(key, "phase_assignments key")
+        if isinstance(raw, PhaseAssignment):
+            agent_raw: object = raw.agent
+            provider_raw: object = raw.provider
+            model_raw: object = raw.model
+            effort_raw: object = raw.effort
+        elif isinstance(raw, Mapping):
+            extra_keys = set(raw) - _PHASE_ASSIGNMENT_FIELDS
+            if extra_keys:
+                raise BusinessRuleError(
+                    "phase_assignments entry has unsupported fields"
+                )
+            if "agent" not in raw:
+                raise BusinessRuleError("phase_assignments entry requires agent")
+            agent_raw = raw["agent"]
+            provider_raw = raw.get("provider")
+            model_raw = raw.get("model")
+            effort_raw = raw.get("effort")
+        else:
+            raise BusinessRuleError("phase_assignments value must be a PhaseAssignment")
+        agent = _validate_slug_name(agent_raw, "phase_assignments.agent")
+        provider = (
+            None
+            if provider_raw is None
+            else _validate_slug_name(provider_raw, "phase_assignments.provider")
+        )
+        model = _validate_optional_text(model_raw, "phase_assignments.model")
+        effort = _validate_optional_text(effort_raw, "phase_assignments.effort")
+        validated[key] = PhaseAssignment(
+            agent=agent,
+            provider=provider,
+            model=model,
+            effort=effort,
+        )
+    return MappingProxyType(validated)
 
 
 def validate_branch(branch: str | None) -> str | None:

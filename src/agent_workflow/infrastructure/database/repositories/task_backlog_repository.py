@@ -13,7 +13,9 @@ from sqlalchemy.orm import Session
 
 from agent_workflow.application.exceptions import CorruptedPersistenceDataError
 from agent_workflow.application.task.backlog_dtos import TaskBacklogRecord
+from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import WorkflowStatus
+from agent_workflow.domain.task.backlog import validate_phase_assignments
 from agent_workflow.infrastructure.database.lock_keys import (
     WORKFLOW_LOCK_NAMESPACE,
     TransactionLockDomain,
@@ -40,6 +42,15 @@ def _encode_metadata(record: TaskBacklogRecord) -> str:
         "require_verified_effort": record.require_verified_effort,
         "context_paths": list(record.context_paths),
         "allowed_write_paths": list(record.allowed_write_paths),
+        "phase_assignments": {
+            key: {
+                "agent": value.agent,
+                "provider": value.provider,
+                "model": value.model,
+                "effort": value.effort,
+            }
+            for key, value in sorted(record.phase_assignments.items())
+        },
         "synthetic": record.synthetic,
     }
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -57,6 +68,7 @@ def _decode_record(row: Task, depends_on: tuple[str, ...]) -> TaskBacklogRecord:
         risk_level = metadata["risk_level"]
         context_paths = metadata["context_paths"]
         allowed_write_paths = metadata.get("allowed_write_paths", [])
+        raw_phase_assignments = metadata.get("phase_assignments", {})
         synthetic = metadata.get("synthetic", False)
         if (
             not isinstance(title, str)
@@ -69,11 +81,13 @@ def _decode_record(row: Task, depends_on: tuple[str, ...]) -> TaskBacklogRecord:
             or not all(isinstance(item, str) for item in context_paths)
             or not isinstance(allowed_write_paths, list)
             or not all(isinstance(item, str) for item in allowed_write_paths)
+            or not isinstance(raw_phase_assignments, dict)
             or not isinstance(synthetic, bool)
         ):
             raise TypeError
+        phase_assignments = validate_phase_assignments(raw_phase_assignments)
         status = WorkflowStatus(row.status)
-    except (KeyError, TypeError, ValueError, RecursionError):
+    except (KeyError, TypeError, ValueError, RecursionError, BusinessRuleError):
         raise CorruptedPersistenceDataError("invalid persisted backlog task") from None
 
     return TaskBacklogRecord(
@@ -97,6 +111,7 @@ def _decode_record(row: Task, depends_on: tuple[str, ...]) -> TaskBacklogRecord:
         created_at=row.created_at,
         updated_at=row.updated_at,
         synthetic=synthetic,
+        phase_assignments=phase_assignments,
     )
 
 

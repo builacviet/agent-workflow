@@ -109,7 +109,7 @@ class CredentialSettings(Settings):
     kind: Literal["github-app", "agent-auth"]
     env: str | None = None
     volume: str | None = None
-    purpose: Literal["codex-auth"] | None = None
+    purpose: Name | None = None
 
     @model_validator(mode="after")
     def reference(self) -> Self:
@@ -121,16 +121,25 @@ class CredentialSettings(Settings):
                 or self.purpose is not None
             ):
                 raise ValueError("invalid App credential reference")
-        elif (
-            self.env is not None
-            or self.volume is None
-            or not re.fullmatch(
-                r"agent-workflow-codex-auth-[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?",
-                self.volume,
-            )
-            or self.purpose != "codex-auth"
-        ):
+            return self
+        has_volume = self.volume is not None
+        has_env = self.env is not None
+        if self.purpose is None or has_volume == has_env:
             raise ValueError("invalid agent credential reference")
+        if has_volume:
+            assert self.volume is not None
+            if not re.fullmatch(
+                r"agent-workflow-[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?",
+                self.volume,
+            ):
+                raise ValueError("invalid agent credential reference")
+        else:
+            assert self.env is not None
+            if not re.fullmatch(
+                r"[A-Z][A-Z0-9_]*_(?:API_KEY|TOKEN|AUTH_FILE)",
+                self.env,
+            ):
+                raise ValueError("invalid agent credential reference")
         return self
 
 
@@ -139,22 +148,91 @@ class AgentSettings(Settings):
     identity_ref: Name
     runtime: Name
     provider: Name
-    model: Text
+    model: Text | None = None
     effort: Text | None = None
+    enabled: bool = True
+    default_model: Text | None = None
+    default_effort: Text | None = None
+    allowed_models: tuple[Text, ...] | None = None
+    allowed_providers: tuple[Name, ...] | None = None
     image: Image
     credential: Name
+
+    @field_validator("allowed_models", "allowed_providers", mode="before")
+    @classmethod
+    def _allowlists(cls, value: object) -> object:
+        if isinstance(value, list):
+            return tuple(value)
+        return value
+
+    @model_validator(mode="after")
+    def _model_and_provider_policy(self) -> Self:
+        if self.model is None and self.default_model is None:
+            raise ValueError("model or default_model is required")
+        if (
+            self.model is not None
+            and self.default_model is not None
+            and self.model != self.default_model
+        ):
+            raise ValueError("conflicting model and default_model")
+        if (
+            self.effort is not None
+            and self.default_effort is not None
+            and self.effort != self.default_effort
+        ):
+            raise ValueError("conflicting effort and default_effort")
+        if (
+            self.allowed_models is not None
+            and self.resolved_model not in self.allowed_models
+        ):
+            raise ValueError("model not in allowed_models")
+        if (
+            self.allowed_providers is not None
+            and self.provider not in self.allowed_providers
+        ):
+            raise ValueError("provider not in allowed_providers")
+        return self
+
+    @property
+    def resolved_model(self) -> str:
+        value = self.default_model if self.default_model is not None else self.model
+        assert value is not None
+        return value
+
+    @property
+    def resolved_effort(self) -> str | None:
+        return self.default_effort if self.default_effort is not None else self.effort
 
 
 class RoleSettings(Settings):
     id: Name
     phase: Name
-    agent: Name
+    agent: Name | None = None
+    default_agent: Name | None = None
     role_instructions: str
     phase_instructions: str
 
     _instructions = field_validator("role_instructions", "phase_instructions")(
         instruction_path
     )
+
+    @model_validator(mode="after")
+    def _agent_reference(self) -> Self:
+        if self.agent is None and self.default_agent is None:
+            raise ValueError("agent or default_agent is required")
+        if (
+            self.agent is not None
+            and self.default_agent is not None
+            and self.agent != self.default_agent
+        ):
+            raise ValueError("conflicting agent and default_agent")
+        return self
+
+    @property
+    def resolved_agent(self) -> str:
+        value = self.default_agent if self.default_agent is not None else self.agent
+        assert value is not None
+        return value
 
 
 class TaskSettings(Settings):
@@ -189,11 +267,19 @@ class DispatchSettings(Settings):
     role: Literal["dev"]
     phase: Literal["code"]
     timeout_seconds: Annotated[int, Field(ge=60, le=3600)]
-    tasks: Annotated[tuple[TaskSettings, ...], Field(min_length=1)]
+    worktrees_root: str | None = None
+    tasks: tuple[TaskSettings, ...] = ()
     seccomp_profile: str
     seccomp_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
     _profile = field_validator("seccomp_profile")(absolute_path)
+
+    @field_validator("worktrees_root")
+    @classmethod
+    def _validate_worktrees_root(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return absolute_path(value)
 
     @field_validator("tasks", mode="before")
     @classmethod
@@ -204,6 +290,8 @@ class DispatchSettings(Settings):
 
     @model_validator(mode="after")
     def unique_tasks(self) -> Self:
+        if self.worktrees_root is None and not self.tasks:
+            raise ValueError("dispatch tasks or worktrees_root is required")
         if len({item.id for item in self.tasks}) != len(self.tasks) or len(
             {item.worktree for item in self.tasks}
         ) != len(self.tasks):
@@ -271,8 +359,13 @@ def validate_references(
         or credential_map[worker.credential].kind != "github-app"
     ):
         raise ValueError("separate Worker identity required")
+    for declared_role in roles:
+        if declared_role.resolved_agent not in agent_map:
+            raise ValueError("unknown role agent reference")
     role = role_map[(dispatch.role, dispatch.phase)]
-    agent = agent_map[role.agent]
+    agent = agent_map[role.resolved_agent]
+    if not agent.enabled:
+        raise ValueError("selected agent is disabled")
     if agent.identity_ref != worker.id:
         raise ValueError("selected agent and Worker identity must agree")
     if credential_map[agent.credential].kind != "agent-auth":

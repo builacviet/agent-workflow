@@ -372,3 +372,176 @@ def test_mcp_backlog_tools_require_auth_and_dispatch_in_auth0_and_bearer(monkeyp
     )
     result = list_tool.fn(ctx=fake_ctx, status="DRAFT", parent_task_id=None)
     assert result["tasks"][0]["task_id"] == "SH-01"
+    assert result["tasks"][0]["phase_assignments"] == {}
+
+
+def test_phase_assignments_persist_in_metadata_and_validate_strictly(monkeypatch):
+    with _sqlite_session() as session:
+        uow = _SqliteUoW(session)
+        repo = _NoLockBacklogRepository(session)
+        reader = PostgresTaskBacklogReader(session)
+        create_uc = CreateTaskUseCase(uow, repo, clock=lambda: 100.0)
+        update_uc = UpdateTaskUseCase(uow, repo, clock=lambda: 200.0)
+        list_uc = ListTasksUseCase(reader)
+
+        created = create_uc.execute(
+            CreateTaskInput(
+                task_id="PA-1",
+                title="Phase assignment task",
+                description="Persist phase assignments in tasks.metadata",
+                acceptance_criteria=("AC-04",),
+                definition_of_done="DoD",
+                repository=REPO,
+                requested_effort="medium",
+                risk_level="low",
+                require_verified_effort=True,
+                context_paths=("README.md",),
+                phase_assignments={
+                    "dev.code": {
+                        "agent": "codex-coder",
+                        "provider": "openai",
+                        "model": "gpt-5.4",
+                        "effort": "high",
+                    },
+                    "tl.review": {"agent": "claude-reviewer"},
+                },
+            )
+        )
+        assert created.phase_assignments["dev.code"].agent == "codex-coder"
+        assert created.phase_assignments["dev.code"].model == "gpt-5.4"
+        assert created.phase_assignments["tl.review"].provider is None
+
+        # Verify persisted JSON inside tasks.metadata alongside allowed_write_paths.
+        row = session.get(Task, "PA-1")
+        assert row is not None
+        stored = json.loads(row.metadata_text)
+        assert stored["phase_assignments"]["dev.code"]["agent"] == "codex-coder"
+        assert "allowed_write_paths" in stored
+
+        # Omitting phase_assignments on update preserves existing assignments.
+        kept = update_uc.execute(UpdateTaskInput(task_id="PA-1", priority=42))
+        assert set(kept.phase_assignments) == {"dev.code", "tl.review"}
+
+        # Providing new phase_assignments replaces them; list_tasks returns them.
+        replaced = update_uc.execute(
+            UpdateTaskInput(
+                task_id="PA-1",
+                phase_assignments={"dev.code": {"agent": "antigravity-coder"}},
+            )
+        )
+        assert list(replaced.phase_assignments) == ["dev.code"]
+        assert replaced.phase_assignments["dev.code"].agent == "antigravity-coder"
+
+        listed = list_uc.execute(ListTasksInput())
+        assert len(listed) == 1
+        assert listed[0].phase_assignments["dev.code"].agent == "antigravity-coder"
+
+        # Legacy row without phase_assignments in metadata defaults cleanly to {}.
+        with uow:
+            legacy_row = session.get(Task, "PA-1")
+            assert legacy_row is not None
+            legacy_meta = json.loads(legacy_row.metadata_text)
+            del legacy_meta["phase_assignments"]
+            legacy_row.metadata_text = json.dumps(legacy_meta)
+            uow.commit()
+        legacy_listed = list_uc.execute(ListTasksInput())
+        assert legacy_listed[0].phase_assignments == {}
+
+        # MCP tool validation: valid call + invalid key / extra field / >16 entries rejected.
+        mcp = build_mcp_server()
+        monkeypatch.setenv("WFC_AUTH_MODE", "auth0")
+        monkeypatch.setenv("WFC_AUTH0_ALLOWED_SUB", SUBJECT)
+        monkeypatch.setenv("WFC_AUTH0_SCOPE", "wfc:workflow")
+        monkeypatch.setenv("PG_RUNTIME_DSN", DSN)
+
+        from agent_workflow.composition import postgres_mcp
+
+        monkeypatch.setattr(
+            postgres_mcp,
+            "postgres_mcp_task_backlog_writes",
+            lambda _cfg: nullcontext((create_uc, update_uc)),
+        )
+        monkeypatch.setattr(
+            postgres_mcp,
+            "postgres_mcp_task_backlog_reads",
+            lambda _cfg: nullcontext(list_uc),
+        )
+        token = AccessToken(
+            token="synthetic",
+            client_id="test",
+            scopes=["wfc:workflow"],
+            subject=SUBJECT,
+        )
+        reset = auth_context_var.set(AuthenticatedUser(token))
+        try:
+            ok = asyncio.run(
+                mcp.call_tool(
+                    "create_task",
+                    {
+                        "task_id": "PA-MCP-1",
+                        "title": "MCP PA",
+                        "description": "Desc",
+                        "acceptance_criteria": ["AC-04"],
+                        "definition_of_done": "DoD",
+                        "repository": REPO,
+                        "requested_effort": "medium",
+                        "risk_level": "low",
+                        "require_verified_effort": True,
+                        "context_paths": ["README.md"],
+                        "phase_assignments": {
+                            "dev.code": {
+                                "agent": "codex-coder",
+                                "model": "gpt-5.4",
+                            }
+                        },
+                    },
+                )
+            )
+            ok_blocks = ok[0] if isinstance(ok, tuple) else ok
+            payload = json.loads(ok_blocks[0].text)
+            assert payload["phase_assignments"]["dev.code"]["agent"] == "codex-coder"
+            assert payload["phase_assignments"]["dev.code"]["model"] == "gpt-5.4"
+
+            # Extra field rejected (extra="forbid").
+            with pytest.raises(ToolError):
+                asyncio.run(
+                    mcp.call_tool(
+                        "update_task",
+                        {
+                            "task_id": "PA-MCP-1",
+                            "phase_assignments": {
+                                "dev.code": {
+                                    "agent": "codex-coder",
+                                    "unknown": "nope",
+                                }
+                            },
+                        },
+                    )
+                )
+
+            # Invalid key (missing dot) rejected.
+            with pytest.raises(ToolError):
+                asyncio.run(
+                    mcp.call_tool(
+                        "update_task",
+                        {
+                            "task_id": "PA-MCP-1",
+                            "phase_assignments": {"devcode": {"agent": "codex-coder"}},
+                        },
+                    )
+                )
+
+            # >16 entries rejected.
+            too_many = {f"role{i}.phase": {"agent": "codex-coder"} for i in range(17)}
+            with pytest.raises(ToolError):
+                asyncio.run(
+                    mcp.call_tool(
+                        "update_task",
+                        {
+                            "task_id": "PA-MCP-1",
+                            "phase_assignments": too_many,
+                        },
+                    )
+                )
+        finally:
+            auth_context_var.reset(reset)

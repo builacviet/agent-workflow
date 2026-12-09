@@ -28,6 +28,7 @@ from agent_workflow.domain.task.backlog import (
     validate_nonblank_str,
     validate_optional_base_sha,
     validate_parent_task_id,
+    validate_phase_assignments,
     validate_priority,
     validate_repo_relative_paths,
     validate_repository_and_effort,
@@ -141,6 +142,12 @@ class UpdateTaskUseCase:
                 if request.base_sha is UNSET
                 else validate_optional_base_sha(request.base_sha)
             )
+            if request.phase_assignments is UNSET:
+                phase_assignments = existing.phase_assignments
+            else:
+                phase_assignments = validate_phase_assignments(
+                    request.phase_assignments
+                )
 
             if request.authorize:
                 validate_authorization_contract(
@@ -210,6 +217,7 @@ class UpdateTaskUseCase:
                 created_at=existing.created_at,
                 updated_at=now,
                 synthetic=existing.synthetic,
+                phase_assignments=phase_assignments,
             )
             self._repository.update(updated, existing.status, event_action, now)
             dep_statuses = (
@@ -236,4 +244,5 @@ class UpdateTaskUseCase:
             allowed_write_paths=updated.allowed_write_paths,
             created_at=updated.created_at,
             updated_at=updated.updated_at,
+            phase_assignments=updated.phase_assignments,
         )
