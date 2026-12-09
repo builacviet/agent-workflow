@@ -21,6 +21,7 @@ from agent_workflow.infrastructure.database.lock_keys import (
     TransactionLockDomain,
 )
 from agent_workflow.infrastructure.database.models import (
+    AgentDispatch,
     Task,
     TaskDependency,
     TaskEvent,
@@ -254,3 +255,53 @@ class PostgresTaskBacklogRepository:
             )
         )
         self._session.flush()
+
+    def lock_open_dispatch_statuses(self, task_id: str) -> tuple[str, ...]:
+        return tuple(
+            self._session.scalars(
+                select(AgentDispatch.status)
+                .where(
+                    AgentDispatch.task_id == task_id,
+                    AgentDispatch.status.in_(("ACTIVE", "BLOCKED")),
+                )
+                .with_for_update()
+            )
+        )
+
+    def reopen_from_blocked(
+        self,
+        task_id: str,
+        previous_status: WorkflowStatus,
+        reason: str,
+        now: float,
+    ) -> int:
+        dispatch_result = self._session.execute(
+            update(AgentDispatch)
+            .where(
+                AgentDispatch.task_id == task_id,
+                AgentDispatch.status == "BLOCKED",
+            )
+            .values(status="ACKNOWLEDGED", slot=None)
+        )
+        self._session.execute(
+            update(Task)
+            .where(Task.task_id == task_id)
+            .values(status=WorkflowStatus.DRAFT.value, updated_at=now)
+        )
+        self._session.add(
+            TaskEvent(
+                task_id=task_id,
+                previous_status=previous_status.value,
+                next_status=WorkflowStatus.DRAFT.value,
+                action="TASK_REOPENED_FROM_BLOCKED",
+                timestamp=now,
+                metadata_text=json.dumps(
+                    {"reason": reason},
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                ),
+            )
+        )
+        self._session.flush()
+        return int(dispatch_result.rowcount or 0)

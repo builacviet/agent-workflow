@@ -76,6 +76,12 @@ class ListTasksInput:
 
 
 @dataclass(frozen=True)
+class ReopenBlockedTaskInput:
+    task_id: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class TaskBacklogRecord:
     task_id: str
     title: str

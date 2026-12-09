@@ -54,3 +54,21 @@ class ITaskBacklogReader(Protocol):
         status: WorkflowStatus | None = None,
         parent_task_id: str | None = None,
     ) -> tuple[TaskSummary, ...]: ...
+
+
+class ITaskReopenRepository(Protocol):
+    def get_for_update(self, task_id: str) -> TaskBacklogRecord | None: ...
+
+    def lock_open_dispatch_statuses(self, task_id: str) -> tuple[str, ...]: ...
+
+    def reopen_from_blocked(
+        self,
+        task_id: str,
+        previous_status: WorkflowStatus,
+        reason: str,
+        now: float,
+    ) -> int: ...
+
+    def get_task_statuses(
+        self, task_ids: Sequence[str]
+    ) -> dict[str, WorkflowStatus]: ...

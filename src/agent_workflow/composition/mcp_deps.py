@@ -84,6 +84,12 @@ def task_backlog_reads_provider():
     return postgres_mcp.postgres_mcp_task_backlog_reads(config)
 
 
+def task_reopen_provider():
+    """Load settings for one authorized blocked-task reopen command."""
+    config = _workflow_config()
+    return postgres_mcp.postgres_mcp_task_reopen(config)
+
+
 def techlead_github_provider(
     repository: GitHubRepository,
 ) -> tuple[VerifyGitHubIdentityUseCase, GetGitHubPRUseCase, SubmitGitHubReviewUseCase]:

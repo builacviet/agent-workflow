@@ -19,6 +19,7 @@ from agent_workflow.composition.mcp_deps import (
     task_backlog_reads_provider,
     task_backlog_writes_provider,
     task_operations_provider,
+    task_reopen_provider,
     techlead_github_provider,
     techlead_notion_provider,
 )
@@ -152,6 +153,7 @@ def build_mcp_server() -> FastMCP:
         techlead_notion_provider,
         task_backlog_writes_provider,
         task_backlog_reads_provider,
+        task_reopen_provider,
     )
     return mcp
 
