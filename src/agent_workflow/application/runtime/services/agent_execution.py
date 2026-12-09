@@ -187,8 +187,11 @@ class AgentExecutionService:
         source = workspace.source(stage)
         brief_note = ""
         if self._context_compiler is not None:
+            write_paths = (
+                envelope.get("write_paths") or context.get("allowed_write_paths") or ()
+            )
             brief_path, brief = self._context_compiler.compile_and_stage(
-                source, stage, context, envelope["write_paths"]
+                source, stage, context, write_paths
             )
             brief_summary = {
                 "brief_file": brief_path.name,
@@ -197,7 +200,7 @@ class AgentExecutionService:
                 "truncated": brief.truncated,
             }
             brief_note = (
-                "\nPre-compiled context brief staged at "
+                " Pre-compiled context brief staged at "
                 f"{brief_path.name}: {json.dumps(brief_summary, sort_keys=True)}"
             )
         prompt = (

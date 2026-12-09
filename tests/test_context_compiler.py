@@ -486,7 +486,31 @@ def test_agent_execution_service_optional_context_compiler_wiring(
     make_service(RecordingCompiler()).execute(claim, assignment_input, lambda: None)
     assert events[:3] == ["stage:prepare", "compile_brief", "code"]
     assert (stage_dir / "worker_brief.json").is_file()
-    assert "worker_brief.json" in captured_prompts[-1]
+    header, json_payload = captured_prompts[-1].split("\n", 1)
+    assert "worker_brief.json" in header
+    assert "\n" not in header
+    assert json.loads(json_payload)["task_id"] == "SH-03-1"
+
+    # 2b. Minimal fake envelope without write_paths falls back safely without KeyError.
+    class MinimalEnvelopeWorkspace(FakeWorkspace):
+        def prepare_stage(self, claim: DispatchClaim, context: dict):
+            return stage_dir, {"handoff_path": ".runtime/handoff.json"}  # type: ignore[return-value]
+
+    minimal_service = AgentExecutionService(
+        adapter_factory=lambda guard: RuntimeAdapters(
+            FakeEngine(), MinimalEnvelopeWorkspace()
+        ),
+        runtime_spec=lambda: RuntimeSpec(
+            runtime="codex", provider="openai", model="gpt-5.4"
+        ),
+        registry=FakeRegistry(),
+        assignment_payload=lambda _: _sample_assignment(["src/pkg/mod.py"]),
+        dispatch=FakeDispatch(),
+        handoff_provider=lambda: nullcontext(FakeHandoff()),
+        require_ci_tracking=False,
+        context_compiler=RecordingCompiler(),
+    )
+    minimal_service.execute(claim, assignment_input, lambda: None)
 
     # 3. Invalid compiler object fails fast with TypeError.
     with pytest.raises(TypeError):
