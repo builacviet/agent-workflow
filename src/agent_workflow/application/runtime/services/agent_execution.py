@@ -17,6 +17,7 @@ from agent_workflow.application.review.dtos import ReviewTask
 from agent_workflow.application.review.use_cases.get_review_context import (
     GetReviewContextOutput,
 )
+from agent_workflow.application.runtime.context_brief import IWorkerContextCompiler
 from agent_workflow.application.runtime.dtos import (
     RuntimePlan,
     RuntimeRequest,
@@ -72,6 +73,7 @@ class AgentExecutionService:
         require_ci_tracking: bool,
         ci: ICiTracking | None = None,
         task_runtime_spec: Callable[[CoderAssignmentOutput], RuntimeSpec] | None = None,
+        context_compiler: IWorkerContextCompiler | None = None,
     ) -> None:
         if type(require_ci_tracking) is not bool:
             raise InvalidApplicationRequestError("explicit boolean CI policy required")
@@ -86,6 +88,10 @@ class AgentExecutionService:
             or not callable(getattr(dispatch, "record_runtime_evidence", None))
             or not callable(handoff_provider)
             or (ci is not None and not callable(getattr(ci, "execute", None)))
+            or (
+                context_compiler is not None
+                and not callable(getattr(context_compiler, "compile_and_stage", None))
+            )
         ):
             raise TypeError(
                 "Worker requires injected runtime, workflow and evidence operations"
@@ -99,6 +105,7 @@ class AgentExecutionService:
         self._handoff_provider = handoff_provider
         self._require_ci_tracking = require_ci_tracking
         self._ci = ci
+        self._context_compiler = context_compiler
 
     def execute(
         self,
@@ -178,8 +185,25 @@ class AgentExecutionService:
         with _phase(engine, dispatch_id):
             engine.run_stage(claim, stage, "prepare", prepare_input)
         source = workspace.source(stage)
+        brief_note = ""
+        if self._context_compiler is not None:
+            brief_path, brief = self._context_compiler.compile_and_stage(
+                source, stage, context, envelope["write_paths"]
+            )
+            brief_summary = {
+                "brief_file": brief_path.name,
+                "context_files": len(brief.context_files),
+                "mapped_test_paths": list(brief.mapped_test_paths),
+                "truncated": brief.truncated,
+            }
+            brief_note = (
+                "\nPre-compiled context brief staged at "
+                f"{brief_path.name}: {json.dumps(brief_summary, sort_keys=True)}"
+            )
         prompt = (
-            "Implement only this authorized task; do not commit/push/approve.\n"
+            "Implement only this authorized task; do not commit/push/approve."
+            + brief_note
+            + "\n"
             + json.dumps(context)
         )
         engine.require_leadership()

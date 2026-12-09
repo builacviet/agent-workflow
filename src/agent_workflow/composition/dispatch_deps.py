@@ -19,6 +19,7 @@ from agent_workflow.application.exceptions import (
     RuntimeAdmissionError,
 )
 from agent_workflow.application.notifications import IOwnerNotifier
+from agent_workflow.application.runtime.context_brief import IWorkerContextCompiler
 from agent_workflow.application.runtime.ports import RuntimeAdapters
 from agent_workflow.application.runtime.services.agent_execution import (
     AgentExecutionService,
@@ -47,6 +48,9 @@ from agent_workflow.infrastructure.postgres_leadership import (
     PostgresLeadershipLock,
 )
 from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
+from agent_workflow.infrastructure.runtime.context_compiler import (
+    AstWorkerContextCompiler,
+)
 from agent_workflow.infrastructure.runtime.registry import (
     RuntimeRegistry,
     resolve_task_runtime_spec,
@@ -104,6 +108,7 @@ def create_dispatch_use_case(
     registry: RuntimeRegistry,
     app_config: AppConfig,
     owner_notifier: IOwnerNotifier | None = None,
+    context_compiler: IWorkerContextCompiler | None = None,
 ) -> RunDispatchPassUseCase:
     if type(registry) is not RuntimeRegistry:
         raise TypeError("Dispatch requires the composed runtime registry")
@@ -161,6 +166,11 @@ def create_dispatch_use_case(
         handoff_provider=handoff_provider,
         ci=ci_tracking,
         require_ci_tracking=True,
+        context_compiler=(
+            context_compiler
+            if context_compiler is not None
+            else AstWorkerContextCompiler()
+        ),
     )
 
     return RunDispatchPassUseCase(
