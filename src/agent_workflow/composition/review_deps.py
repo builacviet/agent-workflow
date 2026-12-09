@@ -60,6 +60,9 @@ from agent_workflow.infrastructure.database.repositories.task_repository import 
 )
 from agent_workflow.infrastructure.database.session_factory import PostgresFactory
 from agent_workflow.infrastructure.database.unit_of_work import SqlAlchemyUnitOfWork
+from agent_workflow.infrastructure.notifications.telegram import (
+    load_optional_owner_notifier,
+)
 from agent_workflow.infrastructure.review.bundle_builder import LocalReviewBundleBuilder
 from agent_workflow.infrastructure.review.docker_reviewer import (
     EphemeralDockerReviewExecutor,
@@ -194,6 +197,8 @@ def compose_review_execution(
             phase_key="tl-reviewer.review",
         )
 
+    owner_notifier = load_optional_owner_notifier(environ)
+
     with PostgresFactory.open(app_config) as factory:
         list_queue = _ScopedListReviewQueue(
             factory, require_ci=app_config.ci_gate_required
@@ -227,4 +232,5 @@ def compose_review_execution(
             resolve_runtime_spec=resolve_reviewer_spec,
             github_publisher=github_publisher,
             pr_number_reader=ci_digest_reader,
+            owner_notifier=owner_notifier,
         )

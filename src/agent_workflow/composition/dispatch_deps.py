@@ -3,7 +3,7 @@ Responsibility: Preflight trusted adapters and scope dependencies for a dispatch
 Dependencies: Application Dispatch and runtime services, PostgreSQL and Worker adapters.
 """
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from functools import partial
 
@@ -18,6 +18,7 @@ from agent_workflow.application.exceptions import (
     InvalidApplicationRequestError,
     RuntimeAdmissionError,
 )
+from agent_workflow.application.notifications import IOwnerNotifier
 from agent_workflow.application.runtime.ports import RuntimeAdapters
 from agent_workflow.application.runtime.services.agent_execution import (
     AgentExecutionService,
@@ -36,6 +37,10 @@ from agent_workflow.infrastructure.database.repositories.dispatch_ledger import 
 from agent_workflow.infrastructure.database.session_factory import (
     PostgresFactory,
     PostgresUnavailableError,
+)
+from agent_workflow.infrastructure.notifications.telegram import (
+    NoOpOwnerNotifier,
+    load_optional_owner_notifier,
 )
 from agent_workflow.infrastructure.postgres_leadership import (
     LeadershipDomain,
@@ -59,6 +64,8 @@ from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
 @contextmanager
 def compose_dispatch_execution(
     settings: ResolvedControllerSettings,
+    *,
+    environ: Mapping[str, str] | None = None,
 ) -> Iterator[RunDispatchPassUseCase]:
     """Preflight the trusted adapters and lend one factory to the use case."""
     if type(settings) is not ResolvedControllerSettings or settings.worker is None:
@@ -74,10 +81,20 @@ def compose_dispatch_execution(
             "invalid PostgreSQL dispatch Worker configuration"
         ) from None
     validate_dispatch_worker_config(config, registry)
+    owner_notifier = load_optional_owner_notifier(environ)
     with PostgresFactory.open(app_config) as factory:
-        yield create_dispatch_use_case(
-            config, factory, registry=registry, app_config=app_config
-        )
+        if isinstance(owner_notifier, NoOpOwnerNotifier):
+            yield create_dispatch_use_case(
+                config, factory, registry=registry, app_config=app_config
+            )
+        else:
+            yield create_dispatch_use_case(
+                config,
+                factory,
+                registry=registry,
+                app_config=app_config,
+                owner_notifier=owner_notifier,
+            )
 
 
 def create_dispatch_use_case(
@@ -86,6 +103,7 @@ def create_dispatch_use_case(
     *,
     registry: RuntimeRegistry,
     app_config: AppConfig,
+    owner_notifier: IOwnerNotifier | None = None,
 ) -> RunDispatchPassUseCase:
     if type(registry) is not RuntimeRegistry:
         raise TypeError("Dispatch requires the composed runtime registry")
@@ -150,6 +168,7 @@ def create_dispatch_use_case(
         dispatch=dispatch,
         assignment=assignment,
         agent_execution=agent_execution,
+        owner_notifier=owner_notifier,
     )
 
 

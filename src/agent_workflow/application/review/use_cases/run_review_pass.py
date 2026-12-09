@@ -5,12 +5,17 @@ Dependencies: Application review/runtime contracts and Domain review policy.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast, get_args
 
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
+from agent_workflow.application.notifications import (
+    IOwnerNotifier,
+    OwnerNotification,
+)
 from agent_workflow.application.review.bundle import (
     IReviewBundleBuilder,
     IReviewExecutor,
@@ -46,6 +51,8 @@ from agent_workflow.application.runtime.dtos import RuntimeSpec
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.review.policy import verdict_allowed
 from agent_workflow.domain.states import WorkflowStatus
+
+logger = logging.getLogger(__name__)
 
 _ALLOWED_VERDICTS: Mapping[str, WorkflowStatus] = {
     WorkflowStatus.APPROVED.value: WorkflowStatus.APPROVED,
@@ -189,6 +196,7 @@ class RunReviewPassUseCase:
         reviewer: str = "tl-reviewer",
         github_publisher: IGitHubReviewPublisher | None = None,
         pr_number_reader: IReviewPrNumberReader | None = None,
+        owner_notifier: IOwnerNotifier | None = None,
     ) -> None:
         if not isinstance(reviewer, str) or not reviewer.strip():
             raise InvalidApplicationRequestError("reviewer identity must be non-blank")
@@ -202,6 +210,7 @@ class RunReviewPassUseCase:
         self._reviewer = reviewer
         self._github_publisher = github_publisher
         self._pr_number_reader = pr_number_reader
+        self._owner_notifier = owner_notifier
 
     def execute(self, request: RunReviewPassInput | None = None) -> RunReviewPassOutput:
         req = request if request is not None else RunReviewPassInput()
@@ -292,6 +301,33 @@ class RunReviewPassUseCase:
                     )
                 )
                 github_review_url = published.html_url
+
+        if self._owner_notifier is not None and verdict in {
+            WorkflowStatus.APPROVED,
+            WorkflowStatus.ESCALATED,
+        }:
+            event_type = (
+                "APPROVED" if verdict is WorkflowStatus.APPROVED else "ESCALATED"
+            )
+            try:
+                self._owner_notifier.notify(
+                    OwnerNotification(
+                        event_type=event_type,
+                        task_id=task_id,
+                        repository=context.task.repository,
+                        head_sha=claim.reviewed_sha,
+                        pr_url=github_review_url,
+                        review_round=claim.review_round,
+                        summary=summary,
+                    )
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Best-effort owner notification failed for task=%s event=%s (%s)",
+                    task_id,
+                    event_type,
+                    type(exc).__name__,
+                )
 
         return RunReviewPassOutput(
             reviewed=True,
