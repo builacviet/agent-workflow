@@ -430,3 +430,66 @@ def test_controller_cli_review_once_routes_cleanly(monkeypatch, tmp_path: Path, 
     out = capsys.readouterr().out
     assert "SH-02B-3" in out
     assert "APPROVED" in out
+
+
+def test_compose_review_execution_holds_no_db_session_open_during_execution(
+    monkeypatch, tmp_path: Path
+):
+    from agent_workflow.composition import review_deps
+    from agent_workflow.infrastructure.config.controller_settings import SystemSettings
+
+    active_sessions = 0
+    total_sessions = 0
+
+    class _FakeFactory:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        @contextmanager
+        def get_scoped_session(self):
+            nonlocal active_sessions, total_sessions
+            active_sessions += 1
+            total_sessions += 1
+            try:
+                yield Mock()
+            finally:
+                active_sessions -= 1
+
+    monkeypatch.setattr(
+        review_deps.PostgresFactory,
+        "open",
+        classmethod(lambda cls, cfg: _FakeFactory()),
+    )
+    monkeypatch.setattr(
+        review_deps.ListReviewQueueUseCase, "execute", lambda self, effort=None: ()
+    )
+
+    resolved = ResolvedControllerSettings(
+        app_config=AppConfig(
+            pg_runtime_dsn="postgresql+psycopg://user:pass@127.0.0.1/workflow_ci",
+            system=SystemSettings(
+                repository="builacviet/agent-workflow",
+                scratch="/tmp/review-scratch",
+            ),
+        ),
+        controller=GitHubSettings(
+            app_id=1001,
+            installation_id=2002,
+            app_slug="controller-app",
+            bot_id=3003,
+            pem="/tmp/unused.pem",
+        ),
+        worker=None,
+    )
+
+    with review_deps.compose_review_execution(resolved, repo_path=tmp_path) as use_case:
+        # Zero DB sessions held open when yielding to the caller / during Docker execution
+        assert active_sessions == 0
+        assert total_sessions == 0
+        result = use_case.execute()
+        assert result == RunReviewPassOutput(reviewed=False)
+        assert active_sessions == 0
+        assert total_sessions == 1

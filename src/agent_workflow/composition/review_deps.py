@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from agent_workflow.app_config import AppConfig, ResolvedControllerSettings
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
+from agent_workflow.application.review.dtos import ReviewQueueItem
 from agent_workflow.application.review.use_cases.claim_review import ClaimReviewUseCase
 from agent_workflow.application.review.use_cases.get_review_context import (
     GetReviewContextOutput,
@@ -26,6 +27,12 @@ from agent_workflow.application.review.use_cases.run_review_pass import (
 )
 from agent_workflow.application.review.use_cases.submit_review import (
     SubmitReviewUseCase,
+)
+from agent_workflow.application.review.use_cases.write_contracts import (
+    ClaimReviewInput,
+    ClaimReviewOutput,
+    SubmitReviewInput,
+    SubmitReviewOutput,
 )
 from agent_workflow.application.runtime.dtos import RuntimeSpec
 from agent_workflow.infrastructure.database.readers.ci_digest_reader import (
@@ -77,6 +84,62 @@ def create_get_review_context_use_case(
     )
 
 
+class _ScopedListReviewQueue:
+    """Open a short-lived PostgreSQL session only for the queue read."""
+
+    def __init__(self, factory: PostgresFactory, *, require_ci: bool) -> None:
+        self._factory = factory
+        self._require_ci = require_ci
+
+    def execute(
+        self, requested_effort: str | None = None
+    ) -> tuple[ReviewQueueItem, ...]:
+        with self._factory.get_scoped_session() as session:
+            return ListReviewQueueUseCase(
+                SqlAlchemyUnitOfWork(session),
+                PostgresReviewLeaseRepository(session),
+                PostgresReviewQueueReader(session),
+                require_ci=self._require_ci,
+                clock=time,
+            ).execute(requested_effort)
+
+
+class _ScopedClaimReview:
+    """Open a short-lived PostgreSQL session only for the atomic claim transaction."""
+
+    def __init__(self, factory: PostgresFactory, *, require_ci: bool) -> None:
+        self._factory = factory
+        self._require_ci = require_ci
+
+    def execute(self, request: ClaimReviewInput) -> ClaimReviewOutput:
+        with self._factory.get_scoped_session() as session:
+            return ClaimReviewUseCase(
+                SqlAlchemyUnitOfWork(session),
+                PostgresReviewWrites(session),
+                clock=time,
+                token=lambda: uuid4().hex,
+                require_ci=self._require_ci,
+            ).execute(request)
+
+
+class _ScopedSubmitReview:
+    """Open a short-lived PostgreSQL session only for the atomic submit transaction."""
+
+    def __init__(self, factory: PostgresFactory, *, require_ci: bool) -> None:
+        self._factory = factory
+        self._require_ci = require_ci
+
+    def execute(self, request: SubmitReviewInput) -> SubmitReviewOutput:
+        with self._factory.get_scoped_session() as session:
+            return SubmitReviewUseCase(
+                SqlAlchemyUnitOfWork(session),
+                PostgresReviewWrites(session),
+                clock=time,
+                token=lambda: uuid4().hex,
+                require_ci=self._require_ci,
+            ).execute(request)
+
+
 @contextmanager
 def compose_review_execution(
     settings: ResolvedControllerSettings,
@@ -108,33 +171,16 @@ def compose_review_execution(
             phase_key="tl-reviewer.review",
         )
 
-    with (
-        PostgresFactory.open(app_config) as factory,
-        factory.get_scoped_session() as session,
-    ):
-        uow = SqlAlchemyUnitOfWork(session)
-        writes = PostgresReviewWrites(session)
-        list_queue = ListReviewQueueUseCase(
-            uow,
-            PostgresReviewLeaseRepository(session),
-            PostgresReviewQueueReader(session),
-            require_ci=app_config.ci_gate_required,
-            clock=time,
+    with PostgresFactory.open(app_config) as factory:
+        list_queue = _ScopedListReviewQueue(
+            factory, require_ci=app_config.ci_gate_required
         )
         get_context = create_get_review_context_use_case(factory)
-        claim_review = ClaimReviewUseCase(
-            uow,
-            writes,
-            clock=time,
-            token=lambda: uuid4().hex,
-            require_ci=app_config.ci_gate_required,
+        claim_review = _ScopedClaimReview(
+            factory, require_ci=app_config.ci_gate_required
         )
-        submit_review = SubmitReviewUseCase(
-            uow,
-            writes,
-            clock=time,
-            token=lambda: uuid4().hex,
-            require_ci=app_config.ci_gate_required,
+        submit_review = _ScopedSubmitReview(
+            factory, require_ci=app_config.ci_gate_required
         )
         bundle_builder = LocalReviewBundleBuilder(
             scratch_root=scratch_root,
@@ -147,10 +193,10 @@ def compose_review_execution(
             credentials=app_config.credentials,
         )
         yield RunReviewPassUseCase(
-            list_queue=list_queue,
+            list_queue=list_queue,  # type: ignore[arg-type]
             get_context=get_context,
-            claim_review=claim_review,
-            submit_review=submit_review,
+            claim_review=claim_review,  # type: ignore[arg-type]
+            submit_review=submit_review,  # type: ignore[arg-type]
             bundle_builder=bundle_builder,
             executor=executor,
             resolve_runtime_spec=resolve_reviewer_spec,

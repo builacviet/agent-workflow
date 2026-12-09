@@ -250,6 +250,7 @@ def test_ephemeral_docker_reviewer_mounts_ro_uses_rm_and_no_github_or_db_creds(
     def fake_runner(cmd, **kwargs):
         captured["cmd"] = cmd
         captured["stdin"] = kwargs["input"]
+        captured["env"] = kwargs["env"]
         return subprocess.CompletedProcess(
             args=cmd,
             returncode=0,
@@ -272,6 +273,7 @@ def test_ephemeral_docker_reviewer_mounts_ro_uses_rm_and_no_github_or_db_creds(
             "ANTHROPIC_API_KEY": "test-key",
             "PG_RUNTIME_DSN": "postgresql+psycopg://secret:secret@127.0.0.1/db",
             "GITHUB_TOKEN": "ghp_secret",
+            "CONTROLLER_KEY_FILE": "/run/secret/app.pem",
         },
     )
 
@@ -297,14 +299,58 @@ def test_ephemeral_docker_reviewer_mounts_ro_uses_rm_and_no_github_or_db_creds(
     assert "--rm" in cmd
     assert "--read-only" in cmd
     assert f"type=bind,src={bundle},dst={CONTAINER_BUNDLE_PATH},readonly" in cmd
+    # MAJOR-01: pass --env <name> only on argv, never KEY=VALUE or secret value
+    assert "--env" in cmd
+    assert "ANTHROPIC_API_KEY" in cmd
     joined = " ".join(cmd)
+    assert "test-key" not in joined
+    assert "ANTHROPIC_API_KEY=" not in joined
     assert "PG_RUNTIME_DSN" not in joined
     assert "GITHUB_TOKEN" not in joined
     assert ".pem" not in joined
 
+    runner_env = captured["env"]
+    assert isinstance(runner_env, dict)
+    assert runner_env["ANTHROPIC_API_KEY"] == "test-key"
+    assert "PG_RUNTIME_DSN" not in runner_env
+    assert "GITHUB_TOKEN" not in runner_env
+    assert "CONTROLLER_KEY_FILE" not in runner_env
+
     wire_req = decode_request(captured["stdin"])
     assert wire_req.role == "tl-reviewer"
     assert wire_req.input_sha == "c" * 40
+
+
+def test_ephemeral_docker_reviewer_fails_closed_when_credential_env_missing_or_empty(
+    tmp_path: Path,
+):
+    bundle = tmp_path / "review_bundle.json"
+    bundle.write_text("{}", encoding="utf-8")
+    agent = _agent("claude-reviewer", credential="claude-key")
+    agent_cred = CredentialSettings(
+        id="claude-key",
+        kind="agent-auth",
+        env="ANTHROPIC_API_KEY",
+        purpose="reviewer",
+    )
+    req = ReviewExecutionRequest(
+        attempt_id="attempt-missing-env",
+        task_id="SH-02B-3",
+        reviewed_head_sha="c" * 40,
+        review_round=1,
+        bundle_path=bundle,
+        runtime_spec=RuntimeSpec("claude", "anthropic", "claude-sonnet-4-6", "high"),
+    )
+
+    for bad_env in ({}, {"ANTHROPIC_API_KEY": ""}):
+        executor = EphemeralDockerReviewExecutor(
+            agents=(agent,),
+            credentials=(agent_cred,),
+            runner=lambda *a, **kw: pytest.fail("must not launch container"),
+            environ=bad_env,
+        )
+        with pytest.raises(RuntimeAdmissionError, match="missing required agent-auth"):
+            executor.execute(req)
 
 
 def test_ephemeral_docker_reviewer_fails_closed_on_nonzero_exit_or_bad_json(

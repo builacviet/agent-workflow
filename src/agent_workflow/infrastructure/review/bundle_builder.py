@@ -176,7 +176,6 @@ def _verify_commit_exists(repo_path: Path, sha: str) -> None:
 
 def _extract_task_metadata(
     spec_json: str,
-    fallback_write_paths: tuple[str, ...],
 ) -> tuple[str, tuple[str, ...], str, tuple[str, ...]]:
     try:
         data = json.loads(spec_json)
@@ -207,7 +206,7 @@ def _extract_task_metadata(
     if raw_allowed is None:
         raw_allowed = data.get("write_paths")
     if raw_allowed is None:
-        allowed = fallback_write_paths
+        allowed: tuple[str, ...] = ()
     else:
         if not isinstance(raw_allowed, list | tuple) or any(
             not isinstance(item, str) for item in raw_allowed
@@ -266,7 +265,7 @@ class LocalReviewBundleBuilder:
             _verify_commit_exists(self._repo_path, context.previous_reviewed_sha)
 
         title, acceptance_criteria, definition_of_done, metadata_write_paths = (
-            _extract_task_metadata(task.spec_json, task.context_paths)
+            _extract_task_metadata(task.spec_json)
         )
         allowed_write_paths = self._allowed_write_paths_by_task.get(
             task.task_id, metadata_write_paths

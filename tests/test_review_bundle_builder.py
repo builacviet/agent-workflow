@@ -307,3 +307,46 @@ def test_bundle_builder_rejects_git_worktree_staging_and_path_escape(tmp_path: P
             head_sha=round1_sha,
             review_round=1,
         )
+
+
+def test_bundle_builder_does_not_fallback_allowed_write_paths_to_context_paths(
+    tmp_path: Path,
+):
+    repo, base_sha, round1_sha, _ = _init_repo(tmp_path)
+    scratch = tmp_path / "scratch"
+    task = ReviewTask(
+        task_id="SH-02B-3",
+        repository="builacviet/agent-workflow",
+        branch="codex/sh-02b-3-tl-reviewer",
+        base_sha=base_sha,
+        current_head_sha=round1_sha,
+        requested_effort="medium",
+        require_verified_effort=0,
+        max_review_rounds=2,
+        completed_review_rounds=0,
+        status=WorkflowStatus.IN_REVIEW,
+        created_at=100.0,
+        updated_at=200.0,
+        context_paths=("src/allowed.py",),
+        spec_json=json.dumps({"title": "No write paths specified"}),
+    )
+    ctx = GetReviewContextOutput(
+        task=task,
+        review_round=1,
+        rounds_remaining=2,
+        previous_reviewed_sha=None,
+        previous_verdict=None,
+        previous_reviews=(),
+        events=(),
+    )
+
+    builder = LocalReviewBundleBuilder(scratch_root=scratch, repo_path=repo)
+    staged = builder.build_and_stage(
+        attempt_id="attempt-no-write-paths",
+        context=ctx,
+        head_sha=round1_sha,
+        review_round=1,
+    )
+
+    assert staged.bundle.task.allowed_write_paths == ()
+    assert "src/allowed.py" in staged.bundle.deterministic_checks.scope_violations

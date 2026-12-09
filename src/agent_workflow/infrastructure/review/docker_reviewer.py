@@ -162,17 +162,38 @@ class EphemeralDockerReviewExecutor:
                         "forbidden credential env for reviewer container"
                     )
                 value = self._environ.get(credential.env)
-                if value:
-                    args += ["--env", f"{credential.env}={value}"]
+                if not isinstance(value, str) or not value:
+                    raise RuntimeAdmissionError(
+                        f"missing required agent-auth credential env: {credential.env}"
+                    )
+                args += ["--env", credential.env]
 
         args += [agent.image, "review"]
         return args
+
+    def _sanitized_runner_env(
+        self, credential: CredentialSettings | None
+    ) -> dict[str, str]:
+        sanitized = {
+            key: value
+            for key, value in self._environ.items()
+            if key not in _FORBIDDEN_ENV_KEYS and not key.endswith("_KEY_FILE")
+        }
+        if credential is not None and credential.env:
+            value = self._environ.get(credential.env)
+            if not isinstance(value, str) or not value:
+                raise RuntimeAdmissionError(
+                    f"missing required agent-auth credential env: {credential.env}"
+                )
+            sanitized[credential.env] = value
+        return sanitized
 
     def execute(self, request: ReviewExecutionRequest) -> ReviewVerdictPayload:
         agent, credential = _resolve_agent_and_credential(
             request.runtime_spec, self._agents, self._credentials
         )
         cmd = self.build_docker_command(request, agent=agent, credential=credential)
+        runner_env = self._sanitized_runner_env(credential)
 
         wire_request = ExecuteAgentRequest(
             version=WIRE_VERSION,
@@ -194,6 +215,7 @@ class EphemeralDockerReviewExecutor:
             completed = self._runner(
                 cmd,
                 input=stdin_payload,
+                env=runner_env,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
