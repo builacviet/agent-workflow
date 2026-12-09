@@ -512,6 +512,35 @@ def test_agent_execution_service_optional_context_compiler_wiring(
     )
     minimal_service.execute(claim, assignment_input, lambda: None)
 
+    # 2c. Synthetic non-existent Path stage/source skips context compilation safely.
+    class SyntheticPathWorkspace(FakeWorkspace):
+        def prepare_stage(self, claim: DispatchClaim, context: dict):
+            return tmp_path / "nonexistent-stage", {
+                "handoff_path": ".runtime/handoff.json"
+            }  # type: ignore[return-value]
+
+        def source(self, stage: Path) -> Path:
+            return stage / "source"
+
+    synthetic_service = AgentExecutionService(
+        adapter_factory=lambda guard: RuntimeAdapters(
+            FakeEngine(), SyntheticPathWorkspace()
+        ),
+        runtime_spec=lambda: RuntimeSpec(
+            runtime="codex", provider="openai", model="gpt-5.4"
+        ),
+        registry=FakeRegistry(),
+        assignment_payload=lambda _: _sample_assignment(["src/pkg/mod.py"]),
+        dispatch=FakeDispatch(),
+        handoff_provider=lambda: nullcontext(FakeHandoff()),
+        require_ci_tracking=False,
+        context_compiler=RecordingCompiler(),
+    )
+    events.clear()
+    synthetic_service.execute(claim, assignment_input, lambda: None)
+    assert "compile_brief" not in events
+    assert events[:2] == ["stage:prepare", "code"]
+
     # 3. Invalid compiler object fails fast with TypeError.
     with pytest.raises(TypeError):
         make_service(object())

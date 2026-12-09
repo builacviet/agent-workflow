@@ -7,6 +7,7 @@ import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 from agent_workflow.application.dispatch.ports import DispatchClaim
 from agent_workflow.application.exceptions import (
@@ -186,7 +187,13 @@ class AgentExecutionService:
             engine.run_stage(claim, stage, "prepare", prepare_input)
         source = workspace.source(stage)
         brief_note = ""
-        if self._context_compiler is not None:
+        if (
+            self._context_compiler is not None
+            and isinstance(source, Path)
+            and isinstance(stage, Path)
+            and source.is_dir()
+            and stage.is_dir()
+        ):
             write_paths = (
                 envelope.get("write_paths") or context.get("allowed_write_paths") or ()
             )
