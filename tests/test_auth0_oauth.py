@@ -218,12 +218,63 @@ def test_oauth_diagnostics_bounded(jwt_case, monkeypatch, caplog):
     [
         "https://chatgpt.com/oauth/client.json",
         "https://chatgpt.com/oauth/BpZIpxL-aggt/client.json",
+        "https://antigravity.google/oauth/client-metadata.json",
         "tpc_2cEspQ3q4E2X6saM9oKUE4",
     ],
 )
 def test_exact_cimd_identity_configuration_allowed(monkeypatch, auth_config, client_id):
     monkeypatch.setenv("WFC_AUTH0_CLIENT_ID", client_id)
     assert load_auth0_config("test.example.org").client_id == client_id
+
+
+def test_multiple_exact_client_ids_allowed_and_verified(monkeypatch, jwt_case):
+    verifier, sign, _ = jwt_case
+    monkeypatch.delenv("WFC_AUTH0_CLIENT_ID", raising=False)
+    monkeypatch.setenv(
+        "WFC_OAUTH_EXPECTED_CLIENT_ID",
+        "https://antigravity.google/oauth/client-metadata.json, https://chatgpt.com/oauth/client.json",
+    )
+    config = load_auth0_config("test.example.org")
+    assert config.allowed_client_ids == (
+        "https://antigravity.google/oauth/client-metadata.json",
+        "https://chatgpt.com/oauth/client.json",
+    )
+    verifier.config = config
+    ag = asyncio.run(
+        verifier.verify_token(
+            sign(azp="https://antigravity.google/oauth/client-metadata.json")
+        )
+    )
+    cg = asyncio.run(
+        verifier.verify_token(sign(azp="https://chatgpt.com/oauth/client.json"))
+    )
+    other = asyncio.run(
+        verifier.verify_token(sign(azp="https://evil.example/oauth/client.json"))
+    )
+    assert ag is not None
+    assert ag.client_id == "https://antigravity.google/oauth/client-metadata.json"
+    assert cg is not None
+    assert cg.client_id == "https://chatgpt.com/oauth/client.json"
+    assert other is None
+
+
+@pytest.mark.parametrize(
+    "client_id",
+    [
+        "https://antigravity.google/oauth/client-metadata.json,",
+        ",https://antigravity.google/oauth/client-metadata.json",
+        "https://antigravity.google/oauth/client-metadata.json,https://evil.example/oauth/client.json",
+        "http://antigravity.google/oauth/client-metadata.json",
+        "https://antigravity.google/oauth/client-metadata.json?x=1",
+    ],
+)
+def test_multi_client_id_rejects_malformed_or_unknown_entries(
+    monkeypatch, auth_config, client_id
+):
+    monkeypatch.delenv("WFC_AUTH0_CLIENT_ID", raising=False)
+    monkeypatch.setenv("WFC_OAUTH_EXPECTED_CLIENT_ID", client_id)
+    with pytest.raises(ValueError, match="CLIENT_ID"):
+        load_auth0_config("test.example.org")
 
 
 @pytest.mark.parametrize(
