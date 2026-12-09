@@ -39,6 +39,7 @@ from agent_workflow.infrastructure.database.session_factory import (
     PostgresUnavailableError,
 )
 from agent_workflow.infrastructure.notifications.telegram import (
+    NoOpOwnerNotifier,
     load_optional_owner_notifier,
 )
 from agent_workflow.infrastructure.postgres_leadership import (
@@ -82,13 +83,18 @@ def compose_dispatch_execution(
     validate_dispatch_worker_config(config, registry)
     owner_notifier = load_optional_owner_notifier(environ)
     with PostgresFactory.open(app_config) as factory:
-        yield create_dispatch_use_case(
-            config,
-            factory,
-            registry=registry,
-            app_config=app_config,
-            owner_notifier=owner_notifier,
-        )
+        if isinstance(owner_notifier, NoOpOwnerNotifier):
+            yield create_dispatch_use_case(
+                config, factory, registry=registry, app_config=app_config
+            )
+        else:
+            yield create_dispatch_use_case(
+                config,
+                factory,
+                registry=registry,
+                app_config=app_config,
+                owner_notifier=owner_notifier,
+            )
 
 
 def create_dispatch_use_case(

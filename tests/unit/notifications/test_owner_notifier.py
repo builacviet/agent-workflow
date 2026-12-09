@@ -812,3 +812,68 @@ def test_composition_dispatch_deps_fails_closed_on_partial_telegram_env(
         ):
             pass
     open_pg.assert_not_called()
+
+
+def test_composition_dispatch_deps_omits_owner_notifier_kwarg_when_noop() -> None:
+    app_config = AppConfig(
+        pg_runtime_dsn="postgresql+psycopg://user:pass@127.0.0.1/workflow_ci",
+    )
+    worker = WorkerSettings(
+        app_id=1,
+        installation_id=2,
+        app_slug="coder-bot",
+        bot_id=3,
+        pem="/tmp/unused.pem",
+        agent_runtime_image_id="sha256:" + "a" * 64,
+    )
+    settings = ResolvedControllerSettings(
+        app_config=app_config,
+        controller=GitHubSettings(
+            app_id=1, installation_id=2, app_slug="app", bot_id=3, pem="/tmp/unused.pem"
+        ),
+        worker=worker,
+    )
+    fake_factory = Mock()
+    fake_factory.__enter__ = Mock(return_value=fake_factory)
+    fake_factory.__exit__ = Mock(return_value=False)
+
+    seen_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    def legacy_create(config, factory, *, registry, app_config):
+        seen_calls.append(
+            ((config, factory), {"registry": registry, "app_config": app_config})
+        )
+        return Mock()
+
+    with (
+        patch.object(dispatch_deps, "validate_sandbox_state_dir"),
+        patch.object(dispatch_deps, "validate_dispatch_worker_config"),
+        patch.object(dispatch_deps.PostgresFactory, "open", return_value=fake_factory),
+        patch.object(
+            dispatch_deps, "create_dispatch_use_case", side_effect=legacy_create
+        ),
+    ):
+        with dispatch_deps.compose_dispatch_execution(settings, environ={}):
+            pass
+
+    assert len(seen_calls) == 1
+
+    with (
+        patch.object(dispatch_deps, "validate_sandbox_state_dir"),
+        patch.object(dispatch_deps, "validate_dispatch_worker_config"),
+        patch.object(dispatch_deps.PostgresFactory, "open", return_value=fake_factory),
+        patch.object(dispatch_deps, "create_dispatch_use_case") as create_mock,
+    ):
+        with dispatch_deps.compose_dispatch_execution(
+            settings,
+            environ={
+                "TELEGRAM_BOT_TOKEN": VALID_TOKEN,
+                "TELEGRAM_CHAT_ID": VALID_CHAT_ID,
+            },
+        ):
+            pass
+
+    create_mock.assert_called_once()
+    assert isinstance(
+        create_mock.call_args.kwargs["owner_notifier"], TelegramOwnerNotifier
+    )
