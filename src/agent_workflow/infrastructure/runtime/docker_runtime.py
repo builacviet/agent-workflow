@@ -87,6 +87,7 @@ class DockerRuntime:
         self.dispatch = dispatch
         self.sandbox = sandbox
         self._leadership_guard = leadership_guard
+        self._code_stage_context: tuple[str, str | None, str] | None = None
 
     def require_leadership(self) -> None:
         check_deadline()
@@ -182,16 +183,15 @@ class DockerRuntime:
         elif approved_image_id is None:
             raise RuntimeAdmissionError("approved runtime image required")
         if request.spec.runtime in {"codex", "gemini"}:
-            output = self.run_stage(
-                claim,
-                source,
-                "code",
-                prompt,
-                code_plan=plan,
-                runtime=request.spec.runtime,
-                runtime_image_id=approved_image_id,
-                expected_model=request.spec.model,
+            self._code_stage_context = (
+                request.spec.runtime,
+                approved_image_id,
+                request.spec.model,
             )
+            try:
+                output = self.run_stage(claim, source, "code", prompt, code_plan=plan)
+            finally:
+                self._code_stage_context = None
             return output, approved_image_id
 
         policy = SandboxPolicy(timeout_seconds=self._remaining_seconds(claim))
@@ -295,9 +295,6 @@ class DockerRuntime:
         prompt: str = "",
         *,
         code_plan: RuntimePlan | None = None,
-        runtime: str | None = None,
-        runtime_image_id: str | None = None,
-        expected_model: str | None = None,
     ) -> bytes:
         dispatch_id = claim.dispatch_id
         host = _DOCKER_HOST.get()
@@ -318,26 +315,8 @@ class DockerRuntime:
                 if not existing:
                     self.require_leadership()
                     self._record_engine(dispatch_id, host, _require_engine())
-                return self._docker_bound(
-                    claim,
-                    stage,
-                    mode,
-                    prompt,
-                    code_plan,
-                    runtime=runtime,
-                    runtime_image_id=runtime_image_id,
-                    expected_model=expected_model,
-                )
-        return self._docker_bound(
-            claim,
-            stage,
-            mode,
-            prompt,
-            code_plan,
-            runtime=runtime,
-            runtime_image_id=runtime_image_id,
-            expected_model=expected_model,
-        )
+                return self._docker_bound(claim, stage, mode, prompt, code_plan)
+        return self._docker_bound(claim, stage, mode, prompt, code_plan)
 
     def _docker_bound(
         self,
@@ -346,17 +325,18 @@ class DockerRuntime:
         mode: str,
         prompt: str,
         code_plan: RuntimePlan | None,
-        *,
-        runtime: str | None = None,
-        runtime_image_id: str | None = None,
-        expected_model: str | None = None,
     ) -> bytes:
         host, daemon_id = self.sandbox.recovery_engine(claim.dispatch_id)
         _assert_selected_host(host)
         _assert_daemon(daemon_id)
         if mode not in {"prepare", "publish", "code", "test", "probe"}:
             raise RuntimeAdmissionError("unknown worker stage")
-        stage_runtime = self.config.runtime if runtime is None else runtime
+        stage_context = self._code_stage_context if mode == "code" else None
+        stage_runtime = (
+            stage_context[0] if stage_context is not None else self.config.runtime
+        )
+        runtime_image_id = stage_context[1] if stage_context is not None else None
+        expected_model = stage_context[2] if stage_context is not None else None
         trusted_image, runtime_image = validate_image_ids(self.config)
         image_id = (
             trusted_image

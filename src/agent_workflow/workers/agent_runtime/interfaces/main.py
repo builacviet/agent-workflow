@@ -50,7 +50,13 @@ def main(
             payload = encode_response(response)
         output.write(payload + "\n")
     except RuntimeExecutionError as exc:
-        errors.write(f"{exc}\n")
+        message = str(exc)
+        if message.startswith(
+            ("Gemini execution failed: ", "Codex execution failed: ")
+        ):
+            errors.write(f"{message}\n")
+        else:
+            errors.write("agent runtime failed\n")
         return 1
     except Exception:
         errors.write("agent runtime failed\n")
