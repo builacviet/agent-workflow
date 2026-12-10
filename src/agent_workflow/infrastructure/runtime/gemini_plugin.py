@@ -19,7 +19,8 @@ from agent_workflow.contracts.agent_runtime import (
 )
 
 GEMINI_CLI_VERSION = "0.73.0"
-GEMINI_MODEL_ENV = "WFC_PLUGIN_GEMINI_MODEL"
+PLUGIN_RUNTIME_ENV = "WFC_PLUGIN_RUNTIME"
+PLUGIN_MODEL_ENV = "WFC_PLUGIN_MODEL"
 GEMINI_SUPPORTED_MODELS = (
     "gemini-2.5-pro",
     "gemini-2.5-flash",
@@ -38,9 +39,10 @@ class GeminiCLIPlugin:
             ("google", model, None) for model in GEMINI_SUPPORTED_MODELS
         ),
         capabilities=frozenset({"workspace-read", "workspace-write"}),
-        approved_plan_env=frozenset({GEMINI_MODEL_ENV}),
+        approved_plan_env=frozenset({PLUGIN_RUNTIME_ENV, PLUGIN_MODEL_ENV}),
         approved_plan_values=frozenset(
-            (GEMINI_MODEL_ENV, model) for model in GEMINI_SUPPORTED_MODELS
+            {(PLUGIN_RUNTIME_ENV, "gemini")}
+            | {(PLUGIN_MODEL_ENV, model) for model in GEMINI_SUPPORTED_MODELS}
         ),
     )
 
@@ -50,7 +52,13 @@ class GeminiCLIPlugin:
         )
 
     def plan(self, request: RuntimeRequest) -> RuntimePlan:
-        return RuntimePlan(("code",), ((GEMINI_MODEL_ENV, request.spec.model),))
+        return RuntimePlan(
+            ("code",),
+            (
+                (PLUGIN_RUNTIME_ENV, "gemini"),
+                (PLUGIN_MODEL_ENV, request.spec.model),
+            ),
+        )
 
     def result(self, request: RuntimeRequest, output: bytes) -> WorkerResult:
         try:

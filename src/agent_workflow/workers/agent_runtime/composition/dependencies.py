@@ -10,6 +10,9 @@ from agent_workflow.workers.agent_runtime.application.ports import IAgentExecuto
 from agent_workflow.workers.agent_runtime.application.use_cases.execute_agent import (
     ExecuteAgent,
 )
+from agent_workflow.workers.agent_runtime.infrastructure.agy_executor import (
+    AgyCliExecutor,
+)
 from agent_workflow.workers.agent_runtime.infrastructure.codex_executor import (
     CodexCliExecutor,
 )
@@ -28,6 +31,14 @@ def create_gemini_execute_agent() -> ExecuteAgent:
 
 def create_gemini_executor() -> GeminiCliExecutor:
     return GeminiCliExecutor()
+
+
+def create_agy_execute_agent() -> ExecuteAgent:
+    return ExecuteAgent(AgyCliExecutor(), time.time)
+
+
+def create_agy_executor() -> AgyCliExecutor:
+    return AgyCliExecutor()
 
 
 def create_execute_agent(

@@ -52,7 +52,11 @@ def main(
     except RuntimeExecutionError as exc:
         message = str(exc)
         if message.startswith(
-            ("Gemini execution failed: ", "Codex execution failed: ")
+            (
+                "Agy execution failed: ",
+                "Gemini execution failed: ",
+                "Codex execution failed: ",
+            )
         ):
             errors.write(f"{message}\n")
         else:

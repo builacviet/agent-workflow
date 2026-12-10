@@ -1491,6 +1491,7 @@ def agent_runtime_composition_calls(source: str) -> set[str]:
     violations = set()
     constructors = {
         _AGENT_WORKER + ".application.use_cases.execute_agent.ExecuteAgent",
+        _AGENT_WORKER + ".infrastructure.agy_executor.AgyCliExecutor",
         _AGENT_WORKER + ".infrastructure.codex_executor.CodexCliExecutor",
         _AGENT_WORKER + ".infrastructure.gemini_executor.GeminiCliExecutor",
     }

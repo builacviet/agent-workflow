@@ -6,7 +6,6 @@ Dependencies: Application Dispatch and runtime services, PostgreSQL and Worker a
 import re
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import replace
 from functools import partial
 
 from agent_workflow.app_config import (
@@ -52,6 +51,7 @@ from agent_workflow.infrastructure.postgres_leadership import (
     LeadershipDomain,
     PostgresLeadershipLock,
 )
+from agent_workflow.infrastructure.runtime.agy_plugin import AgyCLIPlugin
 from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
 from agent_workflow.infrastructure.runtime.context_compiler import (
     AstWorkerContextCompiler,
@@ -71,6 +71,11 @@ from agent_workflow.infrastructure.runtime.worker_payload import (
 from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
 
 _IMAGE_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
+_RUNTIME_PLUGIN_FACTORIES: Mapping[str, Callable[[str | None], IAgentRuntimePlugin]] = {
+    "codex": CodexCLIPlugin,
+    "gemini": GeminiCLIPlugin,
+    "agy": AgyCLIPlugin,
+}
 
 
 def _resolve_runtime_image_id(
@@ -96,20 +101,12 @@ def _build_runtime_registry(
     app_config: AppConfig,
 ) -> RuntimeRegistry:
     plugins: list[IAgentRuntimePlugin] = []
-    codex_image_id = _resolve_runtime_image_id(config, app_config, "codex")
-    gemini_image_id = _resolve_runtime_image_id(config, app_config, "gemini")
-    if codex_image_id is not None or gemini_image_id is None:
-        codex_plugin = CodexCLIPlugin(config.agent_runtime_image_id)
-        if (
-            codex_image_id is not None
-            and codex_image_id != config.agent_runtime_image_id
-        ):
-            codex_plugin.manifest = replace(
-                codex_plugin.manifest, approved_image_id=codex_image_id
-            )
-        plugins.append(codex_plugin)
-    if gemini_image_id is not None:
-        plugins.append(GeminiCLIPlugin(gemini_image_id))
+    for runtime, plugin_factory in _RUNTIME_PLUGIN_FACTORIES.items():
+        image_id = _resolve_runtime_image_id(config, app_config, runtime)
+        if image_id is not None:
+            plugins.append(plugin_factory(image_id))
+    if not plugins:
+        plugins.append(CodexCLIPlugin(config.agent_runtime_image_id))
     return RuntimeRegistry(tuple(plugins))
 
 

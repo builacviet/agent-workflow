@@ -7,8 +7,9 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from agent_workflow.application.dispatch.ports import DispatchClaim
@@ -45,13 +46,139 @@ from agent_workflow.infrastructure.runtime.sandbox import (
     docker_security_args,
 )
 from agent_workflow.infrastructure.runtime.worker_config import (
+    AGY_AUTH_PURPOSE_LABEL,
     CODEX_AUTH_PURPOSE_LABEL,
     LEGACY_CODEX_AUTH_VOLUME,
+    validate_agy_auth_volume,
     validate_codex_auth_volume,
     validate_gemini_auth_env,
     validate_image_ids,
 )
 from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
+
+
+def _codex_expected_plan(model: str, _effort: str | None) -> RuntimePlan:
+    return RuntimePlan(("code",), (("WFC_CODEX_MODEL", model),))
+
+
+def _gemini_expected_plan(model: str, _effort: str | None) -> RuntimePlan:
+    return RuntimePlan(
+        ("code",),
+        (("WFC_PLUGIN_RUNTIME", "gemini"), ("WFC_PLUGIN_MODEL", model)),
+    )
+
+
+def _agy_expected_plan(model: str, effort: str | None) -> RuntimePlan:
+    env_pairs: list[tuple[str, str]] = [
+        ("WFC_PLUGIN_RUNTIME", "agy"),
+        ("WFC_PLUGIN_MODEL", model),
+    ]
+    if effort is not None:
+        env_pairs.append(("WFC_PLUGIN_EFFORT", effort))
+    return RuntimePlan(("code",), tuple(env_pairs))
+
+
+def _inspect_and_mount_auth_volume(
+    *,
+    volume: str,
+    mount_dst: str,
+    purpose_label: str,
+    expected_purpose: str,
+    display_name: str,
+    legacy_volume: str | None = None,
+) -> list[str]:
+    # Inspect only this existing named volume; Docker must never provision it.
+    raw = sandbox.docker_command(["docker", "volume", "inspect", volume])
+    try:
+        rows = json.loads(raw)
+        metadata = rows[0] if isinstance(rows, list) and len(rows) == 1 else {}
+        valid = (
+            isinstance(metadata, dict)
+            and metadata.get("Name") == volume
+            and metadata.get("Driver") == "local"
+            and metadata.get("Options") in (None, {})
+            and (
+                (legacy_volume is not None and volume == legacy_volume)
+                or (
+                    isinstance(metadata.get("Labels"), dict)
+                    and metadata["Labels"].get(purpose_label) == expected_purpose
+                )
+            )
+        )
+    except (ValueError, TypeError):
+        valid = False
+    if not valid:
+        raise RuntimeAdmissionError(f"{display_name} auth volume metadata differs")
+    return ["--mount", f"type=volume,src={volume},dst={mount_dst}"]
+
+
+def _attach_codex_auth(config: WorkerSettings) -> list[str]:
+    try:
+        volume = validate_codex_auth_volume(config.codex_auth_volume)
+    except InvalidApplicationRequestError:
+        raise RuntimeAdmissionError(
+            "approved Codex auth volume name required"
+        ) from None
+    return _inspect_and_mount_auth_volume(
+        volume=volume,
+        mount_dst="/home/coder/.codex",
+        purpose_label=CODEX_AUTH_PURPOSE_LABEL,
+        expected_purpose="codex",
+        display_name="Codex",
+        legacy_volume=LEGACY_CODEX_AUTH_VOLUME,
+    )
+
+
+def _attach_gemini_auth(config: WorkerSettings) -> list[str]:
+    try:
+        auth_env = validate_gemini_auth_env(config.agent_auth_env)
+    except InvalidApplicationRequestError:
+        raise RuntimeAdmissionError("approved Gemini API key env required") from None
+    raw_key = os.environ.get(auth_env)
+    if not isinstance(raw_key, str) or not raw_key.strip():
+        raise RuntimeAdmissionError("missing required Gemini API key env")
+    # Pass env var name only so Docker inherits the secret from process env.
+    return ["--env", auth_env]
+
+
+def _attach_agy_auth(config: WorkerSettings) -> list[str]:
+    try:
+        volume = validate_agy_auth_volume(config.codex_auth_volume)
+    except InvalidApplicationRequestError:
+        raise RuntimeAdmissionError("approved Agy auth volume name required") from None
+    return _inspect_and_mount_auth_volume(
+        volume=volume,
+        mount_dst="/home/coder/.gemini",
+        purpose_label=AGY_AUTH_PURPOSE_LABEL,
+        expected_purpose="agy",
+        display_name="Agy",
+    )
+
+
+@dataclass(frozen=True)
+class _BuiltinRuntimePolicy:
+    display_name: str
+    expected_plan: Callable[[str, str | None], RuntimePlan]
+    attach_auth: Callable[[WorkerSettings], list[str]]
+
+
+_BUILTIN_RUNTIMES: Mapping[str, _BuiltinRuntimePolicy] = {
+    "codex": _BuiltinRuntimePolicy(
+        display_name="Codex",
+        expected_plan=_codex_expected_plan,
+        attach_auth=_attach_codex_auth,
+    ),
+    "gemini": _BuiltinRuntimePolicy(
+        display_name="Gemini",
+        expected_plan=_gemini_expected_plan,
+        attach_auth=_attach_gemini_auth,
+    ),
+    "agy": _BuiltinRuntimePolicy(
+        display_name="Agy",
+        expected_plan=_agy_expected_plan,
+        attach_auth=_attach_agy_auth,
+    ),
+}
 
 
 class DockerRuntime:
@@ -87,7 +214,7 @@ class DockerRuntime:
         self.dispatch = dispatch
         self.sandbox = sandbox
         self._leadership_guard = leadership_guard
-        self._code_stage_context: tuple[str, str | None, str] | None = None
+        self._code_stage_context: tuple[str, str | None, str, str | None] | None = None
 
     def require_leadership(self) -> None:
         check_deadline()
@@ -97,7 +224,7 @@ class DockerRuntime:
 
     def validate_image(self, approved_image_id: str | None) -> None:
         _, runtime_image = validate_image_ids(self.config)
-        if self.config.runtime in {"codex", "gemini"}:
+        if self.config.runtime in _BUILTIN_RUNTIMES:
             if approved_image_id != runtime_image:
                 raise RuntimeAdmissionError("built-in image differs from approved pin")
         elif approved_image_id is None or not self._fixture_runtime_image:
@@ -137,28 +264,20 @@ class DockerRuntime:
             )
         ):
             raise RuntimeContractError("runtime request differs from claim or config")
-        if request.spec.runtime in {"codex", "gemini"}:
+        builtin_policy = _BUILTIN_RUNTIMES.get(request.spec.runtime)
+        if builtin_policy is not None:
             trusted_image, runtime_image = validate_image_ids(self.config)
-            if request.spec.runtime == "codex":
-                if (
-                    self.config.runtime == "codex"
-                    and approved_image_id != runtime_image
-                ) or (
-                    not isinstance(approved_image_id, str)
-                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", approved_image_id)
-                    or approved_image_id == trusted_image
-                ):
-                    raise RuntimeContractError("Codex image differs from admission")
-            else:
-                if (
-                    self.config.runtime == "gemini"
-                    and approved_image_id != runtime_image
-                ) or (
-                    not isinstance(approved_image_id, str)
-                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", approved_image_id)
-                    or approved_image_id == trusted_image
-                ):
-                    raise RuntimeContractError("Gemini image differs from admission")
+            if (
+                self.config.runtime == request.spec.runtime
+                and approved_image_id != runtime_image
+            ) or (
+                not isinstance(approved_image_id, str)
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", approved_image_id)
+                or approved_image_id == trusted_image
+            ):
+                raise RuntimeContractError(
+                    f"{builtin_policy.display_name} image differs from admission"
+                )
             try:
                 prompt = encode_request(
                     ExecuteAgentRequest(
@@ -182,11 +301,12 @@ class DockerRuntime:
                 raise RuntimeContractError("invalid agent request") from None
         elif approved_image_id is None:
             raise RuntimeAdmissionError("approved runtime image required")
-        if request.spec.runtime in {"codex", "gemini"}:
+        if builtin_policy is not None:
             self._code_stage_context = (
                 request.spec.runtime,
                 approved_image_id,
                 request.spec.model,
+                request.spec.effort,
             )
             try:
                 output = self.run_stage(claim, source, "code", prompt, code_plan=plan)
@@ -214,18 +334,20 @@ class DockerRuntime:
         *,
         runtime: str | None = None,
         model: str | None = None,
+        effort: str | None = None,
     ) -> None:
         stage_runtime = self.config.runtime if runtime is None else runtime
         expected_model = self.config.model if model is None else model
-        if stage_runtime == "gemini":
-            if plan != RuntimePlan(
-                ("code",), (("WFC_PLUGIN_GEMINI_MODEL", expected_model),)
-            ):
-                raise RuntimeContractError(
-                    "built-in Gemini plan differs from admission"
-                )
-        elif plan != RuntimePlan(("code",), (("WFC_CODEX_MODEL", expected_model),)):
-            raise RuntimeContractError("built-in Codex plan differs from admission")
+        expected_effort = (
+            self.config.effort if runtime is None and effort is None else effort
+        )
+        policy = _BUILTIN_RUNTIMES.get(stage_runtime)
+        if policy is None:
+            raise RuntimeContractError("built-in runtime plan differs from admission")
+        if plan != policy.expected_plan(expected_model, expected_effort):
+            raise RuntimeContractError(
+                f"built-in {policy.display_name} plan differs from admission"
+            )
 
     @staticmethod
     def _remaining_seconds(claim: DispatchClaim) -> int:
@@ -337,6 +459,9 @@ class DockerRuntime:
         )
         runtime_image_id = stage_context[1] if stage_context is not None else None
         expected_model = stage_context[2] if stage_context is not None else None
+        expected_effort = (
+            stage_context[3] if stage_context is not None else self.config.effort
+        )
         trusted_image, runtime_image = validate_image_ids(self.config)
         image_id = (
             trusted_image
@@ -401,54 +526,15 @@ class DockerRuntime:
             args += _environment(code_plan.env if mode == "code" and code_plan else ())
         if mode == "code":
             self._validate_code_plan(
-                code_plan, runtime=stage_runtime, model=expected_model
+                code_plan,
+                runtime=stage_runtime,
+                model=expected_model,
+                effort=expected_effort,
             )
-            if stage_runtime == "gemini":
-                try:
-                    auth_env = validate_gemini_auth_env(self.config.agent_auth_env)
-                except InvalidApplicationRequestError:
-                    raise RuntimeAdmissionError(
-                        "approved Gemini API key env required"
-                    ) from None
-                raw_key = os.environ.get(auth_env)
-                if not isinstance(raw_key, str) or not raw_key.strip():
-                    raise RuntimeAdmissionError("missing required Gemini API key env")
-                # Pass env var name only so Docker inherits the secret from process env.
-                args += ["--env", auth_env]
-            else:
-                try:
-                    volume = validate_codex_auth_volume(self.config.codex_auth_volume)
-                except InvalidApplicationRequestError:
-                    raise RuntimeAdmissionError(
-                        "approved Codex auth volume name required"
-                    ) from None
-                # Inspect only this existing named volume; Docker must never provision it.
-                raw = sandbox.docker_command(["docker", "volume", "inspect", volume])
-                try:
-                    rows = json.loads(raw)
-                    metadata = (
-                        rows[0] if isinstance(rows, list) and len(rows) == 1 else {}
-                    )
-                    valid = (
-                        isinstance(metadata, dict)
-                        and metadata.get("Name") == volume
-                        and metadata.get("Driver") == "local"
-                        and metadata.get("Options") in (None, {})
-                        and (
-                            volume == LEGACY_CODEX_AUTH_VOLUME
-                            or isinstance(metadata.get("Labels"), dict)
-                            and metadata["Labels"].get(CODEX_AUTH_PURPOSE_LABEL)
-                            == "codex"
-                        )
-                    )
-                except (ValueError, TypeError):
-                    valid = False
-                if not valid:
-                    raise RuntimeAdmissionError("Codex auth volume metadata differs")
-                args += [
-                    "--mount",
-                    f"type=volume,src={volume},dst=/home/coder/.codex",
-                ]
+            policy = _BUILTIN_RUNTIMES.get(stage_runtime)
+            if policy is None:
+                raise RuntimeAdmissionError("unsupported built-in runtime")
+            args += policy.attach_auth(self.config)
         elif mode not in {"prepare", "publish"}:
             args += ["--network=none"]
 
