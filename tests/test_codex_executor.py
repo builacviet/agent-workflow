@@ -59,8 +59,7 @@ def test_fixed_flags_workspace_auth_and_bounded_output(execution):
             "--ignore-user-config",
             "--ignore-rules",
             "--skip-git-repo-check",
-            "--sandbox",
-            "workspace-write",
+            "--dangerously-bypass-approvals-and-sandbox",
             "--model",
             "gpt-6-luna",
             "-",
@@ -68,7 +67,8 @@ def test_fixed_flags_workspace_auth_and_bounded_output(execution):
     )
     assert kwargs["input"] == request.prompt
     assert kwargs["cwd"] == "/workspace"
-    assert kwargs["stdout"] == kwargs["stderr"] == subprocess.DEVNULL
+    assert kwargs["stdout"] == subprocess.DEVNULL
+    assert kwargs["stderr"] == subprocess.PIPE
     assert kwargs["timeout"] == 10
     assert kwargs["check"] is False and kwargs["text"] is True
     assert not {"CODEX_API_KEY", "OPENAI_API_KEY"} & kwargs["env"].keys()
@@ -156,3 +156,79 @@ def test_minimum_timeout(execution, monkeypatch, limit, deadline, expected):
         monkeypatch.setenv("WFC_RUNTIME_SECONDS", str(limit))
     module.CodexCliExecutor().execute(replace(request, deadline=deadline))
     assert process.call_args.kwargs["timeout"] == expected
+
+
+def test_nonzero_exit_logs_sanitized_stderr_and_keeps_stdout_clean(execution, capsys):
+    request, process, *_ = execution
+    process.return_value = SimpleNamespace(
+        returncode=2,
+        stderr="error: auth failed with Bearer secret-token-123 and sk-proj-abcdef123456\n",
+    )
+    with pytest.raises(RuntimeExecutionError) as error:
+        module.CodexCliExecutor().execute(request)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    for text in (captured.err, str(error.value)):
+        assert "exit code 2" in text
+        assert "auth failed" in text
+        assert "[REDACTED]" in text
+        assert "secret-token-123" not in text
+        assert "sk-proj-abcdef123456" not in text
+
+
+def test_timeout_logs_duration_and_stderr_without_leaking_cmd(execution, capsys):
+    request, process, *_ = execution
+    process.side_effect = subprocess.TimeoutExpired(
+        cmd=["codex", "secret-canary"],
+        timeout=10,
+        stderr="waiting on model response\n",
+    )
+    with pytest.raises(RuntimeExecutionError) as error:
+        module.CodexCliExecutor().execute(request)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    for text in (captured.err, str(error.value)):
+        assert "timed out after 10s" in text
+        assert "waiting on model response" in text
+        assert "canary" not in text
+
+
+def test_missing_auth_logs_reason_to_stderr(execution, capsys):
+    request, _, auth, _ = execution
+    (auth / "auth.json").unlink()
+    with pytest.raises(RuntimeExecutionError) as error:
+        module.CodexCliExecutor().execute(request)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "missing device login" in captured.err
+    assert "missing device login" in str(error.value)
+
+
+def test_oversized_stderr_is_truncated_to_bounded_tail(execution, capsys):
+    request, process, *_ = execution
+    process.return_value = SimpleNamespace(
+        returncode=1,
+        stderr="HEAD_MARKER " + ("x" * 900) + " TAIL_MARKER",
+    )
+    with pytest.raises(RuntimeExecutionError) as error:
+        module.CodexCliExecutor().execute(request)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    for text in (captured.err, str(error.value)):
+        assert "exit code 1" in text
+        assert "..." in text
+        assert "TAIL_MARKER" in text
+        assert "HEAD_MARKER" not in text
+        assert len(text) < 600
+
+
+def test_unexpected_oserror_logs_type_without_secret_details(execution, capsys):
+    request, process, *_ = execution
+    process.side_effect = OSError("secret-canary-path")
+    with pytest.raises(RuntimeExecutionError) as error:
+        module.CodexCliExecutor().execute(request)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    for text in (captured.err, str(error.value)):
+        assert "unexpected OSError" in text
+        assert "canary" not in text

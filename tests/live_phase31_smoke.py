@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import os
 import shutil
 import stat
@@ -62,15 +61,12 @@ def main() -> None:
         Path(directory).chmod(0o777)
         for name in names:
             (Path(directory) / name).chmod(0o666)
-    profile = ROOT / "docker/coder-seccomp.json"
     dispatch = Mock()
     dispatch.is_pre_launch.return_value = False
     runtime = DockerRuntime(
         WorkerSettings(
             trusted_git_image_id=args.trusted_git_image_id,
             agent_runtime_image_id=args.agent_runtime_image_id,
-            seccomp_profile=str(profile),
-            seccomp_sha256=hashlib.sha256(profile.read_bytes()).hexdigest(),
         ),
         dispatch=dispatch,
         leadership_guard=lambda: True,

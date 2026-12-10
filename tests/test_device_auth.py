@@ -1,6 +1,5 @@
 """Device auth integration without reading real tokens or calling a model."""
 
-import hashlib
 import json
 import runpy
 import sys
@@ -38,8 +37,6 @@ def test_only_code_gets_device_auth_mount(tmp_path, monkeypatch, mode):
     from agent_workflow.infrastructure.runtime import docker_runtime as module
     from agent_workflow.infrastructure.runtime import sandbox
 
-    profile = tmp_path / "profile.json"
-    profile.write_text("{}")
     pem = tmp_path / "app.pem"
     pem.write_text("synthetic")
     config = {
@@ -53,8 +50,6 @@ def test_only_code_gets_device_auth_mount(tmp_path, monkeypatch, mode):
         "model": "gpt-6-luna",
         "pem": str(pem),
         "codex_auth_volume": "techlead-review-poc_codex_auth",
-        "seccomp_profile": str(profile),
-        "seccomp_sha256": hashlib.sha256(profile.read_bytes()).hexdigest(),
     }
     calls, commands = [], []
     monkeypatch.delenv("DOCKER_CONTEXT", raising=False)

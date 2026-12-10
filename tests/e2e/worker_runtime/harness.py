@@ -6,7 +6,6 @@ All external service ports in the derived images are explicitly synthetic.
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import json
 import os
@@ -587,7 +586,6 @@ def postgres(engine: Engine, reference: str) -> str:
 
 
 def runtime_config(engine: Engine, trusted: str, runtime: str, *, pem: Path) -> dict:
-    profile = SOURCE / "docker/coder-seccomp.json"
     return {
         "trusted_git_image_id": trusted,
         "agent_runtime_image_id": runtime,
@@ -599,8 +597,6 @@ def runtime_config(engine: Engine, trusted: str, runtime: str, *, pem: Path) -> 
         "codex_auth_volume": engine.auth_volume,
         "runtime": "codex",
         "model": "gpt-6.1-sol",
-        "seccomp_profile": str(profile),
-        "seccomp_sha256": hashlib.sha256(profile.read_bytes()).hexdigest(),
         "tasks": {},
     }
 

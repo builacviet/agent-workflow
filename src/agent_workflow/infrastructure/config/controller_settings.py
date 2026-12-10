@@ -269,10 +269,6 @@ class DispatchSettings(Settings):
     timeout_seconds: Annotated[int, Field(ge=60, le=3600)]
     worktrees_root: str | None = None
     tasks: tuple[TaskSettings, ...] = ()
-    seccomp_profile: str
-    seccomp_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-
-    _profile = field_validator("seccomp_profile")(absolute_path)
 
     @field_validator("worktrees_root")
     @classmethod

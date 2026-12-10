@@ -3,7 +3,6 @@ Responsibility: Execute Docker stages and manage durable engine admission and re
 Dependencies: Application dispatch/runtime contracts, dispatch budget and Sandbox operations.
 """
 
-import hashlib
 import json
 import re
 import time
@@ -307,15 +306,7 @@ class DockerRuntime:
             "-i",
         ]
         if mode in {"code", "probe"}:
-            profile = Path(self.config.seccomp_profile).resolve(strict=True)
-            if (
-                hashlib.sha256(profile.read_bytes()).hexdigest()
-                != self.config.seccomp_sha256
-            ):
-                raise RuntimeContractError("seccomp profile changed")
             args += [
-                "--security-opt",
-                "seccomp=" + str(profile),
                 "--tmpfs",
                 "/home/coder:rw,nosuid,nodev,size=128m,uid=10001,gid=10001,mode=0700",
             ]

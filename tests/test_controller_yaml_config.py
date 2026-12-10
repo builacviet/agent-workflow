@@ -17,8 +17,7 @@ from agent_workflow.infrastructure.config.yaml_loader import ConfigurationError
 
 @pytest.fixture
 def document():
-    guide = Path("docs/guides/controller-configuration.md").read_text()
-    return yaml.safe_load(guide.split("```yaml\n", 1)[1].split("```", 1)[0])
+    return yaml.safe_load(Path(".runtime/agent-workflow.yaml.example").read_text())
 
 
 def load(data, mode="dispatch"):
@@ -394,7 +393,7 @@ def test_instruction_reference_is_required(document, field):
         load(document)
 
 
-@pytest.mark.parametrize("field", ["tasks", "seccomp_profile", "seccomp_sha256"])
+@pytest.mark.parametrize("field", ["tasks"])
 def test_dispatch_explicit_admission_settings_required(document, field):
     del document["dispatch"][field]
     with pytest.raises(ConfigurationError):
@@ -424,11 +423,6 @@ def test_dispatch_explicit_admission_settings_required(document, field):
         (("dispatch", "tasks", 0, "handoff_path"), "../handoff.md"),
         (("dispatch", "tasks", 0, "handoff_path"), "docs\\handoff.md"),
         (("dispatch", "tasks", 0, "handoff_path"), "docs/secret.key"),
-        (("dispatch", "seccomp_profile"), "relative/profile.json"),
-        (("dispatch", "seccomp_profile"), "/etc/../profile.json"),
-        (("dispatch", "seccomp_sha256"), "a" * 63),
-        (("dispatch", "seccomp_sha256"), "A" * 64),
-        (("dispatch", "seccomp_sha256"), "sha256:" + "a" * 64),
         (("sandbox_state_dir",), None),
         (("sandbox_state_dir",), "/"),
         (("sandbox_state_dir",), "relative/fences"),

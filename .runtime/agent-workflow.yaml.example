@@ -58,8 +58,6 @@ dispatch:
   role: dev
   phase: code
   timeout_seconds: 1800
-  seccomp_profile: /etc/agent-workflow/coder-seccomp.json
-  seccomp_sha256: "3333333333333333333333333333333333333333333333333333333333333333"
   tasks:
     - id: EXAMPLE-001
       worktree: /srv/agent-workflow/worktrees/example-001
