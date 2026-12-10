@@ -225,6 +225,38 @@ def test_gemini_registry_admission_and_rejection() -> None:
         RuntimeRegistry((GeminiCLIPlugin(None),))
 
 
+def test_gemini_plugin_dynamic_allowed_models() -> None:
+    plugin = GeminiCLIPlugin(GEMINI_IMAGE_ID, allowed_models=("gemini-3.5-pro",))
+    registry = RuntimeRegistry((plugin,))
+
+    request = _gemini_request(model="gemini-3.5-pro")
+    registry.validate_selection(
+        request.spec,
+        role="dev",
+        phase="code",
+        required_capabilities=frozenset({"workspace-write"}),
+    )
+    assert registry.plan(request) == RuntimePlan(
+        ("code",),
+        (
+            (PLUGIN_RUNTIME_ENV, "gemini"),
+            (PLUGIN_MODEL_ENV, "gemini-3.5-pro"),
+        ),
+    )
+
+    with pytest.raises(RuntimeAdmissionError, match="unsupported runtime"):
+        registry.validate_selection(
+            RuntimeSpec("gemini", "google", "gemini-2.5-pro", None),
+            role="dev",
+            phase="code",
+            required_capabilities=frozenset({"workspace-write"}),
+        )
+
+    for bad_models in ((), ("   ",), ("gemini-3.5-pro", ""), (123,), "gemini-3.5-pro"):
+        with pytest.raises(RuntimeAdmissionError, match="allowed_models"):
+            GeminiCLIPlugin(GEMINI_IMAGE_ID, allowed_models=bad_models)
+
+
 def test_dispatch_deps_registers_codex_only_and_multi_runtime(tmp_path: Path) -> None:
     codex_cfg = _worker_settings(
         tmp_path,

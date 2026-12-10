@@ -411,3 +411,42 @@ def test_runtime_env_requires_an_exact_nonsecret_literal(fake_request):
         registry.plan(fake_request)
     plugin.value = "safe-fixture"
     assert registry.plan(fake_request).env == (("WFC_PLUGIN_OPTION", "safe-fixture"),)
+
+
+def test_codex_plugin_dynamic_allowed_models(request_spec):
+    plugin = CodexCLIPlugin("sha256:" + "2" * 64, allowed_models=("gpt-7-preview",))
+    registry = RuntimeRegistry((plugin,))
+
+    custom_request = replace(
+        request_spec,
+        spec=RuntimeSpec("codex", "openai", "gpt-7-preview", None),
+    )
+    registry.validate_selection(
+        custom_request.spec,
+        role=custom_request.role,
+        phase=custom_request.phase,
+        required_capabilities=custom_request.required_capabilities,
+    )
+    assert registry.plan(custom_request) == RuntimePlan(
+        ("code",), (("WFC_CODEX_MODEL", "gpt-7-preview"),)
+    )
+
+    with pytest.raises(
+        RuntimeAdmissionError, match="unsupported runtime provider, model or effort"
+    ):
+        registry.validate_selection(
+            RuntimeSpec("codex", "openai", "gpt-6-luna", None),
+            role="dev",
+            phase="code",
+            required_capabilities=frozenset({"workspace-write"}),
+        )
+
+    for bad_models in (
+        (),
+        ("   ",),
+        ("gpt-7-preview", ""),
+        ("gpt-7-preview", 123),
+        "gpt-7-preview",
+    ):
+        with pytest.raises(RuntimeAdmissionError, match="allowed_models"):
+            CodexCLIPlugin("sha256:" + "2" * 64, allowed_models=bad_models)

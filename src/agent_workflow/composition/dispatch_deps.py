@@ -4,9 +4,10 @@ Dependencies: Application Dispatch and runtime services, PostgreSQL and Worker a
 """
 
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from functools import partial
+from typing import Protocol
 
 from agent_workflow.app_config import (
     AppConfig,
@@ -70,8 +71,18 @@ from agent_workflow.infrastructure.runtime.worker_payload import (
 )
 from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
 
+
+class _RuntimePluginFactory(Protocol):
+    def __call__(
+        self,
+        approved_image_id: str | None = None,
+        *,
+        allowed_models: Iterable[str] | None = None,
+    ) -> IAgentRuntimePlugin: ...
+
+
 _IMAGE_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
-_RUNTIME_PLUGIN_FACTORIES: Mapping[str, Callable[[str | None], IAgentRuntimePlugin]] = {
+_RUNTIME_PLUGIN_FACTORIES: Mapping[str, _RuntimePluginFactory] = {
     "codex": CodexCLIPlugin,
     "gemini": GeminiCLIPlugin,
     "agy": AgyCLIPlugin,
@@ -96,6 +107,36 @@ def _resolve_runtime_image_id(
     return None
 
 
+def _resolve_runtime_allowed_models(
+    config: WorkerSettings,
+    app_config: AppConfig,
+    runtime: str,
+) -> tuple[str, ...] | None:
+    models: list[str] = []
+    seen: set[str] = set()
+
+    def _add(value: object) -> None:
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped and stripped not in seen:
+                seen.add(stripped)
+                models.append(stripped)
+
+    for agent in app_config.agents:
+        if agent.enabled is not True or agent.runtime != runtime:
+            continue
+        allowed = getattr(agent, "allowed_models", None)
+        if allowed is not None and not isinstance(allowed, (str, bytes)):
+            for candidate in allowed:
+                _add(candidate)
+        _add(getattr(agent, "resolved_model", None))
+
+    if models and config.runtime == runtime:
+        _add(config.model)
+
+    return tuple(models) if models else None
+
+
 def _build_runtime_registry(
     config: WorkerSettings,
     app_config: AppConfig,
@@ -104,9 +145,13 @@ def _build_runtime_registry(
     for runtime, plugin_factory in _RUNTIME_PLUGIN_FACTORIES.items():
         image_id = _resolve_runtime_image_id(config, app_config, runtime)
         if image_id is not None:
-            plugins.append(plugin_factory(image_id))
+            models = _resolve_runtime_allowed_models(config, app_config, runtime)
+            plugins.append(plugin_factory(image_id, allowed_models=models))
     if not plugins:
-        plugins.append(CodexCLIPlugin(config.agent_runtime_image_id))
+        models = _resolve_runtime_allowed_models(config, app_config, "codex")
+        plugins.append(
+            CodexCLIPlugin(config.agent_runtime_image_id, allowed_models=models)
+        )
     return RuntimeRegistry(tuple(plugins))
 
 
