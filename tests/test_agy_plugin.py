@@ -34,6 +34,7 @@ from agent_workflow.infrastructure.config.controller_settings import AgentSettin
 from agent_workflow.infrastructure.runtime import docker_runtime, sandbox
 from agent_workflow.infrastructure.runtime.agy_plugin import (
     AGY_CLI_VERSION,
+    AGY_SUPPORTED_MODELS,
     PLUGIN_EFFORT_ENV,
     PLUGIN_MODEL_ENV,
     PLUGIN_RUNTIME_ENV,
@@ -58,7 +59,7 @@ INPUT_SHA = "b" * 40
 
 def _agy_request(
     *,
-    model: str = "gemini-3-pro",
+    model: str = "gemini-4-neon",
     provider: str = "google",
     effort: str | None = None,
 ) -> RuntimeRequest:
@@ -100,7 +101,7 @@ def _worker_settings(
     *,
     runtime: str = "agy",
     provider: str = "google",
-    model: str = "gemini-3-pro",
+    model: str = "gemini-4-neon",
     effort: str | None = None,
     image_id: str = AGY_IMAGE_ID,
     auth_volume: str = "agent-workflow-agy-auth-dev",
@@ -153,25 +154,25 @@ def test_agy_plugin_manifest_plan_and_receipt_with_and_without_effort() -> None:
 
     registry = RuntimeRegistry((plugin,))
 
-    req_no_effort = _agy_request(model="gemini-3-flash", effort=None)
+    req_no_effort = _agy_request(model="gemini-3.8-flash-medium", effort=None)
     plan_no_effort = plugin.plan(req_no_effort)
     assert plan_no_effort == RuntimePlan(
         ("code",),
         (
             (PLUGIN_RUNTIME_ENV, "agy"),
-            (PLUGIN_MODEL_ENV, "gemini-3-flash"),
+            (PLUGIN_MODEL_ENV, "gemini-3.8-flash-medium"),
         ),
     )
     assert registry.plan(req_no_effort) == plan_no_effort
     assert registry.approved_image_id(req_no_effort) == AGY_IMAGE_ID
 
-    req_with_effort = _agy_request(model="gemini-3-pro", effort="high")
+    req_with_effort = _agy_request(model="gemini-4-neon", effort="high")
     plan_with_effort = plugin.plan(req_with_effort)
     assert plan_with_effort == RuntimePlan(
         ("code",),
         (
             (PLUGIN_RUNTIME_ENV, "agy"),
-            (PLUGIN_MODEL_ENV, "gemini-3-pro"),
+            (PLUGIN_MODEL_ENV, "gemini-4-neon"),
             (PLUGIN_EFFORT_ENV, "high"),
         ),
     )
@@ -204,12 +205,7 @@ def test_agy_plugin_rejects_bad_receipts() -> None:
 def test_agy_registry_admission_and_rejection() -> None:
     registry = RuntimeRegistry((AgyCLIPlugin(AGY_IMAGE_ID),))
 
-    for model in (
-        "gemini-2.5-pro",
-        "gemini-2.5-flash",
-        "gemini-3-pro",
-        "gemini-3-flash",
-    ):
+    for model in AGY_SUPPORTED_MODELS:
         for effort in (None, "low", "medium", "high"):
             registry.validate_selection(
                 RuntimeSpec("agy", "google", model, effort),
@@ -228,7 +224,7 @@ def test_agy_registry_admission_and_rejection() -> None:
 
     with pytest.raises(RuntimeAdmissionError, match="unsupported runtime"):
         registry.validate_selection(
-            RuntimeSpec("agy", "openai", "gemini-3-pro", None),
+            RuntimeSpec("agy", "openai", "gemini-4-neon", None),
             role="dev",
             phase="code",
             required_capabilities=frozenset({"workspace-write"}),
@@ -236,7 +232,7 @@ def test_agy_registry_admission_and_rejection() -> None:
 
     with pytest.raises(RuntimeAdmissionError, match="unsupported runtime"):
         registry.validate_selection(
-            RuntimeSpec("agy", "google", "gemini-3-pro", "extreme"),
+            RuntimeSpec("agy", "google", "gemini-4-neon", "extreme"),
             role="dev",
             phase="code",
             required_capabilities=frozenset({"workspace-write"}),
@@ -244,6 +240,45 @@ def test_agy_registry_admission_and_rejection() -> None:
 
     with pytest.raises(RuntimeAdmissionError, match="approved runtime image ID"):
         RuntimeRegistry((AgyCLIPlugin(None),))
+
+
+def test_agy_plugin_dynamic_allowed_models() -> None:
+    plugin = AgyCLIPlugin(AGY_IMAGE_ID, allowed_models=("gemini-4-neon-medium",))
+    registry = RuntimeRegistry((plugin,))
+
+    request = _agy_request(model="gemini-4-neon-medium", effort="high")
+    registry.validate_selection(
+        request.spec,
+        role="dev",
+        phase="code",
+        required_capabilities=frozenset({"workspace-write"}),
+    )
+    assert registry.plan(request) == RuntimePlan(
+        ("code",),
+        (
+            (PLUGIN_RUNTIME_ENV, "agy"),
+            (PLUGIN_MODEL_ENV, "gemini-4-neon-medium"),
+            (PLUGIN_EFFORT_ENV, "high"),
+        ),
+    )
+
+    with pytest.raises(RuntimeAdmissionError, match="unsupported runtime"):
+        registry.validate_selection(
+            RuntimeSpec("agy", "google", "gemini-4-neon", None),
+            role="dev",
+            phase="code",
+            required_capabilities=frozenset({"workspace-write"}),
+        )
+
+    for bad_models in (
+        (),
+        ("   ",),
+        ("gemini-4-neon-medium", ""),
+        (123,),
+        "gemini-4-neon-medium",
+    ):
+        with pytest.raises(RuntimeAdmissionError, match="allowed_models"):
+            AgyCLIPlugin(AGY_IMAGE_ID, allowed_models=bad_models)
 
 
 def test_dispatch_deps_factory_map_registers_codex_gemini_and_agy(
@@ -274,7 +309,7 @@ def test_dispatch_deps_factory_map_registers_codex_gemini_and_agy(
                 id="agy-coder",
                 runtime="agy",
                 provider="google",
-                model="gemini-3-pro",
+                model="gemini-4-neon",
                 image=AGY_IMAGE_ID,
                 identity_ref="coder-bot",
                 credential="agy-oauth",
@@ -296,12 +331,105 @@ def test_dispatch_deps_factory_map_registers_codex_gemini_and_agy(
         required_capabilities=frozenset({"workspace-write"}),
     )
     registry.validate_selection(
-        RuntimeSpec("agy", "google", "gemini-3-pro", "high"),
+        RuntimeSpec("agy", "google", "gemini-4-neon", "high"),
         role="dev",
         phase="code",
         required_capabilities=frozenset({"workspace-write"}),
     )
     assert registry.approved_image_id(_agy_request()) == AGY_IMAGE_ID
+
+
+def test_dispatch_deps_wires_yaml_allowed_models_and_default_model_fail_closed(
+    tmp_path: Path,
+) -> None:
+    codex_cfg = _worker_settings(
+        tmp_path,
+        runtime="codex",
+        provider="openai",
+        model="gpt-7-preview",
+        image_id=CODEX_IMAGE_ID,
+        auth_volume="agent-workflow-codex-auth-dev",
+    )
+    app_config = AppConfig(
+        sandbox_state_dir=tmp_path / "sandbox-state",
+        agents=(
+            AgentSettings(
+                id="codex-coder",
+                runtime="codex",
+                provider="openai",
+                default_model="gpt-7-sol",
+                allowed_models=("gpt-7-sol", "gpt-7-mini"),
+                image=CODEX_IMAGE_ID,
+                identity_ref="coder-bot",
+                credential="codex-oauth",
+                enabled=True,
+            ),
+            AgentSettings(
+                id="gemini-coder",
+                runtime="gemini",
+                provider="google",
+                default_model="gemini-3.5-pro",
+                allowed_models=("gemini-3.5-pro", "gemini-3.5-flash"),
+                image=GEMINI_IMAGE_ID,
+                identity_ref="coder-bot",
+                credential="gemini-api-key",
+                enabled=True,
+            ),
+            AgentSettings(
+                id="agy-coder",
+                runtime="agy",
+                provider="google",
+                default_model="gemini-4-neon-medium",
+                allowed_models=("gemini-4-neon-medium", "gemini-4-carbon-high"),
+                image=AGY_IMAGE_ID,
+                identity_ref="coder-bot",
+                credential="agy-oauth",
+                enabled=True,
+            ),
+            AgentSettings(
+                id="agy-disabled",
+                runtime="agy",
+                provider="google",
+                default_model="gemini-disabled-model",
+                allowed_models=("gemini-disabled-model",),
+                image=AGY_IMAGE_ID,
+                identity_ref="coder-bot",
+                credential="agy-oauth",
+                enabled=False,
+            ),
+        ),
+    )
+    registry = _build_runtime_registry(codex_cfg, app_config)
+
+    for spec in (
+        RuntimeSpec("codex", "openai", "gpt-7-sol", None),
+        RuntimeSpec("codex", "openai", "gpt-7-mini", None),
+        RuntimeSpec("codex", "openai", "gpt-7-preview", None),
+        RuntimeSpec("gemini", "google", "gemini-3.5-pro", None),
+        RuntimeSpec("gemini", "google", "gemini-3.5-flash", None),
+        RuntimeSpec("agy", "google", "gemini-4-neon-medium", "medium"),
+        RuntimeSpec("agy", "google", "gemini-4-carbon-high", None),
+    ):
+        registry.validate_selection(
+            spec,
+            role="dev",
+            phase="code",
+            required_capabilities=frozenset({"workspace-write"}),
+        )
+
+    for rejected in (
+        RuntimeSpec("codex", "openai", "gpt-unlisted", None),
+        RuntimeSpec("gemini", "google", "gemini-2.5-pro", None),
+        RuntimeSpec("agy", "google", "gemini-4-neon", None),
+        RuntimeSpec("agy", "google", "gemini-disabled-model", None),
+    ):
+        with pytest.raises(RuntimeAdmissionError, match="unsupported runtime"):
+            registry.validate_selection(
+                rejected,
+                role="dev",
+                phase="code",
+                required_capabilities=frozenset({"workspace-write"}),
+            )
 
 
 def test_worker_config_agy_auth_volume_validation(tmp_path: Path) -> None:
@@ -344,7 +472,7 @@ def test_docker_runtime_agy_auth_volume_mount_and_metadata_validation(
     volume_name = "agent-workflow-agy-auth-dev"
     cfg = _worker_settings(
         tmp_path,
-        model="gemini-3-pro",
+        model="gemini-4-neon",
         effort="high",
         auth_volume=volume_name,
     )
@@ -369,7 +497,7 @@ def test_docker_runtime_agy_auth_volume_mount_and_metadata_validation(
         deadline=time.time() + 300,
         identity=DispatchIdentity(101, 202, "coder-bot", 303),
     )
-    request = _agy_request(model="gemini-3-pro", effort="high")
+    request = _agy_request(model="gemini-4-neon", effort="high")
     plan = AgyCLIPlugin(AGY_IMAGE_ID).plan(request)
     receipt_bytes = _valid_receipt_bytes(request)
 
@@ -429,7 +557,7 @@ def test_docker_runtime_agy_auth_volume_mount_and_metadata_validation(
     assert "10001:10001" in args
     assert f"type=volume,src={volume_name},dst=/home/coder/.gemini" in args
     assert f"{PLUGIN_RUNTIME_ENV}=agy" in args
-    assert f"{PLUGIN_MODEL_ENV}=gemini-3-pro" in args
+    assert f"{PLUGIN_MODEL_ENV}=gemini-4-neon" in args
     assert f"{PLUGIN_EFFORT_ENV}=high" in args
 
     # Fail closed when volume label differs
@@ -451,7 +579,7 @@ def test_docker_runtime_agy_auth_volume_mount_and_metadata_validation(
     bad_runtime = DockerRuntime(
         _worker_settings(
             tmp_path,
-            model="gemini-3-pro",
+            model="gemini-4-neon",
             effort="high",
             auth_volume="bad-volume",
         ),
