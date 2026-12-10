@@ -3,8 +3,10 @@ Responsibility: Preflight trusted adapters and scope dependencies for a dispatch
 Dependencies: Application Dispatch and runtime services, PostgreSQL and Worker adapters.
 """
 
+import re
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from functools import partial
 
 from agent_workflow.app_config import (
@@ -20,7 +22,10 @@ from agent_workflow.application.exceptions import (
 )
 from agent_workflow.application.notifications import IOwnerNotifier
 from agent_workflow.application.runtime.context_brief import IWorkerContextCompiler
-from agent_workflow.application.runtime.ports import RuntimeAdapters
+from agent_workflow.application.runtime.ports import (
+    IAgentRuntimePlugin,
+    RuntimeAdapters,
+)
 from agent_workflow.application.runtime.services.agent_execution import (
     AgentExecutionService,
 )
@@ -51,6 +56,7 @@ from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
 from agent_workflow.infrastructure.runtime.context_compiler import (
     AstWorkerContextCompiler,
 )
+from agent_workflow.infrastructure.runtime.gemini_plugin import GeminiCLIPlugin
 from agent_workflow.infrastructure.runtime.registry import (
     RuntimeRegistry,
     resolve_task_runtime_spec,
@@ -63,6 +69,48 @@ from agent_workflow.infrastructure.runtime.worker_payload import (
     worker_assignment_payload,
 )
 from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
+
+_IMAGE_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def _resolve_runtime_image_id(
+    config: WorkerSettings,
+    app_config: AppConfig,
+    runtime: str,
+) -> str | None:
+    for agent in app_config.agents:
+        if (
+            agent.enabled is True
+            and agent.runtime == runtime
+            and isinstance(agent.image, str)
+            and _IMAGE_DIGEST_RE.fullmatch(agent.image)
+        ):
+            return agent.image
+    if config.runtime == runtime:
+        return config.agent_runtime_image_id
+    return None
+
+
+def _build_runtime_registry(
+    config: WorkerSettings,
+    app_config: AppConfig,
+) -> RuntimeRegistry:
+    plugins: list[IAgentRuntimePlugin] = []
+    codex_image_id = _resolve_runtime_image_id(config, app_config, "codex")
+    gemini_image_id = _resolve_runtime_image_id(config, app_config, "gemini")
+    if codex_image_id is not None or gemini_image_id is None:
+        codex_plugin = CodexCLIPlugin(config.agent_runtime_image_id)
+        if (
+            codex_image_id is not None
+            and codex_image_id != config.agent_runtime_image_id
+        ):
+            codex_plugin.manifest = replace(
+                codex_plugin.manifest, approved_image_id=codex_image_id
+            )
+        plugins.append(codex_plugin)
+    if gemini_image_id is not None:
+        plugins.append(GeminiCLIPlugin(gemini_image_id))
+    return RuntimeRegistry(tuple(plugins))
 
 
 @contextmanager
@@ -79,7 +127,7 @@ def compose_dispatch_execution(
         raise TypeError("Dispatch requires explicit AppConfig")
     validate_sandbox_state_dir(app_config.sandbox_state_dir)
     try:
-        registry = RuntimeRegistry((CodexCLIPlugin(config.agent_runtime_image_id),))
+        registry = _build_runtime_registry(config, app_config)
     except RuntimeAdmissionError:
         raise InvalidApplicationRequestError(
             "invalid PostgreSQL dispatch Worker configuration"

@@ -7,6 +7,7 @@ import sys
 from contextlib import redirect_stderr, redirect_stdout
 from typing import TextIO
 
+from agent_workflow.application.exceptions import RuntimeExecutionError
 from agent_workflow.workers.agent_runtime.application.use_cases.execute_agent import (
     ExecuteAgent,
 )
@@ -48,6 +49,9 @@ def main(
             response = app.execute(request)
             payload = encode_response(response)
         output.write(payload + "\n")
+    except RuntimeExecutionError as exc:
+        errors.write(f"{exc}\n")
+        return 1
     except Exception:
         errors.write("agent runtime failed\n")
         return 1
