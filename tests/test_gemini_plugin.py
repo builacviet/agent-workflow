@@ -35,7 +35,8 @@ from agent_workflow.infrastructure.runtime import docker_runtime, sandbox
 from agent_workflow.infrastructure.runtime.docker_runtime import DockerRuntime
 from agent_workflow.infrastructure.runtime.gemini_plugin import (
     GEMINI_CLI_VERSION,
-    GEMINI_MODEL_ENV,
+    PLUGIN_MODEL_ENV,
+    PLUGIN_RUNTIME_ENV,
     GeminiCLIPlugin,
 )
 from agent_workflow.infrastructure.runtime.registry import RuntimeRegistry
@@ -140,14 +141,22 @@ def test_gemini_plugin_manifest_plan_and_receipt_validation() -> None:
     assert plugin.manifest.runtime == "gemini"
     assert plugin.manifest.declared_runtime_version == GEMINI_CLI_VERSION
     assert plugin.manifest.approved_image_id == GEMINI_IMAGE_ID
-    assert plugin.manifest.approved_plan_env == frozenset({GEMINI_MODEL_ENV})
+    assert plugin.manifest.approved_plan_env == frozenset(
+        {PLUGIN_RUNTIME_ENV, PLUGIN_MODEL_ENV}
+    )
     assert plugin.manifest.capabilities == frozenset(
         {"workspace-read", "workspace-write"}
     )
 
     request = _gemini_request(model="gemini-2.5-flash")
     plan = plugin.plan(request)
-    assert plan == RuntimePlan(("code",), ((GEMINI_MODEL_ENV, "gemini-2.5-flash"),))
+    assert plan == RuntimePlan(
+        ("code",),
+        (
+            (PLUGIN_RUNTIME_ENV, "gemini"),
+            (PLUGIN_MODEL_ENV, "gemini-2.5-flash"),
+        ),
+    )
 
     registry = RuntimeRegistry((plugin,))
     assert registry.plan(request) == plan
@@ -384,7 +393,8 @@ def test_docker_runtime_gemini_api_key_env_passthrough(
     assert "10001:10001" in args
     assert any(a.startswith("/home/coder:rw,nosuid,nodev") for a in args)
     assert not any(".gemini" in a for a in args)
-    assert f"{GEMINI_MODEL_ENV}=gemini-2.5-pro" in args
+    assert f"{PLUGIN_RUNTIME_ENV}=gemini" in args
+    assert f"{PLUGIN_MODEL_ENV}=gemini-2.5-pro" in args
     env_pairs = [(args[i], args[i + 1]) for i in range(len(args) - 1)]
     assert ("--env", "GEMINI_API_KEY") in env_pairs
     assert all(secret_canary not in a for a in args)

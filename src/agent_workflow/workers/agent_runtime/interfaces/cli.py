@@ -6,11 +6,18 @@ Dependencies: Standard library and explicit worker Composition/Presentation entr
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import TextIO
+from typing import Protocol, TextIO
 
 from agent_workflow.application.exceptions import RuntimeExecutionError
+from agent_workflow.contracts.agent_runtime import ExecuteAgentRequest
+from agent_workflow.workers.agent_runtime.application.use_cases.execute_agent import (
+    ExecuteAgent,
+)
 from agent_workflow.workers.agent_runtime.composition.dependencies import (
+    create_agy_execute_agent,
+    create_agy_executor,
     create_codex_execute_agent,
     create_gemini_execute_agent,
     create_gemini_executor,
@@ -20,6 +27,23 @@ from agent_workflow.workers.agent_runtime.interfaces.schemas import (
     MAX_REQUEST_CHARS,
     decode_request,
 )
+
+
+class _ReviewExecutor(Protocol):
+    def execute_review(
+        self, request: ExecuteAgentRequest, bundle_path: Path
+    ) -> str: ...
+
+
+_CODE_AGENT_FACTORIES: dict[str, Callable[[], ExecuteAgent]] = {
+    "codex": lambda: create_codex_execute_agent(),
+    "gemini": lambda: create_gemini_execute_agent(),
+    "agy": lambda: create_agy_execute_agent(),
+}
+_REVIEW_EXECUTOR_FACTORIES: dict[str, Callable[[], _ReviewExecutor]] = {
+    "gemini": lambda: create_gemini_executor(),
+    "agy": lambda: create_agy_executor(),
+}
 
 
 def run(args: list[str]) -> int:
@@ -48,7 +72,12 @@ def _run_review(
         bundle_path = Path(bundle_env)
         if bundle_path.is_symlink() or not bundle_path.is_file():
             raise RuntimeExecutionError("invalid WFC_REVIEW_BUNDLE file")
-        verdict_json = create_gemini_executor().execute_review(request, bundle_path)
+        factory = _REVIEW_EXECUTOR_FACTORIES.get(request.spec.runtime)
+        if factory is None:
+            raise RuntimeExecutionError(
+                f"unsupported review runtime: {request.spec.runtime}"
+            )
+        verdict_json = factory().execute_review(request, bundle_path)
         output.write(verdict_json + "\n")
         return 0
     except RuntimeExecutionError as exc:
@@ -61,9 +90,12 @@ def _run_review(
 
 def main() -> int:
     if sys.argv[1:] == ["code"]:
-        if os.environ.get("WFC_PLUGIN_GEMINI_MODEL"):
-            return execute_main(use_case=create_gemini_execute_agent())
-        return execute_main(use_case=create_codex_execute_agent())
+        runtime_name = os.environ.get("WFC_PLUGIN_RUNTIME", "codex")
+        factory = _CODE_AGENT_FACTORIES.get(runtime_name)
+        if factory is None:
+            sys.stderr.write("unsupported plugin runtime\n")
+            return 1
+        return execute_main(use_case=factory())
     if sys.argv[1:] == ["review"]:
         return _run_review()
     if sys.argv[1:] == ["test"]:

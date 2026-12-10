@@ -6,7 +6,7 @@ shared local Worker App credential validation, runtime and Controller GitHub ada
 
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 
 from agent_workflow.application.exceptions import (
@@ -43,6 +43,7 @@ def is_linked(path: Path) -> bool:
 
 LEGACY_CODEX_AUTH_VOLUME = "techlead-review-poc_codex_auth"
 CODEX_AUTH_PURPOSE_LABEL = "org.agent-workflow.credential"
+AGY_AUTH_PURPOSE_LABEL = "org.agent-workflow.purpose"
 _DYNAMIC_TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 
 
@@ -63,6 +64,22 @@ def validate_gemini_auth_env(value: object) -> str:
     if type(value) is not str or value != "GEMINI_API_KEY":
         raise InvalidApplicationRequestError("approved Gemini API key env required")
     return value
+
+
+def validate_agy_auth_volume(value: object) -> str:
+    """Accept only explicit project Agy credential-volume names, never mount syntax."""
+    if not isinstance(value, str) or not re.fullmatch(
+        r"agent-workflow-[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?", value
+    ):
+        raise InvalidApplicationRequestError("approved Agy auth volume name required")
+    return value
+
+
+_RUNTIME_AUTH_VALIDATORS: Mapping[str, Callable[[WorkerSettings], str]] = {
+    "codex": lambda config: validate_codex_auth_volume(config.codex_auth_volume),
+    "gemini": lambda config: validate_gemini_auth_env(config.agent_auth_env),
+    "agy": lambda config: validate_agy_auth_volume(config.codex_auth_volume),
+}
 
 
 def safe_path(value: str) -> str:
@@ -219,10 +236,9 @@ def validate_config(config: WorkerSettings) -> None:
         if not path.is_absolute():
             raise InvalidApplicationRequestError("absolute operator paths required")
         independent_path(path, directory=key == "scratch")
-    if config.runtime == "codex":
-        validate_codex_auth_volume(config.codex_auth_volume)
-    elif config.runtime == "gemini":
-        validate_gemini_auth_env(config.agent_auth_env)
+    auth_validator = _RUNTIME_AUTH_VALIDATORS.get(config.runtime)
+    if auth_validator is not None:
+        auth_validator(config)
     validate_image_ids(config)
     if not isinstance(config.model, str) or not config.model.strip():
         raise InvalidApplicationRequestError("operator-selected model required")

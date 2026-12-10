@@ -21,7 +21,8 @@ from agent_workflow.contracts.agent_runtime import (
 )
 from agent_workflow.workers.agent_runtime.infrastructure import gemini_executor
 from agent_workflow.workers.agent_runtime.infrastructure.gemini_executor import (
-    GEMINI_MODEL_ENV,
+    PLUGIN_MODEL_ENV,
+    PLUGIN_RUNTIME_ENV,
     GeminiCliExecutor,
 )
 from agent_workflow.workers.agent_runtime.interfaces import cli as worker_cli
@@ -56,7 +57,8 @@ def _setup_gemini_env(
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv(GEMINI_MODEL_ENV, "gemini-2.5-pro")
+    monkeypatch.setenv(PLUGIN_RUNTIME_ENV, "gemini")
+    monkeypatch.setenv(PLUGIN_MODEL_ENV, "gemini-2.5-pro")
     monkeypatch.setenv("GEMINI_API_KEY", api_key)
     return home
 
@@ -120,7 +122,12 @@ def test_gemini_executor_rejects_bad_selection_and_model_mismatch(
     with pytest.raises(RuntimeExecutionError, match="unsupported Gemini selection"):
         executor.execute(_request(effort="high"))
 
-    monkeypatch.setenv(GEMINI_MODEL_ENV, "gemini-2.5-flash")
+    monkeypatch.setenv(PLUGIN_RUNTIME_ENV, "agy")
+    with pytest.raises(RuntimeExecutionError, match="runtime differs"):
+        executor.execute(_request(model="gemini-2.5-pro"))
+
+    monkeypatch.setenv(PLUGIN_RUNTIME_ENV, "gemini")
+    monkeypatch.setenv(PLUGIN_MODEL_ENV, "gemini-2.5-flash")
     with pytest.raises(RuntimeExecutionError, match="model differs"):
         executor.execute(_request(model="gemini-2.5-pro"))
 
@@ -128,7 +135,8 @@ def test_gemini_executor_rejects_bad_selection_and_model_mismatch(
 def test_gemini_executor_missing_and_blank_api_key_and_deadline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv(GEMINI_MODEL_ENV, "gemini-2.5-pro")
+    monkeypatch.setenv(PLUGIN_RUNTIME_ENV, "gemini")
+    monkeypatch.setenv(PLUGIN_MODEL_ENV, "gemini-2.5-pro")
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
 
     with pytest.raises(RuntimeExecutionError, match="missing GEMINI_API_KEY"):
@@ -314,12 +322,14 @@ def test_worker_cli_code_and_review_dispatch_and_main_stderr(
     )
 
     monkeypatch.setattr(sys, "argv", ["cli", "code"])
-    monkeypatch.setenv(GEMINI_MODEL_ENV, "gemini-2.5-pro")
+    monkeypatch.setenv(PLUGIN_RUNTIME_ENV, "gemini")
+    monkeypatch.setenv(PLUGIN_MODEL_ENV, "gemini-2.5-pro")
     assert worker_cli.main() == 0
     assert called == ["gemini", "exec:gemini_uc"]
 
     called.clear()
-    monkeypatch.delenv(GEMINI_MODEL_ENV, raising=False)
+    monkeypatch.delenv(PLUGIN_RUNTIME_ENV, raising=False)
+    monkeypatch.delenv(PLUGIN_MODEL_ENV, raising=False)
     assert worker_cli.main() == 0
     assert called == ["codex", "exec:codex_uc"]
 

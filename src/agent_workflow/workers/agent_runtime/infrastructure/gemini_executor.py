@@ -18,7 +18,8 @@ from agent_workflow.contracts.agent_runtime import (
     ExecuteAgentResponse,
 )
 
-GEMINI_MODEL_ENV = "WFC_PLUGIN_GEMINI_MODEL"
+PLUGIN_RUNTIME_ENV = "WFC_PLUGIN_RUNTIME"
+PLUGIN_MODEL_ENV = "WFC_PLUGIN_MODEL"
 _MAX_STDERR_CHARS = 500
 _SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1[REDACTED]"),
@@ -125,7 +126,9 @@ class GeminiCliExecutor:
             raise RuntimeExecutionError("unsupported Gemini selection")
         env = dict(os.environ)
         env.pop("GOOGLE_API_KEY", None)
-        if env.get(GEMINI_MODEL_ENV) != request.spec.model:
+        if env.get(PLUGIN_RUNTIME_ENV) != "gemini":
+            raise RuntimeExecutionError("Gemini runtime differs from admitted plan")
+        if env.get(PLUGIN_MODEL_ENV) != request.spec.model:
             raise RuntimeExecutionError("Gemini model differs from admitted plan")
         try:
             api_key = env.get("GEMINI_API_KEY")
