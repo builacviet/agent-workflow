@@ -1,12 +1,11 @@
 """Layer: Infrastructure
-Responsibility: Execute the OAuth-only Gemini CLI for coding and read-only review inside the worker container.
+Responsibility: Execute the Gemini CLI for coding and read-only review inside the worker container.
 Dependencies: Neutral wire DTOs, canonical errors and standard-library process/filesystem I/O.
 """
 
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -32,7 +31,6 @@ _SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
         r"\1[REDACTED]",
     ),
 )
-_OPTIONAL_AUTH_FILES = ("google_accounts.json", "settings.json")
 _REQUIRED_VERDICT_KEYS = frozenset(
     {"verdict", "summary", "findings", "blocking_count", "reviewed_head_sha"}
 )
@@ -115,7 +113,6 @@ def _extract_verdict_json(raw_stdout: object) -> str:
 class GeminiCliExecutor:
     # Declared package version from docker/gemini-runtime.Dockerfile; never observed telemetry.
     declared_runtime_version = "0.73.0"
-    _readonly_auth_dir = Path("/run/agent-auth")
     _tmp_home = Path("/tmp")
 
     def execute(self, request: ExecuteAgentRequest) -> ExecuteAgentResponse:
@@ -127,18 +124,13 @@ class GeminiCliExecutor:
         ):
             raise RuntimeExecutionError("unsupported Gemini selection")
         env = dict(os.environ)
-        env.pop("GEMINI_API_KEY", None)
         env.pop("GOOGLE_API_KEY", None)
         if env.get(GEMINI_MODEL_ENV) != request.spec.model:
             raise RuntimeExecutionError("Gemini model differs from admitted plan")
         try:
-            try:
-                home = Path(env["HOME"])
-            except KeyError:
-                _fail("missing HOME")
-            oauth_creds = home / ".gemini" / "oauth_creds.json"
-            if oauth_creds.is_symlink() or not oauth_creds.is_file():
-                _fail("missing OAuth credentials")
+            api_key = env.get("GEMINI_API_KEY")
+            if not isinstance(api_key, str) or not api_key.strip():
+                _fail("missing GEMINI_API_KEY")
             try:
                 runtime_limit = int(env.get("WFC_RUNTIME_SECONDS", "1800"))
             except ValueError:
@@ -152,6 +144,7 @@ class GeminiCliExecutor:
                     "--model",
                     request.spec.model,
                     "--yolo",
+                    "--skip-trust",
                     "-p",
                     "-",
                 ],
@@ -216,33 +209,19 @@ class GeminiCliExecutor:
             _fail("review bundle must be a JSON object")
 
         env = dict(os.environ)
-        env.pop("GEMINI_API_KEY", None)
         env.pop("GOOGLE_API_KEY", None)
         try:
-            readonly_creds = self._readonly_auth_dir / "oauth_creds.json"
-            if readonly_creds.exists() or readonly_creds.is_symlink():
-                if readonly_creds.is_symlink() or not readonly_creds.is_file():
-                    _fail("invalid readonly OAuth credentials")
-                writable_gemini_dir = self._tmp_home / ".gemini"
-                writable_gemini_dir.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(
-                    readonly_creds, writable_gemini_dir / "oauth_creds.json"
-                )
-                for optional_name in _OPTIONAL_AUTH_FILES:
-                    optional_src = self._readonly_auth_dir / optional_name
-                    if not optional_src.is_symlink() and optional_src.is_file():
-                        shutil.copyfile(
-                            optional_src, writable_gemini_dir / optional_name
-                        )
+            api_key = env.get("GEMINI_API_KEY")
+            if not isinstance(api_key, str) or not api_key.strip():
+                _fail("missing GEMINI_API_KEY")
+            home_raw = env.get("HOME", "")
+            home_path = Path(home_raw) if home_raw.strip() else None
+            if (
+                home_path is None
+                or not home_path.is_dir()
+                or not os.access(home_path, os.W_OK)
+            ):
                 env["HOME"] = str(self._tmp_home)
-            else:
-                try:
-                    home = Path(env["HOME"])
-                except KeyError:
-                    _fail("missing HOME")
-                oauth_creds = home / ".gemini" / "oauth_creds.json"
-                if oauth_creds.is_symlink() or not oauth_creds.is_file():
-                    _fail("missing OAuth credentials")
 
             try:
                 runtime_limit = int(env.get("WFC_RUNTIME_SECONDS", "1800"))
@@ -263,6 +242,7 @@ class GeminiCliExecutor:
                     "gemini",
                     "--model",
                     request.spec.model,
+                    "--skip-trust",
                     "--output-format",
                     "json",
                     "-p",

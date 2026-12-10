@@ -4,6 +4,7 @@ Dependencies: Application dispatch/runtime contracts, dispatch budget and Sandbo
 """
 
 import json
+import os
 import re
 import time
 from collections.abc import Callable, Iterator
@@ -45,10 +46,9 @@ from agent_workflow.infrastructure.runtime.sandbox import (
 )
 from agent_workflow.infrastructure.runtime.worker_config import (
     CODEX_AUTH_PURPOSE_LABEL,
-    GEMINI_AUTH_PURPOSE_LABEL,
     LEGACY_CODEX_AUTH_VOLUME,
     validate_codex_auth_volume,
-    validate_gemini_auth_volume,
+    validate_gemini_auth_env,
     validate_image_ids,
 )
 from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
@@ -405,35 +405,16 @@ class DockerRuntime:
             )
             if stage_runtime == "gemini":
                 try:
-                    volume = validate_gemini_auth_volume(self.config.codex_auth_volume)
+                    auth_env = validate_gemini_auth_env(self.config.agent_auth_env)
                 except InvalidApplicationRequestError:
                     raise RuntimeAdmissionError(
-                        "approved Gemini auth volume name required"
+                        "approved Gemini API key env required"
                     ) from None
-                # Inspect only this existing named volume; Docker must never provision it.
-                raw = sandbox.docker_command(["docker", "volume", "inspect", volume])
-                try:
-                    rows = json.loads(raw)
-                    metadata = (
-                        rows[0] if isinstance(rows, list) and len(rows) == 1 else {}
-                    )
-                    valid = (
-                        isinstance(metadata, dict)
-                        and metadata.get("Name") == volume
-                        and metadata.get("Driver") == "local"
-                        and metadata.get("Options") in (None, {})
-                        and isinstance(metadata.get("Labels"), dict)
-                        and metadata["Labels"].get(GEMINI_AUTH_PURPOSE_LABEL)
-                        == "gemini"
-                    )
-                except (ValueError, TypeError):
-                    valid = False
-                if not valid:
-                    raise RuntimeAdmissionError("Gemini auth volume metadata differs")
-                args += [
-                    "--mount",
-                    f"type=volume,src={volume},dst=/home/coder/.gemini",
-                ]
+                raw_key = os.environ.get(auth_env)
+                if not isinstance(raw_key, str) or not raw_key.strip():
+                    raise RuntimeAdmissionError("missing required Gemini API key env")
+                # Pass env var name only so Docker inherits the secret from process env.
+                args += ["--env", auth_env]
             else:
                 try:
                     volume = validate_codex_auth_volume(self.config.codex_auth_volume)

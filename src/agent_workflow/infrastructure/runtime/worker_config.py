@@ -43,7 +43,6 @@ def is_linked(path: Path) -> bool:
 
 LEGACY_CODEX_AUTH_VOLUME = "techlead-review-poc_codex_auth"
 CODEX_AUTH_PURPOSE_LABEL = "org.agent-workflow.credential"
-GEMINI_AUTH_PURPOSE_LABEL = "org.agent-workflow.purpose"
 _DYNAMIC_TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 
 
@@ -59,14 +58,10 @@ def validate_codex_auth_volume(value: object) -> str:
     return value
 
 
-def validate_gemini_auth_volume(value: object) -> str:
-    """Accept only explicit project Gemini credential-volume names, never mount syntax."""
-    if not isinstance(value, str) or not re.fullmatch(
-        r"agent-workflow-[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?", value
-    ):
-        raise InvalidApplicationRequestError(
-            "approved Gemini auth volume name required"
-        )
+def validate_gemini_auth_env(value: object) -> str:
+    """Accept only the approved Gemini API key environment variable name."""
+    if type(value) is not str or value != "GEMINI_API_KEY":
+        raise InvalidApplicationRequestError("approved Gemini API key env required")
     return value
 
 
@@ -227,7 +222,7 @@ def validate_config(config: WorkerSettings) -> None:
     if config.runtime == "codex":
         validate_codex_auth_volume(config.codex_auth_volume)
     elif config.runtime == "gemini":
-        validate_gemini_auth_volume(config.codex_auth_volume)
+        validate_gemini_auth_env(config.agent_auth_env)
     validate_image_ids(config)
     if not isinstance(config.model, str) or not config.model.strip():
         raise InvalidApplicationRequestError("operator-selected model required")
