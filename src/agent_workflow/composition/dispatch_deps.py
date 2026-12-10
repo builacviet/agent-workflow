@@ -148,10 +148,7 @@ def _build_runtime_registry(
             models = _resolve_runtime_allowed_models(config, app_config, runtime)
             plugins.append(plugin_factory(image_id, allowed_models=models))
     if not plugins:
-        models = _resolve_runtime_allowed_models(config, app_config, "codex")
-        plugins.append(
-            CodexCLIPlugin(config.agent_runtime_image_id, allowed_models=models)
-        )
+        plugins.append(CodexCLIPlugin(config.agent_runtime_image_id))
     return RuntimeRegistry(tuple(plugins))
 
 
