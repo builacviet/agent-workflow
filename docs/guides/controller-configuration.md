@@ -122,8 +122,6 @@ dispatch:
   role: dev
   phase: code
   timeout_seconds: 1800
-  seccomp_profile: /etc/agent-workflow/coder-seccomp.json
-  seccomp_sha256: "3333333333333333333333333333333333333333333333333333333333333333"
   tasks:
     - id: EXAMPLE-001
       worktree: /srv/agent-workflow/worktrees/example-001
@@ -161,10 +159,8 @@ IDs, worktrees and write paths fail validation. This is lexical validation only;
 existing Worker admission still checks linked Git worktrees, canonical physical
 paths, links, independent paths and authorization before execution.
 
-`dispatch.seccomp_profile` and `dispatch.seccomp_sha256` are explicit absolute
-profile and lowercase 64-character digest references. Parsing never reads or
-hashes the profile. Existing runtime validation still requires an independent,
-non-symlink file and a matching digest. Placeholder digests do not pass admission.
+Worker containers rely on Docker's built-in seccomp profile, verified at runtime
+admission; no custom seccomp profile or digest is configured in YAML.
 
 `sandbox_state_dir` remains the existing AppConfig field, with no second sandbox
 setting under system or Dispatch. YAML Dispatch requires it explicitly, rather
@@ -172,7 +168,7 @@ than using the legacy default. Parsing checks absolute path syntax only; the
 existing `validate_sandbox_state_dir` preflight still owns durable local storage,
 permissions, links and physical path checks at composition/runtime admission.
 Legacy `from_env()` retains `WFC_SANDBOX_STATE_DIR` and its existing validation
-and default. CI-only YAML needs neither task, seccomp nor sandbox settings.
+and default. CI-only YAML needs neither task nor sandbox settings.
 
 Gate precedence is explicit: `from_yaml(..., mode=...)` projects only that mode's
 `gate_required` into `AppConfig.ci_gate_required`; an unselected section cannot
