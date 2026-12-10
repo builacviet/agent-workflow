@@ -162,10 +162,6 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "run_container", launch)
     pem = tmp_path / "app.pem"
     pem.write_text("synthetic")
-    profile = tmp_path / "seccomp.json"
-    profile.write_text("{}")
-    import hashlib
-
     config = PINS | {
         "model": "gpt-6-luna",
         "app_id": 1,
@@ -174,8 +170,6 @@ def host(tmp_path, monkeypatch):
         "bot_id": 123,
         "pem": str(pem),
         "codex_auth_volume": "techlead-review-poc_codex_auth",
-        "seccomp_profile": str(profile),
-        "seccomp_sha256": hashlib.sha256(b"{}").hexdigest(),
     }
     runtime = docker_runtime.DockerRuntime(
         worker_settings(config),
@@ -220,7 +214,7 @@ def test_fixed_stage_routing_and_bounds(host, tmp_path, mode):
     assert ("coder-app.pem,readonly" in text) == (mode in {"prepare", "publish"})
     assert ("src=techlead-review-poc_codex_auth" in text) == (mode == "code")
     assert ("--network=none" in args) == (mode in {"test", "probe"})
-    assert ("seccomp=" in text) == (mode in {"code", "probe"})
+    assert "seccomp=" not in text
     assert commands[-1][-1] == f"my-wfc-{claim.dispatch_id}-{mode}"
 
 

@@ -1,6 +1,5 @@
 """Offline PG one-shot admission and lifecycle; all external effects are fake."""
 
-import hashlib
 import json
 import runpy
 import sqlite3
@@ -104,8 +103,6 @@ def config(tmp_path, monkeypatch):
     root = tmp_path / "worktree"
     root.mkdir()
     (root / ".git").write_text("synthetic linked worktree marker")
-    profile = tmp_path / "seccomp.json"
-    profile.write_text("{}")
     return {
         "repository": REPOSITORY,
         "tasks": {"T": {"worktree": str(root), "write_paths": ["src"]}},
@@ -120,8 +117,6 @@ def config(tmp_path, monkeypatch):
             "pem": str(secret / "controller.pem"),
         },
         "scratch": str(tmp_path / "scratch"),
-        "seccomp_profile": str(profile),
-        "seccomp_sha256": hashlib.sha256(b"{}").hexdigest(),
         "codex_auth_volume": "agent-workflow-codex-auth-fixture",
         "trusted_git_image_id": "sha256:" + "1" * 64,
         "agent_runtime_image_id": "sha256:" + "2" * 64,
@@ -272,7 +267,6 @@ def test_missing_or_invalid_dsn_before_resources(config, monkeypatch, tmp_path, 
         "same_key",
         "same_app",
         "same_installation",
-        "seccomp",
         "timeout",
         "write_paths",
         "worktree",
@@ -306,8 +300,6 @@ def test_unsafe_config_before_resources(config, monkeypatch, unsafe):
         config["controller_github_app"]["app_id"] = config["app_id"]
     elif unsafe == "same_installation":
         config["controller_github_app"]["installation_id"] = config["installation_id"]
-    elif unsafe == "seccomp":
-        config["seccomp_sha256"] = "0" * 64
     elif unsafe == "timeout":
         config["timeout_seconds"] = 1
     elif unsafe == "write_paths":

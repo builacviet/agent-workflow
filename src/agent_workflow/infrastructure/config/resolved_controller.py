@@ -52,8 +52,6 @@ class WorkerSettings(Settings):
     codex_auth_volume: str = ""
     agent_auth_env: str | None = None
     worktrees_root: str | None = None
-    seccomp_profile: str = ""
-    seccomp_sha256: str = ""
     timeout_seconds: int = 1800
     tasks: Mapping[str, WorkerTaskSettings] = Field(default_factory=dict)
     controller_github_app: GitHubSettings | None = None

@@ -817,9 +817,7 @@ def test_main_reuses_readonly_synthetic_pem_and_attributes_fixture_failure(
     ) as directory:
         scratch = Path(directory)
         source = scratch / "source"
-        profile = source / "docker/coder-seccomp.json"
-        profile.parent.mkdir(parents=True)
-        profile.write_bytes((harness.SOURCE / "docker/coder-seccomp.json").read_bytes())
+        source.mkdir(parents=True)
         sha = "a" * 40
         (scratch / "report.json").write_text(
             json.dumps(dict(source_sha=sha, status="NOT VERIFIED", owner_local=True))

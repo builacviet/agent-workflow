@@ -85,8 +85,6 @@ def test_configuration_requires_explicit_scope():
 
 @pytest.fixture
 def config(tmp_path):
-    import hashlib
-
     secret = tmp_path / ".secret"
     secret.mkdir()
     (secret / "app.pem").write_text("fixture only")
@@ -94,8 +92,6 @@ def config(tmp_path):
     worktree = tmp_path / "task"
     worktree.mkdir()
     (worktree / ".git").write_text("fixture worktree marker")
-    profile = tmp_path / "coder-seccomp.json"
-    profile.write_text("{}")
     return {
         "repository": REPOSITORY,
         "app_id": 1,
@@ -106,8 +102,6 @@ def config(tmp_path):
         "pem": str(secret / "app.pem"),
         "codex_auth_volume": "techlead-review-poc_codex_auth",
         "scratch": str(tmp_path / "jobs"),
-        "seccomp_profile": str(profile),
-        "seccomp_sha256": hashlib.sha256(profile.read_bytes()).hexdigest(),
         "trusted_git_image_id": "sha256:" + "1" * 64,
         "agent_runtime_image_id": "sha256:" + "2" * 64,
         "model": "fixture-only",
@@ -124,9 +118,6 @@ def config(tmp_path):
 
 def test_valid_config_and_profile_digest(config):
     validate_config(worker_settings(config))
-    config["seccomp_sha256"] = "0" * 64
-    with pytest.raises(InvalidApplicationRequestError, match="digest"):
-        validate_config(worker_settings(config))
 
 
 @pytest.mark.parametrize(
@@ -172,8 +163,7 @@ def test_documented_yaml_configuration(config, tmp_path):
 
     from agent_workflow.infrastructure.runtime.worker_config import independent_path
 
-    guide = Path("docs/guides/controller-configuration.md").read_text()
-    text = guide.split("```yaml\n", 1)[1].split("```", 1)[0]
+    text = Path(".runtime/agent-workflow.yaml.example").read_text()
     sample = AppConfig.from_yaml(text, mode="dispatch")
     assert sample.database.env == "PG_RUNTIME_DSN"
     assert sample.dispatch.tasks
@@ -373,8 +363,7 @@ def yaml_document(values):
 
     import yaml
 
-    guide = Path("docs/guides/controller-configuration.md").read_text()
-    data = yaml.safe_load(guide.split("```yaml\n", 1)[1].split("```", 1)[0])
+    data = yaml.safe_load(Path(".runtime/agent-workflow.yaml.example").read_text())
     data["sandbox_state_dir"] = str(Path(values["scratch"]).with_name("fences"))
     data["system"]["scratch"] = values["scratch"]
     data["trusted_git"]["image"] = values["trusted_git_image_id"]
@@ -385,8 +374,6 @@ def yaml_document(values):
     data["agents"][0]["image"] = values["agent_runtime_image_id"]
     data["credentials"][2]["volume"] = "agent-workflow-codex-auth-fixture"
     data["dispatch"].update(
-        seccomp_profile=values["seccomp_profile"],
-        seccomp_sha256=values["seccomp_sha256"],
         timeout_seconds=values.get("timeout_seconds", 1800),
         tasks=[
             dict(task, id=key, handoff_path=task.get("handoff_path", "docs/handoff.md"))

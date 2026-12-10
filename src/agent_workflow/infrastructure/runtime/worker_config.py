@@ -4,7 +4,6 @@ Dependencies: Application request and runtime contracts, Domain workflow identit
 shared local Worker App credential validation, runtime and Controller GitHub adapters.
 """
 
-import hashlib
 import re
 import stat
 from collections.abc import Mapping
@@ -214,14 +213,6 @@ def validate_config(config: WorkerSettings) -> None:
             raise InvalidApplicationRequestError("absolute operator paths required")
         independent_path(path, directory=key == "scratch")
     if config.runtime == "codex":
-        profile = Path(config.seccomp_profile)
-        if not profile.is_absolute() or not profile.is_file() or profile.is_symlink():
-            raise InvalidApplicationRequestError(
-                "absolute independent seccomp profile required"
-            )
-        independent_path(profile)
-        if hashlib.sha256(profile.read_bytes()).hexdigest() != config.seccomp_sha256:
-            raise InvalidApplicationRequestError("seccomp profile digest mismatch")
         validate_codex_auth_volume(config.codex_auth_volume)
     validate_image_ids(config)
     if not isinstance(config.model, str) or not config.model.strip():

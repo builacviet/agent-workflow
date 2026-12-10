@@ -363,8 +363,6 @@ def resolve_controller_settings(
                 codex_auth_volume=agent_credential.volume or "",
                 agent_auth_env=agent_credential.env,
                 worktrees_root=dispatch.worktrees_root,
-                seccomp_profile=dispatch.seccomp_profile,
-                seccomp_sha256=dispatch.seccomp_sha256,
                 timeout_seconds=dispatch.timeout_seconds,
                 tasks={
                     task.id: WorkerTaskSettings(
