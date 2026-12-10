@@ -45,8 +45,10 @@ from agent_workflow.infrastructure.runtime.sandbox import (
 )
 from agent_workflow.infrastructure.runtime.worker_config import (
     CODEX_AUTH_PURPOSE_LABEL,
+    GEMINI_AUTH_PURPOSE_LABEL,
     LEGACY_CODEX_AUTH_VOLUME,
     validate_codex_auth_volume,
+    validate_gemini_auth_volume,
     validate_image_ids,
 )
 from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
@@ -85,6 +87,7 @@ class DockerRuntime:
         self.dispatch = dispatch
         self.sandbox = sandbox
         self._leadership_guard = leadership_guard
+        self._code_stage_context: tuple[str, str | None, str] | None = None
 
     def require_leadership(self) -> None:
         check_deadline()
@@ -94,7 +97,7 @@ class DockerRuntime:
 
     def validate_image(self, approved_image_id: str | None) -> None:
         _, runtime_image = validate_image_ids(self.config)
-        if self.config.runtime == "codex":
+        if self.config.runtime in {"codex", "gemini"}:
             if approved_image_id != runtime_image:
                 raise RuntimeAdmissionError("built-in image differs from approved pin")
         elif approved_image_id is None or not self._fixture_runtime_image:
@@ -134,10 +137,28 @@ class DockerRuntime:
             )
         ):
             raise RuntimeContractError("runtime request differs from claim or config")
-        if request.spec.runtime == "codex":
-            _, runtime_image = validate_image_ids(self.config)
-            if approved_image_id != runtime_image:
-                raise RuntimeContractError("Codex image differs from admission")
+        if request.spec.runtime in {"codex", "gemini"}:
+            trusted_image, runtime_image = validate_image_ids(self.config)
+            if request.spec.runtime == "codex":
+                if (
+                    self.config.runtime == "codex"
+                    and approved_image_id != runtime_image
+                ) or (
+                    not isinstance(approved_image_id, str)
+                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", approved_image_id)
+                    or approved_image_id == trusted_image
+                ):
+                    raise RuntimeContractError("Codex image differs from admission")
+            else:
+                if (
+                    self.config.runtime == "gemini"
+                    and approved_image_id != runtime_image
+                ) or (
+                    not isinstance(approved_image_id, str)
+                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", approved_image_id)
+                    or approved_image_id == trusted_image
+                ):
+                    raise RuntimeContractError("Gemini image differs from admission")
             try:
                 prompt = encode_request(
                     ExecuteAgentRequest(
@@ -161,8 +182,16 @@ class DockerRuntime:
                 raise RuntimeContractError("invalid agent request") from None
         elif approved_image_id is None:
             raise RuntimeAdmissionError("approved runtime image required")
-        if request.spec.runtime == "codex":
-            output = self.run_stage(claim, source, "code", prompt, code_plan=plan)
+        if request.spec.runtime in {"codex", "gemini"}:
+            self._code_stage_context = (
+                request.spec.runtime,
+                approved_image_id,
+                request.spec.model,
+            )
+            try:
+                output = self.run_stage(claim, source, "code", prompt, code_plan=plan)
+            finally:
+                self._code_stage_context = None
             return output, approved_image_id
 
         policy = SandboxPolicy(timeout_seconds=self._remaining_seconds(claim))
@@ -179,8 +208,23 @@ class DockerRuntime:
         )
         return launch.output, launch.image_id
 
-    def _validate_code_plan(self, plan: RuntimePlan | None) -> None:
-        if plan != RuntimePlan(("code",), (("WFC_CODEX_MODEL", self.config.model),)):
+    def _validate_code_plan(
+        self,
+        plan: RuntimePlan | None,
+        *,
+        runtime: str | None = None,
+        model: str | None = None,
+    ) -> None:
+        stage_runtime = self.config.runtime if runtime is None else runtime
+        expected_model = self.config.model if model is None else model
+        if stage_runtime == "gemini":
+            if plan != RuntimePlan(
+                ("code",), (("WFC_PLUGIN_GEMINI_MODEL", expected_model),)
+            ):
+                raise RuntimeContractError(
+                    "built-in Gemini plan differs from admission"
+                )
+        elif plan != RuntimePlan(("code",), (("WFC_CODEX_MODEL", expected_model),)):
             raise RuntimeContractError("built-in Codex plan differs from admission")
 
     @staticmethod
@@ -287,8 +331,18 @@ class DockerRuntime:
         _assert_daemon(daemon_id)
         if mode not in {"prepare", "publish", "code", "test", "probe"}:
             raise RuntimeAdmissionError("unknown worker stage")
+        stage_context = self._code_stage_context if mode == "code" else None
+        stage_runtime = (
+            stage_context[0] if stage_context is not None else self.config.runtime
+        )
+        runtime_image_id = stage_context[1] if stage_context is not None else None
+        expected_model = stage_context[2] if stage_context is not None else None
         trusted_image, runtime_image = validate_image_ids(self.config)
-        image_id = trusted_image if mode in {"prepare", "publish"} else runtime_image
+        image_id = (
+            trusted_image
+            if mode in {"prepare", "publish"}
+            else (runtime_image_id or runtime_image)
+        )
         if sandbox._local_image(image_id, builtin_worker=True) != image_id:
             raise RuntimeContractError("worker image differs from approved pin")
         name = f"my-wfc-{claim.dispatch_id}-{mode}"
@@ -346,37 +400,74 @@ class DockerRuntime:
         if mode in {"code", "test", "probe"}:
             args += _environment(code_plan.env if mode == "code" and code_plan else ())
         if mode == "code":
-            self._validate_code_plan(code_plan)
-            try:
-                volume = validate_codex_auth_volume(self.config.codex_auth_volume)
-            except InvalidApplicationRequestError:
-                raise RuntimeAdmissionError(
-                    "approved Codex auth volume name required"
-                ) from None
-            # Inspect only this existing named volume; Docker must never provision it.
-            raw = sandbox.docker_command(["docker", "volume", "inspect", volume])
-            try:
-                rows = json.loads(raw)
-                metadata = rows[0] if isinstance(rows, list) and len(rows) == 1 else {}
-                valid = (
-                    isinstance(metadata, dict)
-                    and metadata.get("Name") == volume
-                    and metadata.get("Driver") == "local"
-                    and metadata.get("Options") in (None, {})
-                    and (
-                        volume == LEGACY_CODEX_AUTH_VOLUME
-                        or isinstance(metadata.get("Labels"), dict)
-                        and metadata["Labels"].get(CODEX_AUTH_PURPOSE_LABEL) == "codex"
+            self._validate_code_plan(
+                code_plan, runtime=stage_runtime, model=expected_model
+            )
+            if stage_runtime == "gemini":
+                try:
+                    volume = validate_gemini_auth_volume(self.config.codex_auth_volume)
+                except InvalidApplicationRequestError:
+                    raise RuntimeAdmissionError(
+                        "approved Gemini auth volume name required"
+                    ) from None
+                # Inspect only this existing named volume; Docker must never provision it.
+                raw = sandbox.docker_command(["docker", "volume", "inspect", volume])
+                try:
+                    rows = json.loads(raw)
+                    metadata = (
+                        rows[0] if isinstance(rows, list) and len(rows) == 1 else {}
                     )
-                )
-            except (ValueError, TypeError):
-                valid = False
-            if not valid:
-                raise RuntimeAdmissionError("Codex auth volume metadata differs")
-            args += [
-                "--mount",
-                f"type=volume,src={volume},dst=/home/coder/.codex",
-            ]
+                    valid = (
+                        isinstance(metadata, dict)
+                        and metadata.get("Name") == volume
+                        and metadata.get("Driver") == "local"
+                        and metadata.get("Options") in (None, {})
+                        and isinstance(metadata.get("Labels"), dict)
+                        and metadata["Labels"].get(GEMINI_AUTH_PURPOSE_LABEL)
+                        == "gemini"
+                    )
+                except (ValueError, TypeError):
+                    valid = False
+                if not valid:
+                    raise RuntimeAdmissionError("Gemini auth volume metadata differs")
+                args += [
+                    "--mount",
+                    f"type=volume,src={volume},dst=/home/coder/.gemini",
+                ]
+            else:
+                try:
+                    volume = validate_codex_auth_volume(self.config.codex_auth_volume)
+                except InvalidApplicationRequestError:
+                    raise RuntimeAdmissionError(
+                        "approved Codex auth volume name required"
+                    ) from None
+                # Inspect only this existing named volume; Docker must never provision it.
+                raw = sandbox.docker_command(["docker", "volume", "inspect", volume])
+                try:
+                    rows = json.loads(raw)
+                    metadata = (
+                        rows[0] if isinstance(rows, list) and len(rows) == 1 else {}
+                    )
+                    valid = (
+                        isinstance(metadata, dict)
+                        and metadata.get("Name") == volume
+                        and metadata.get("Driver") == "local"
+                        and metadata.get("Options") in (None, {})
+                        and (
+                            volume == LEGACY_CODEX_AUTH_VOLUME
+                            or isinstance(metadata.get("Labels"), dict)
+                            and metadata["Labels"].get(CODEX_AUTH_PURPOSE_LABEL)
+                            == "codex"
+                        )
+                    )
+                except (ValueError, TypeError):
+                    valid = False
+                if not valid:
+                    raise RuntimeAdmissionError("Codex auth volume metadata differs")
+                args += [
+                    "--mount",
+                    f"type=volume,src={volume},dst=/home/coder/.codex",
+                ]
         elif mode not in {"prepare", "publish"}:
             args += ["--network=none"]
 

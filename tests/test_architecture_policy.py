@@ -1492,6 +1492,7 @@ def agent_runtime_composition_calls(source: str) -> set[str]:
     constructors = {
         _AGENT_WORKER + ".application.use_cases.execute_agent.ExecuteAgent",
         _AGENT_WORKER + ".infrastructure.codex_executor.CodexCliExecutor",
+        _AGENT_WORKER + ".infrastructure.gemini_executor.GeminiCliExecutor",
     }
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
