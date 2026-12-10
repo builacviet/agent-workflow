@@ -41,10 +41,8 @@ from agent_workflow.infrastructure.runtime.gemini_plugin import (
 from agent_workflow.infrastructure.runtime.registry import RuntimeRegistry
 from agent_workflow.infrastructure.runtime.sandbox import SandboxManager
 from agent_workflow.infrastructure.runtime.worker_config import (
-    GEMINI_AUTH_PURPOSE_LABEL,
-    LEGACY_CODEX_AUTH_VOLUME,
     validate_config,
-    validate_gemini_auth_volume,
+    validate_gemini_auth_env,
 )
 
 TRUSTED_IMAGE_ID = "sha256:" + "1" * 64
@@ -100,7 +98,8 @@ def _worker_settings(
     provider: str = "google",
     model: str = "gemini-2.5-pro",
     image_id: str = GEMINI_IMAGE_ID,
-    auth_volume: str = "agent-workflow-gemini-auth",
+    auth_volume: str = "agent-workflow-codex-auth-dev",
+    agent_auth_env: str | None = "GEMINI_API_KEY",
 ) -> WorkerSettings:
     worktree = tmp_path / "wt"
     worktree.mkdir(exist_ok=True)
@@ -129,6 +128,7 @@ def _worker_settings(
         model=model,
         effort=None,
         codex_auth_volume=auth_volume,
+        agent_auth_env=agent_auth_env,
         trusted_git_image_id=TRUSTED_IMAGE_ID,
         agent_runtime_image_id=image_id,
     )
@@ -275,43 +275,47 @@ def test_dispatch_deps_registers_codex_only_and_multi_runtime(tmp_path: Path) ->
     assert multi_registry.approved_image_id(_gemini_request()) == GEMINI_IMAGE_ID
 
 
-def test_worker_config_gemini_volume_validation(tmp_path: Path) -> None:
-    assert (
-        validate_gemini_auth_volume("agent-workflow-gemini-auth")
-        == "agent-workflow-gemini-auth"
-    )
-    assert (
-        validate_gemini_auth_volume("agent-workflow-gemini-auth-dev1")
-        == "agent-workflow-gemini-auth-dev1"
-    )
+def test_worker_config_gemini_auth_env_validation(tmp_path: Path) -> None:
+    assert validate_gemini_auth_env("GEMINI_API_KEY") == "GEMINI_API_KEY"
 
     for bad in (
+        None,
         "",
-        LEGACY_CODEX_AUTH_VOLUME,
-        "gemini-auth",
-        "agent-workflow-gemini:rw",
-        "agent-workflow-gemini/sub",
-        "../agent-workflow-gemini",
+        "GOOGLE_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY=AIzaSySecret",
+        "gemini_api_key",
+        123,
     ):
         with pytest.raises(
-            InvalidApplicationRequestError, match="approved Gemini auth volume"
+            InvalidApplicationRequestError,
+            match="approved Gemini API key env required",
         ):
-            validate_gemini_auth_volume(bad)
+            validate_gemini_auth_env(bad)
 
     valid_cfg = _worker_settings(tmp_path)
     validate_config(valid_cfg)
 
-    bad_cfg = _worker_settings(tmp_path, auth_volume="bad-volume")
+    bad_cfg = _worker_settings(tmp_path, agent_auth_env="GOOGLE_API_KEY")
     with pytest.raises(
-        InvalidApplicationRequestError, match="approved Gemini auth volume"
+        InvalidApplicationRequestError, match="approved Gemini API key env required"
     ):
         validate_config(bad_cfg)
 
+    missing_cfg = _worker_settings(tmp_path, agent_auth_env=None)
+    with pytest.raises(
+        InvalidApplicationRequestError, match="approved Gemini API key env required"
+    ):
+        validate_config(missing_cfg)
 
-def test_docker_runtime_gemini_volume_validation_and_mount(
+
+def test_docker_runtime_gemini_api_key_env_passthrough(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cfg = _worker_settings(tmp_path, auth_volume="agent-workflow-gemini-auth")
+    secret_canary = "AIzaSyCanarySecretNeverInDockerArgv12345"
+    monkeypatch.setenv("GEMINI_API_KEY", secret_canary)
+
+    cfg = _worker_settings(tmp_path, agent_auth_env="GEMINI_API_KEY")
     state_dir = tmp_path / "sandbox-state"
     state_dir.mkdir()
     mgr = SandboxManager(state_dir)
@@ -340,17 +344,6 @@ def test_docker_runtime_gemini_volume_validation_and_mount(
     captured_run_args: list[list[str]] = []
 
     def fake_docker_command(args: list[str]) -> bytes:
-        if args[:3] == ["docker", "volume", "inspect"]:
-            return json.dumps(
-                [
-                    {
-                        "Name": "agent-workflow-gemini-auth",
-                        "Driver": "local",
-                        "Options": {},
-                        "Labels": {GEMINI_AUTH_PURPOSE_LABEL: "gemini"},
-                    }
-                ]
-            ).encode("utf-8")
         if args[:3] == ["docker", "container", "inspect"]:
             return (GEMINI_IMAGE_ID + "\n").encode("ascii")
         raise AssertionError(f"unexpected docker_command: {args}")
@@ -390,29 +383,58 @@ def test_docker_runtime_gemini_volume_validation_and_mount(
     assert any("no-new-privileges" in a for a in args)
     assert "10001:10001" in args
     assert any(a.startswith("/home/coder:rw,nosuid,nodev") for a in args)
-    assert "type=volume,src=agent-workflow-gemini-auth,dst=/home/coder/.gemini" in args
+    assert not any(".gemini" in a for a in args)
     assert f"{GEMINI_MODEL_ENV}=gemini-2.5-pro" in args
+    env_pairs = [(args[i], args[i + 1]) for i in range(len(args) - 1)]
+    assert ("--env", "GEMINI_API_KEY") in env_pairs
+    assert all(secret_canary not in a for a in args)
 
-    # Reject volume with wrong purpose label
-    def bad_label_docker_command(args: list[str]) -> bytes:
-        if args[:3] == ["docker", "volume", "inspect"]:
-            return json.dumps(
-                [
-                    {
-                        "Name": "agent-workflow-gemini-auth",
-                        "Driver": "local",
-                        "Options": {},
-                        "Labels": {GEMINI_AUTH_PURPOSE_LABEL: "codex"},
-                    }
-                ]
-            ).encode("utf-8")
-        raise AssertionError(f"unexpected docker_command: {args}")
-
+    # Fail closed when GEMINI_API_KEY is missing from process environment
     runtime.release_engine(DISPATCH_ID)
-    monkeypatch.setattr(sandbox, "docker_command", bad_label_docker_command)
-    with pytest.raises(RuntimeAdmissionError, match="Gemini auth volume metadata"):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with pytest.raises(
+        RuntimeAdmissionError, match="missing required Gemini API key env"
+    ):
         with runtime.bind_engine(DISPATCH_ID):
             runtime.run_code(
+                claim,
+                tmp_path / "wt",
+                plan,
+                request,
+                "implement feature",
+                GEMINI_IMAGE_ID,
+            )
+
+    # Fail closed when GEMINI_API_KEY is blank
+    runtime.release_engine(DISPATCH_ID)
+    monkeypatch.setenv("GEMINI_API_KEY", "   ")
+    with pytest.raises(
+        RuntimeAdmissionError, match="missing required Gemini API key env"
+    ):
+        with runtime.bind_engine(DISPATCH_ID):
+            runtime.run_code(
+                claim,
+                tmp_path / "wt",
+                plan,
+                request,
+                "implement feature",
+                GEMINI_IMAGE_ID,
+            )
+
+    # Fail closed when agent_auth_env is unapproved
+    runtime.release_engine(DISPATCH_ID)
+    monkeypatch.setenv("GEMINI_API_KEY", secret_canary)
+    bad_runtime = DockerRuntime(
+        _worker_settings(tmp_path, agent_auth_env="UNAPPROVED_KEY"),
+        dispatch=dispatch_stub,
+        leadership_guard=lambda: True,
+        sandbox=mgr,
+    )
+    with pytest.raises(
+        RuntimeAdmissionError, match="approved Gemini API key env required"
+    ):
+        with bad_runtime.bind_engine(DISPATCH_ID):
+            bad_runtime.run_code(
                 claim,
                 tmp_path / "wt",
                 plan,

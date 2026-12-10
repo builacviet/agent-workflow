@@ -47,23 +47,25 @@ def _request(
     )
 
 
-def _setup_oauth_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def _setup_gemini_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    api_key: str = "AIzaSyValidTestApiKey1234567890",
+) -> Path:
     home = tmp_path / "home"
-    gemini_dir = home / ".gemini"
-    gemini_dir.mkdir(parents=True)
-    (gemini_dir / "oauth_creds.json").write_text(
-        '{"access_token":"ok"}', encoding="utf-8"
-    )
+    home.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv(GEMINI_MODEL_ENV, "gemini-2.5-pro")
+    monkeypatch.setenv("GEMINI_API_KEY", api_key)
     return home
 
 
-def test_gemini_executor_code_success_and_strips_api_keys(
+def test_gemini_executor_code_success_uses_api_key_and_skip_trust(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _setup_oauth_home(tmp_path, monkeypatch)
-    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyCanarySecretKey1234567890")
+    api_key = "AIzaSyCanarySecretKey1234567890"
+    _setup_gemini_env(tmp_path, monkeypatch, api_key=api_key)
     monkeypatch.setenv("GOOGLE_API_KEY", "AIzaSyAnotherCanaryKey1234567890")
     monkeypatch.setenv("WFC_RUNTIME_SECONDS", "60")
 
@@ -86,6 +88,7 @@ def test_gemini_executor_code_success_and_strips_api_keys(
         "--model",
         "gemini-2.5-pro",
         "--yolo",
+        "--skip-trust",
         "-p",
         "-",
     ]
@@ -98,14 +101,14 @@ def test_gemini_executor_code_success_and_strips_api_keys(
     assert kwargs["check"] is False
     sub_env = kwargs["env"]
     assert isinstance(sub_env, dict)
-    assert "GEMINI_API_KEY" not in sub_env
+    assert sub_env["GEMINI_API_KEY"] == api_key
     assert "GOOGLE_API_KEY" not in sub_env
 
 
 def test_gemini_executor_rejects_bad_selection_and_model_mismatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _setup_oauth_home(tmp_path, monkeypatch)
+    _setup_gemini_env(tmp_path, monkeypatch)
     executor = GeminiCliExecutor()
 
     with pytest.raises(RuntimeExecutionError, match="unsupported Gemini selection"):
@@ -122,29 +125,22 @@ def test_gemini_executor_rejects_bad_selection_and_model_mismatch(
         executor.execute(_request(model="gemini-2.5-pro"))
 
 
-def test_gemini_executor_missing_and_symlink_oauth_and_deadline(
+def test_gemini_executor_missing_and_blank_api_key_and_deadline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv(GEMINI_MODEL_ENV, "gemini-2.5-pro")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
 
-    with pytest.raises(RuntimeExecutionError, match="missing OAuth credentials"):
+    with pytest.raises(RuntimeExecutionError, match="missing GEMINI_API_KEY"):
         GeminiCliExecutor().execute(_request())
-    assert "missing OAuth credentials" in capsys.readouterr().err
+    assert "missing GEMINI_API_KEY" in capsys.readouterr().err
 
-    gemini_dir = home / ".gemini"
-    gemini_dir.mkdir()
-    oauth_file = gemini_dir / "oauth_creds.json"
-    oauth_file.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(Path, "is_symlink", lambda self: self == oauth_file)
-    with pytest.raises(RuntimeExecutionError, match="missing OAuth credentials"):
+    monkeypatch.setenv("GEMINI_API_KEY", "   ")
+    with pytest.raises(RuntimeExecutionError, match="missing GEMINI_API_KEY"):
         GeminiCliExecutor().execute(_request())
+    assert "missing GEMINI_API_KEY" in capsys.readouterr().err
 
-    monkeypatch.undo()
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv(GEMINI_MODEL_ENV, "gemini-2.5-pro")
+    _setup_gemini_env(tmp_path, monkeypatch)
     with pytest.raises(RuntimeExecutionError, match="expired deadline"):
         GeminiCliExecutor().execute(_request(deadline_offset=-5.0))
 
@@ -152,11 +148,11 @@ def test_gemini_executor_missing_and_symlink_oauth_and_deadline(
 def test_gemini_executor_timeout_and_nonzero_redact_secrets_no_canary_leak(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _setup_oauth_home(tmp_path, monkeypatch)
     canary_bearer = "SuperSecretBearerToken999"
     canary_aiza = "AIzaSyCanaryLeakValue1234567890"
     canary_ya29 = "ya29.a0ARrdaMCanaryOAuthToken"
     canary_cmd = "secret-cmd-arg-canary"
+    _setup_gemini_env(tmp_path, monkeypatch, api_key=canary_aiza)
 
     def raise_timeout(*_args: object, **_kwargs: object) -> object:
         raise subprocess.TimeoutExpired(
@@ -193,23 +189,18 @@ def test_gemini_executor_timeout_and_nonzero_redact_secrets_no_canary_leak(
     assert len(msg2) < 600
 
 
-def test_gemini_executor_review_copies_readonly_auth_and_extracts_verdict(
+def test_gemini_executor_review_uses_api_key_writable_home_and_skip_trust(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    readonly_dir = tmp_path / "run_agent_auth"
-    readonly_dir.mkdir()
-    (readonly_dir / "oauth_creds.json").write_text('{"token":"ro"}', encoding="utf-8")
-    (readonly_dir / "google_accounts.json").write_text(
-        '{"active":"a@b"}', encoding="utf-8"
-    )
-    (readonly_dir / "settings.json").write_text('{"theme":"dark"}', encoding="utf-8")
     tmp_home = tmp_path / "tmp_home"
     tmp_home.mkdir()
 
     bundle = tmp_path / "review_bundle.json"
     bundle.write_text(json.dumps({"pr": 42, "head_sha": "b" * 40}), encoding="utf-8")
 
-    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyForbiddenApiKey1234567890")
+    api_key = "AIzaSyReviewApiKey1234567890"
+    monkeypatch.delenv("HOME", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", api_key)
     monkeypatch.setenv("GOOGLE_API_KEY", "AIzaSyForbiddenApiKey0987654321")
 
     verdict_dict = {
@@ -230,7 +221,6 @@ def test_gemini_executor_review_copies_readonly_auth_and_extracts_verdict(
     monkeypatch.setattr(gemini_executor.subprocess, "run", fake_run)
 
     executor = GeminiCliExecutor()
-    executor._readonly_auth_dir = readonly_dir
     executor._tmp_home = tmp_home
 
     out_json = executor.execute_review(_request(), bundle)
@@ -239,6 +229,7 @@ def test_gemini_executor_review_copies_readonly_auth_and_extracts_verdict(
         "gemini",
         "--model",
         "gemini-2.5-pro",
+        "--skip-trust",
         "--output-format",
         "json",
         "-p",
@@ -250,27 +241,46 @@ def test_gemini_executor_review_copies_readonly_auth_and_extracts_verdict(
     sub_env = kwargs["env"]
     assert isinstance(sub_env, dict)
     assert sub_env["HOME"] == str(tmp_home)
-    assert "GEMINI_API_KEY" not in sub_env
+    assert sub_env["GEMINI_API_KEY"] == api_key
     assert "GOOGLE_API_KEY" not in sub_env
-    assert (tmp_home / ".gemini" / "oauth_creds.json").read_text(
-        encoding="utf-8"
-    ) == '{"token":"ro"}'
-    assert (tmp_home / ".gemini" / "google_accounts.json").is_file()
-    assert (tmp_home / ".gemini" / "settings.json").is_file()
 
 
-def test_gemini_executor_review_rejects_invalid_verdict_and_bundle(
+def test_gemini_executor_review_rejects_invalid_verdict_bundle_and_missing_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _setup_oauth_home(tmp_path, monkeypatch)
+    _setup_gemini_env(tmp_path, monkeypatch)
     executor = GeminiCliExecutor()
-    executor._readonly_auth_dir = tmp_path / "nonexistent_ro"
+    executor._tmp_home = tmp_path
 
     with pytest.raises(RuntimeExecutionError, match="invalid review bundle"):
         executor.execute_review(_request(), tmp_path / "missing.json")
 
     bundle = tmp_path / "bundle.json"
     bundle.write_text('{"diff":"ok"}', encoding="utf-8")
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with pytest.raises(RuntimeExecutionError, match="missing GEMINI_API_KEY"):
+        executor.execute_review(_request(), bundle)
+
+    monkeypatch.setenv("GEMINI_API_KEY", "  ")
+    with pytest.raises(RuntimeExecutionError, match="missing GEMINI_API_KEY"):
+        executor.execute_review(_request(), bundle)
+
+    canary_aiza = "AIzaSyReviewFailureCanary1234567890"
+    monkeypatch.setenv("GEMINI_API_KEY", canary_aiza)
+    monkeypatch.setattr(
+        gemini_executor.subprocess,
+        "run",
+        lambda *_a, **_k: SimpleNamespace(
+            returncode=1, stdout="", stderr=f"auth failed for {canary_aiza}"
+        ),
+    )
+    with pytest.raises(RuntimeExecutionError) as exc_info:
+        executor.execute_review(_request(), bundle)
+    assert "exit code 1" in str(exc_info.value)
+    assert canary_aiza not in str(exc_info.value)
+    assert "[REDACTED]" in str(exc_info.value)
+
     monkeypatch.setattr(
         gemini_executor.subprocess,
         "run",
@@ -345,7 +355,7 @@ def test_worker_cli_code_and_review_dispatch_and_main_stderr(
     class _FailingUseCase:
         def execute(self, _req: ExecuteAgentRequest) -> object:
             raise RuntimeExecutionError(
-                "Gemini execution failed: missing OAuth credentials"
+                "Gemini execution failed: missing GEMINI_API_KEY"
             )
 
     err_out = io.StringIO()
@@ -356,7 +366,7 @@ def test_worker_cli_code_and_review_dispatch_and_main_stderr(
         stderr=err_out,
     )
     assert rc == 1
-    assert err_out.getvalue() == "Gemini execution failed: missing OAuth credentials\n"
+    assert err_out.getvalue() == "Gemini execution failed: missing GEMINI_API_KEY\n"
 
     class _UnexpectedUseCase:
         def execute(self, _req: ExecuteAgentRequest) -> object:
