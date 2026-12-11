@@ -388,3 +388,37 @@ def yaml_document(values):
             if key in source:
                 target[key] = source[key]
     return yaml.safe_dump(data)
+
+
+def test_validate_config_accepts_canonical_forward_slash_paths(config, tmp_path):
+    from pathlib import Path
+
+    wt_root = tmp_path / "worktrees"
+    wt_root.mkdir()
+    worktree = Path(config["tasks"]["P31"]["worktree"])
+
+    config["pem"] = Path(config["pem"]).as_posix()
+    config["scratch"] = Path(config["scratch"]).as_posix()
+    config["worktrees_root"] = wt_root.as_posix()
+    config["tasks"]["P31"]["worktree"] = worktree.as_posix()
+
+    validate_config(worker_settings(config))
+
+    noncanonical_wt = dict(config)
+    noncanonical_wt["worktrees_root"] = f"{wt_root.as_posix()}/../{wt_root.name}"
+    with pytest.raises(
+        InvalidApplicationRequestError, match="noncanonical worktrees_root"
+    ):
+        validate_config(worker_settings(noncanonical_wt))
+
+    noncanonical_task = dict(config)
+    noncanonical_task["tasks"] = {
+        "P31": dict(
+            config["tasks"]["P31"],
+            worktree=f"{worktree.as_posix()}/../{worktree.name}",
+        )
+    }
+    with pytest.raises(
+        InvalidApplicationRequestError, match="duplicate or noncanonical worktree"
+    ):
+        validate_config(worker_settings(noncanonical_task))

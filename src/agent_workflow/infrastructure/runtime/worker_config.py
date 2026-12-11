@@ -228,7 +228,7 @@ def validate_config(config: WorkerSettings) -> None:
             raise InvalidApplicationRequestError(
                 "dedicated canonical worktrees_root required"
             )
-        if str(wt_root.resolve()) != str(wt_root):
+        if wt_root.resolve() != wt_root:
             raise InvalidApplicationRequestError("noncanonical worktrees_root")
         independent_path(wt_root, directory=True)
     for key in ("pem", "scratch"):
@@ -249,7 +249,7 @@ def validate_config(config: WorkerSettings) -> None:
             raise InvalidApplicationRequestError(
                 "dedicated canonical worktree required"
             )
-        if str(root.resolve()) != str(root) or root.resolve() in roots:
+        if root.resolve() != root or root.resolve() in roots:
             raise InvalidApplicationRequestError("duplicate or noncanonical worktree")
         if not (root / ".git").is_file():
             raise InvalidApplicationRequestError("task requires linked Git worktree")

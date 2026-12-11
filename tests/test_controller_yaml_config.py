@@ -558,8 +558,8 @@ def selected_environment(document, tmp_path):
     worker.write_text("synthetic unused worker key")
     return {
         "PG_RUNTIME_DSN": "postgresql+psycopg://user:synthetic@127.0.0.1/config_test",
-        "EXAMPLE_CONTROLLER_KEY_FILE": str(controller),
-        "EXAMPLE_WORKER_KEY_FILE": str(worker),
+        "EXAMPLE_CONTROLLER_KEY_FILE": controller.as_posix(),
+        "EXAMPLE_WORKER_KEY_FILE": worker.as_posix(),
     }
 
 
@@ -930,3 +930,53 @@ def test_ac03_role_default_agent_and_worktrees_root(document, monkeypatch):
     )
     with pytest.raises(ConfigurationError):
         load(missing_ref)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "D:/WORK/runtime/agent-workflow/scratch",
+        "C:/secrets/app.pem",
+        "d:/work/fences",
+        "/srv/scratch",
+    ],
+)
+def test_absolute_path_accepts_canonical_windows_and_posix_paths(path):
+    from agent_workflow.infrastructure.config.controller_settings import absolute_path
+
+    assert absolute_path(path) == path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "D:/",
+        "D:relative/path",
+        r"D:\WORK\foo",
+        "D:/WORK\\foo",
+        "D:/WORK/../escape",
+        "D:/WORK/./same",
+        "D:/WORK//double",
+        "D:/WORK/a:b",
+        "D:/WORK/$SECRET",
+        "D:/WORK/~user",
+        "D:/WORK/\x00null",
+        "//server/share",
+    ],
+)
+def test_absolute_path_rejects_invalid_windows_and_unc_paths(path):
+    from agent_workflow.infrastructure.config.controller_settings import absolute_path
+
+    with pytest.raises(ValueError, match="invalid absolute path"):
+        absolute_path(path)
+
+
+def test_yaml_accepts_canonical_windows_forward_slash_paths(document):
+    doc = copy.deepcopy(document)
+    doc["system"]["scratch"] = "D:/WORK/runtime/agent-workflow/scratch"
+    doc["sandbox_state_dir"] = "D:/WORK/runtime/agent-workflow/fences"
+    doc["dispatch"]["worktrees_root"] = "D:/WORK/Project/agent-workflow/.worktrees"
+    del doc["dispatch"]["tasks"]
+    cfg = load(doc)
+    assert cfg.system.scratch == "D:/WORK/runtime/agent-workflow/scratch"
+    assert cfg.dispatch.worktrees_root == "D:/WORK/Project/agent-workflow/.worktrees"
