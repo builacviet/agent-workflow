@@ -19,13 +19,23 @@ Image = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 
 
 def absolute_path(value: str) -> str:
-    """Check canonical POSIX syntax without touching the filesystem."""
+    """Check canonical POSIX or Windows drive path syntax without filesystem IO."""
+    if value.startswith("/"):
+        remainder = value[1:]
+    elif (
+        len(value) >= 3
+        and value[0].isascii()
+        and value[0].isalpha()
+        and value[1:3] == ":/"
+    ):
+        remainder = value[3:]
+    else:
+        raise ValueError("invalid absolute path")
     if (
-        not value.startswith("/")
-        or value == "/"
-        or any(part in {"", ".", ".."} for part in value[1:].split("/"))
-        or any(ord(char) < 32 or ord(char) == 127 for char in value)
-        or any(char in value for char in "\\:$~")
+        not remainder
+        or any(part in {"", ".", ".."} for part in remainder.split("/"))
+        or any(ord(char) < 32 or ord(char) == 127 for char in remainder)
+        or any(char in remainder for char in "\\:$~")
     ):
         raise ValueError("invalid absolute path")
     return value
