@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
     && python3 -m venv /opt/testenv \
     && /opt/testenv/bin/pip install --no-cache-dir 'pytest>=8,<10' 'mcp==1.30.0' \
     && useradd --uid 10001 --create-home coder
-ENV PATH=/opt/testenv/bin:$PATH HOME=/home/coder AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 SSH_TTY=1
+ENV PATH=/opt/testenv/bin:$PATH HOME=/home/coder
 COPY src/agent_workflow/__init__.py /opt/worker-src/agent_workflow/
 COPY src/agent_workflow/workers/__init__.py /opt/worker-src/agent_workflow/workers/
 COPY src/agent_workflow/application/exceptions.py /opt/worker-src/agent_workflow/application/
