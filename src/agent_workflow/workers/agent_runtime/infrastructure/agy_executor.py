@@ -178,8 +178,8 @@ class AgyCliExecutor:
                 _fail("expired deadline")
             cmd = [
                 "agy",
-                "-p",
-                "-",
+                "--print",
+                request.prompt,
                 "--mode",
                 "auto",
                 "--dangerously-skip-permissions",
@@ -191,7 +191,7 @@ class AgyCliExecutor:
                 cmd.extend(["--effort", request.spec.effort])
             result = subprocess.run(
                 cmd,
-                input=request.prompt,
+                stdin=subprocess.DEVNULL,
                 text=True,
                 env=env,
                 cwd="/workspace",
@@ -285,8 +285,8 @@ class AgyCliExecutor:
             )
             cmd = [
                 "agy",
-                "-p",
-                "-",
+                "--print",
+                review_prompt,
                 "--mode",
                 "plan",
                 "--disable-slash-commands",
@@ -301,7 +301,7 @@ class AgyCliExecutor:
                 cmd.extend(["--effort", request.spec.effort])
             result = subprocess.run(
                 cmd,
-                input=review_prompt,
+                stdin=subprocess.DEVNULL,
                 text=True,
                 env=env,
                 stdout=subprocess.PIPE,
