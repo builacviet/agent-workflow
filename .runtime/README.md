@@ -1,24 +1,24 @@
 # Local runtime configuration — Agent Workflow V1
 
-> **Scope clarification (R2-CLEAN-08C):** The host Controller CLI consumes canonical YAML and PostgreSQL for CI and Dispatch. Root `compose.yaml` and service environment templates still contain legacy SQLite configuration; coordinated cleanup belongs to 08D. This is not evidence of live deployment or completed service migration. The local admin CLI retains its separate validated `PG_RUNTIME_DSN`; see [PostgreSQL runtime guide](../docs/guides/postgres-connection.md) and [as-built architecture](../docs/architecture.md). Actual ignored configuration and credentials remain operator-owned.
+> **Scope clarification (post-SH-04A):** Both the root `compose.yaml` stack (`postgres`, `mcp`, `webhook`, `router`, opt-in `ngrok`) and the Host Controller CLI (`.runtime/agent-workflow.yaml`) run on PostgreSQL 16 + Alembic. Legacy SQLite mounts, Notion backlog mounts, and custom `seccomp_profile` / `seccomp_sha256` settings are retired (workers use Docker builtin seccomp). The local admin CLI retains its separate validated `PG_RUNTIME_DSN`; see [PostgreSQL runtime guide](../docs/guides/postgres-connection.md) and [as-built architecture](../docs/architecture.md). Actual ignored configuration and credentials remain operator-owned; no `docker.sock` is mounted in Compose or Controller services.
 
 This directory holds **operator-owned configuration**, not just environment variables.
 Only active templates (`*.example`) and this inventory are committed to Git.
-Actual `.env`, `.yaml`, legacy `.json`, PEM, keys and tokens are local-only.
+Actual `.env`, `.yaml`, PEM, keys and tokens are local-only.
 
-- `.runtime/`: local process and Compose configuration (`.env` for service environment variables, `.yaml` for structured Controller options)
+- `.runtime/`: local process and Compose configuration (`.env` for service environment variables, `.yaml` for structured Host Controller options)
 - `.secret/`: GitHub App private keys, webhook HMAC secret, and other local secret files; never paste or commit them
-- `data/controller/`: shared SQLite file for the local Controller stack; never commit it
+- `pg_data` (Docker named volume in `compose.yaml`): PostgreSQL 16 data volume for the local stack; never commit DB dumps or credentials
 
 ## Files and owners
 
 | Template (tracked) | Local file (ignored) | Owner / purpose | Required by |
 | --- | --- | --- | --- |
 | `controller-postgres.env.example` | `controller-postgres.env` | PostgreSQL 16 credentials (`POSTGRES_DB/USER/PASSWORD`) | `compose.yaml` |
-| `controller-mcp.env.example` | `controller-mcp.env` | MCP process auth (Auth0 default) and `PG_RUNTIME_DSN` | `compose.yaml` |
-| `controller-webhook.env.example` | `controller-webhook.env` | Ingress validation: Controller GitHub App installation ID | `compose.yaml` |
-| `agent-workflow.yaml.example` | `agent-workflow.yaml` | Host Controller canonical nonsecret settings and credential references | `--ci-once` / `--ci-watch` / `--once` |
-| `ngrok.env.example` | `ngrok.env` | ngrok authtoken | `compose.yaml` |
+| `controller-mcp.env.example` | `controller-mcp.env` | MCP process auth (Auth0 CIMD multi-client default) and `PG_RUNTIME_DSN` | `compose.yaml` |
+| `controller-webhook.env.example` | `controller-webhook.env` | Ingress validation: Controller GitHub App installation ID and `PG_RUNTIME_DSN` | `compose.yaml` |
+| `agent-workflow.yaml.example` | `agent-workflow.yaml` | Host Controller canonical nonsecret settings and credential references (no `seccomp_*`) | `--once` / `--ci-once` / `--ci-watch` / `--review-once` / `--watch` |
+| `ngrok.env.example` | `ngrok.env` | ngrok authtoken | `compose.yaml` (`--profile tunnel`) |
 
 `mcp-auth0.env.example` duplicated the Auth0 section already maintained in
 `controller-mcp.env.example`. The older standalone POC template `mcp.env.example`
@@ -26,13 +26,14 @@ and the old standalone POC Compose definition were removed. The former
 `compose.controller.yaml` is now the sole root `compose.yaml` for V1. Keep one
 MCP auth template for the Controller stack.
 
-## Host Controller YAML (R2-CLEAN-08C)
+## Host Controller YAML and Worker Dockerfiles
 
 Use the single tracked `agent-workflow.yaml.example` as a starting point for
 the ignored local `agent-workflow.yaml`. Copy only if the destination does not
 exist. All sample identities, models, paths and image digests are illustrative
 placeholders, not operational approvals. Review and replace them locally.
-The old Controller JSON examples are retired; the CLI rejects JSON config.
+The old Controller JSON examples and custom `seccomp_profile` / `seccomp_sha256`
+keys are retired; workers run with Docker's builtin seccomp profile.
 Worker request/result JSON contracts are unchanged.
 
 Supply `PG_RUNTIME_DSN` and the selected GitHub App key-file environment
@@ -49,15 +50,27 @@ After operator review and authorization, select one mode:
 python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --ci-once
 python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --ci-watch
 python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --once
+python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --review-once
+python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --watch
 ```
 
 CI-only resolves only the database and read-only Controller identity; it does
 not require Worker credentials, Docker, task allowlists or sandbox admission.
 See the [Controller YAML guide](../docs/guides/controller-configuration.md) for
-the CI-only subset, schema and gate precedence. Dispatch requires explicit
-task allowlists, distinct approved image IDs, credential volume and seccomp
-references, and a durable local sandbox-state path. Existing physical admission
-and authorization remain mandatory; no new role or provider is activated.
+the CI-only subset, schema and gate precedence. Dispatch supports YAML-driven
+`allowed_models` and dynamic DB dispatch (`worktrees_root`, POSIX and Windows
+forward-slash paths), distinct approved image digests, credential references,
+and a durable local `sandbox_state_dir`. Existing physical admission and
+authorization remain mandatory.
+
+### Current Worker Dockerfiles
+
+| Runtime / Worker | Dockerfile | Key runtime notes |
+| --- | --- | --- |
+| `codex` | `docker/agent-runtime.Dockerfile` | Codex CLI worker; OAuth volume; unified `WFC_PLUGIN_RUNTIME`/`WFC_PLUGIN_MODEL`/`WFC_PLUGIN_EFFORT` |
+| `gemini` | `docker/gemini-runtime.Dockerfile` | Gemini CLI worker; `GEMINI_API_KEY` + `--skip-trust` |
+| `agy` | `docker/agy-runtime.Dockerfile` | Antigravity CLI worker; `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, `SSH_TTY=1`, `--print`, OAuth volume |
+| `trusted-git` | `docker/trusted-git.Dockerfile` | Trusted Prepare/Publish with GitHub App creds (`_safe_snapshot_path()` read-only staging vs `safe_path()` publish guard) |
 
 ### Explicit Worker GitHub App identity
 
@@ -101,8 +114,10 @@ aliases, and deprecation before deleting the old names.
 | `WFC_AUTH0_DIAGNOSTICS` | Temporary diagnostic messages; keep off normally | `controller-mcp.env` |
 | `WFC_AUTH_TOKEN`, `WFC_REVIEWER_ID` | Legacy static Bearer credentials; **not used in Auth0 mode** | Legacy-only operator configuration |
 | `WFC_CONTROLLER_INSTALLATION_ID` | Read-only Controller **GitHub App installation ID**, not App ID | `controller-webhook.env` |
-| `WFC_WEBHOOK_DB_PATH`, `WFC_WEBHOOK_SECRET_FILE`, `WFC_WEBHOOK_PORT` | Webhook receiver database, HMAC secret path, listening port | Compose, not operator env file |
-| `WFC_DB_PATH`, `WFC_MCP_HOST`, `WFC_PUBLIC_HOST` | MCP database path, bind host, externally allowed host | Compose for the Controller stack |
+| `WFC_WEBHOOK_SECRET_FILE`, `WFC_WEBHOOK_PORT` | Webhook receiver HMAC secret path, listening port | Compose, not operator env file |
+| `WFC_MCP_HOST`, `WFC_PUBLIC_HOST` | MCP bind host, externally allowed host | Compose for the Controller stack |
+| `PG_RUNTIME_DSN` | PostgreSQL 16 runtime DSN | Operator, `controller-mcp.env` / `controller-webhook.env` / host env |
+| `WFC_PLUGIN_RUNTIME`, `WFC_PLUGIN_MODEL`, `WFC_PLUGIN_EFFORT` | Unified worker plugin runtime/model/effort keys | Host Controller → worker container |
 | `WFC_CI_GATE_REQUIRED` | Legacy gate setting; YAML Controller uses selected mode's `gate_required` | Non-YAML `AppConfig.from_env()` callers |
 | `WFC_SANDBOX_STATE_DIR` | Legacy sandbox-state setting; YAML Dispatch uses explicit `sandbox_state_dir` | Non-YAML `AppConfig.from_env()` callers |
 | `NGROK_AUTHTOKEN` | ngrok's own named authtoken variable (not a WFC credential) | Operator, `ngrok.env` |
@@ -137,16 +152,15 @@ Windows permits fixed local drives only; it rejects UNC shares, mapped network/r
 
 Do not delete, rename or copy unresolved legacy SQLite fences to bypass a blocked startup. Review the [Phase 3.1 recovery procedure](https://github.com/builacviet/agent-workflow/blob/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs/phase-3.1.md) and the [dispatch recovery matrix](../docs/guides/dispatch-recovery.md) before a cutover. The new implementation cannot infer unknown old SQLite locations from a PostgreSQL DSN.
 
-## Optional Tech Lead identities
+## Optional Tech Lead identity
 
-`controller-mcp.env.example` is also the single template for all seven
-`TECHLEAD_*` settings. The Owner alone maintains the ignored real env file;
-do not overwrite it from the template. Keep the existing Auth0 configuration.
-GitHub and Notion provider permissions determine which resources are accessible.
+`controller-mcp.env.example` holds the optional `TECHLEAD_*` GitHub App settings.
+The Owner alone maintains the ignored real env file; do not overwrite it from the
+template. Keep the existing Auth0 CIMD configuration.
 Tech Lead credentials live outside the checkout at
 `D:\WORK\secrets\agent-workflow`, separate from Controller/Worker credentials.
 
-The two MCP mounts in `compose.yaml` are intentionally commented so default
+The Tech Lead PEM mount in `compose.yaml` is intentionally commented so default
 startup and CI require no Tech Lead files. Activation is an Owner-only local
 YAML edit, never committed or pushed. Follow the
 [activation procedure](../docs/guides/mcp-techlead-integrations.md#owner-local-activation)
