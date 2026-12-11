@@ -36,6 +36,7 @@ def _request(
     provider: str = "google",
     model: str = "gemini-3-pro",
     effort: str | None = None,
+    prompt: str = "implement task safely",
     deadline_offset: float = 120.0,
 ) -> ExecuteAgentRequest:
     return ExecuteAgentRequest(
@@ -44,7 +45,7 @@ def _request(
         input_sha="b" * 40,
         spec=AgentSpec(runtime, provider, model, effort),
         role="dev",
-        prompt="implement task safely",
+        prompt=prompt,
         deadline=time.time() + deadline_offset,
     )
 
@@ -93,8 +94,8 @@ def test_agy_executor_code_success_with_and_without_effort(
     assert resp.dispatch_id == req.dispatch_id
     assert captured["cmd"] == [
         "agy",
-        "-p",
-        "-",
+        "--print",
+        req.prompt,
         "--mode",
         "auto",
         "--dangerously-skip-permissions",
@@ -106,7 +107,8 @@ def test_agy_executor_code_success_with_and_without_effort(
     ]
     kwargs = captured["kwargs"]
     assert isinstance(kwargs, dict)
-    assert kwargs["input"] == "implement task safely"
+    assert "input" not in kwargs
+    assert kwargs["stdin"] is subprocess.DEVNULL
     assert kwargs["cwd"] == "/workspace"
     assert kwargs["stdout"] is subprocess.DEVNULL
     assert kwargs["stderr"] is subprocess.PIPE
@@ -118,12 +120,13 @@ def test_agy_executor_code_success_with_and_without_effort(
 
     # Without effort
     _setup_agy_env(tmp_path, monkeypatch, model="gemini-3-flash", effort=None)
-    resp2 = AgyCliExecutor().execute(_request(model="gemini-3-flash", effort=None))
+    req2 = _request(model="gemini-3-flash", effort=None)
+    resp2 = AgyCliExecutor().execute(req2)
     assert resp2.exit_code == 0
     assert captured["cmd"] == [
         "agy",
-        "-p",
-        "-",
+        "--print",
+        req2.prompt,
         "--mode",
         "auto",
         "--dangerously-skip-permissions",
@@ -131,6 +134,10 @@ def test_agy_executor_code_success_with_and_without_effort(
         "--model",
         "gemini-3-flash",
     ]
+    kwargs2 = captured["kwargs"]
+    assert isinstance(kwargs2, dict)
+    assert "input" not in kwargs2
+    assert kwargs2["stdin"] is subprocess.DEVNULL
 
 
 def test_agy_executor_rejects_bad_selection_plan_mismatch_and_missing_auth(
@@ -183,19 +190,19 @@ def test_agy_executor_timeout_and_nonzero_redact_secrets_no_canary_leak(
     canary_bearer = "SuperSecretBearerToken999"
     canary_aiza = "AIzaSyCanaryLeakValue1234567890"
     canary_ya29 = "ya29.a0ARrdaMCanaryOAuthToken"
-    canary_cmd = "secret-cmd-arg-canary"
+    canary_prompt = "secret-prompt-canary-value-777"
     _setup_agy_env(tmp_path, monkeypatch)
 
-    def raise_timeout(*_args: object, **_kwargs: object) -> object:
+    def raise_timeout(cmd: list[str], **_kwargs: object) -> object:
         raise subprocess.TimeoutExpired(
-            cmd=["agy", canary_cmd],
+            cmd=cmd,
             timeout=10,
             stderr=f"Authorization: Bearer {canary_bearer} key={canary_aiza} {canary_ya29}",
         )
 
     monkeypatch.setattr(agy_executor.subprocess, "run", raise_timeout)
     with pytest.raises(RuntimeExecutionError) as exc_info:
-        AgyCliExecutor().execute(_request())
+        AgyCliExecutor().execute(_request(prompt=f"implement {canary_prompt}"))
     err_msg = str(exc_info.value)
     stderr_out = capsys.readouterr().err
     for text in (err_msg, stderr_out):
@@ -204,7 +211,27 @@ def test_agy_executor_timeout_and_nonzero_redact_secrets_no_canary_leak(
         assert canary_bearer not in text
         assert canary_aiza not in text
         assert canary_ya29 not in text
-        assert canary_cmd not in text
+        assert canary_prompt not in text
+
+    # Review timeout also never leaks exc.cmd (which contains review_prompt & bundle)
+    bundle = tmp_path / "timeout_bundle.json"
+    canary_bundle = "secret-bundle-canary-888"
+    bundle.write_text(json.dumps({"note": canary_bundle}), encoding="utf-8")
+    review_executor = AgyCliExecutor()
+    review_executor._readonly_auth_dir = tmp_path / "missing_ro_auth"
+    with pytest.raises(RuntimeExecutionError) as review_exc_info:
+        review_executor.execute_review(
+            _request(prompt=f"review {canary_prompt}"), bundle
+        )
+    review_err_msg = str(review_exc_info.value)
+    review_stderr_out = capsys.readouterr().err
+    for text in (review_err_msg, review_stderr_out):
+        assert "Agy execution failed: timed out after 10s" in text
+        assert canary_prompt not in text
+        assert canary_bundle not in text
+        assert canary_bearer not in text
+        assert canary_aiza not in text
+        assert canary_ya29 not in text
 
     long_stderr = ("x" * 700) + f" Bearer {canary_bearer} api_key={canary_aiza}"
     monkeypatch.setattr(
@@ -258,17 +285,22 @@ def test_agy_executor_review_copies_readonly_auth_and_validates_verdict(
     executor._readonly_auth_dir = ro_auth
     executor._tmp_home = tmp_home
 
-    out_json = executor.execute_review(
-        _request(model="gemini-3-pro", effort="medium"), bundle
-    )
+    req = _request(model="gemini-3-pro", effort="medium")
+    out_json = executor.execute_review(req, bundle)
     assert json.loads(out_json) == verdict_dict
 
+    expected_review_prompt = (
+        f"{req.prompt}\n\n"
+        "Return ONLY a single valid JSON object matching ReviewVerdictPayload "
+        "with keys: verdict, summary, findings, blocking_count, reviewed_head_sha.\n\n"
+        f"Evidence bundle JSON:\n{json.dumps({'pr': 42, 'head_sha': 'b' * 40}, sort_keys=True)}"
+    )
     cmd = captured["cmd"]
     assert isinstance(cmd, list)
     assert cmd[:10] == [
         "agy",
-        "-p",
-        "-",
+        "--print",
+        expected_review_prompt,
         "--mode",
         "plan",
         "--disable-slash-commands",
@@ -291,6 +323,8 @@ def test_agy_executor_review_copies_readonly_auth_and_validates_verdict(
 
     kwargs = captured["kwargs"]
     assert isinstance(kwargs, dict)
+    assert "input" not in kwargs
+    assert kwargs["stdin"] is subprocess.DEVNULL
     sub_env = kwargs["env"]
     assert isinstance(sub_env, dict)
     assert sub_env["HOME"] == str(tmp_home)
