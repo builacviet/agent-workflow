@@ -49,7 +49,12 @@ def test_snapshot_real_baseline_includes_safe_templates(tmp_path):
     root = tmp_path / "source"
     root.mkdir()
     (root / ".runtime").mkdir()
-    for path in ["AGENTS.md", ".env.example", ".runtime/mcp.env.example"]:
+    for path in [
+        "AGENTS.md",
+        ".env.example",
+        ".runtime/README.md",
+        ".runtime/mcp.env.example",
+    ]:
         (root / path).write_text("synthetic template")
 
     def git(*args):
@@ -80,6 +85,7 @@ def test_snapshot_real_baseline_includes_safe_templates(tmp_path):
     baseline = snapshot(root, "HEAD", stage)
     assert "AGENTS.md" in baseline
     assert ".env.example" in baseline
+    assert ".runtime/README.md" in baseline
     assert ".runtime/mcp.env.example" in baseline
     assert not (stage / ".git").exists()
     assert not (stage / ".secret").exists()
@@ -95,10 +101,75 @@ def test_export_rejects_hardlinks(tmp_path):
         changes(tmp_path, {}, ["a.py", "b.py"])
 
 
-@pytest.mark.parametrize("path", ["../outside.py", ".secret/key.pem", "CON.txt"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "../outside.py",
+        ".git/config",
+        ".runtime/README.md",
+        ".runtime/mcp.env.example",
+        ".secret/key.pem",
+        ".env",
+        ".env.example",
+        "AGENTS.md",
+        "certs/server.pem",
+        "certs/server.key",
+        "CON.txt",
+    ],
+)
 def test_unsafe_paths_are_rejected_as_runtime_admission_errors(path):
     with pytest.raises(RuntimeAdmissionError, match="unsafe coder path"):
         repository.safe_path(path)
+    with pytest.raises(RuntimeAdmissionError, match="unsafe coder path"):
+        repository.writable(path, [path])
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".runtime/README.md",
+        ".runtime/mcp.env.example",
+        ".secret/token.txt",
+        ".env.example",
+        "AGENTS.md",
+        "certs/server.pem",
+        "certs/server.key",
+    ],
+)
+def test_changes_rejects_writes_to_denied_paths(tmp_path, path):
+    target = tmp_path / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"modified")
+    with pytest.raises(RuntimeAdmissionError, match="unsafe coder path"):
+        changes(tmp_path, {}, [path])
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "../escape.py",
+        "src/../escape.py",
+        "/abs/path.py",
+        "win\\path.py",
+        "drive:path.py",
+        ".git/config",
+        "sub/.GIT/hooks/pre-commit",
+        "CON.txt",
+        "sub/nul",
+        "trailing ",
+        "trailing.",
+    ],
+)
+def test_snapshot_rejects_unsafe_tree_paths(monkeypatch, tmp_path, bad_path):
+    destination = tmp_path / "stage"
+    destination.mkdir()
+    monkeypatch.setattr(
+        repository,
+        "git",
+        lambda *_args: b"100644 blob " + b"a" * 40 + b"\t" + bad_path.encode() + b"\0",
+    )
+    with pytest.raises(RuntimeAdmissionError, match="unsafe coder path"):
+        repository.snapshot(tmp_path, "a" * 40, destination)
 
 
 def test_independent_v2_paths_are_rejected_as_runtime_admission_error(tmp_path):
@@ -132,13 +203,13 @@ def test_snapshot_rejects_git_links_and_enforces_source_size_limit(
 ):
     destination = tmp_path / "links"
     destination.mkdir()
-    monkeypatch.setattr(
-        repository,
-        "git",
-        lambda *_args: b"120000 blob " + b"a" * 40 + b"\tlinked\0",
-    )
-    with pytest.raises(RuntimeAdmissionError, match="symlinks and submodules"):
-        repository.snapshot(tmp_path, "a" * 40, destination)
+    for entry in (
+        b"120000 blob " + b"a" * 40 + b"\tlinked\0",
+        b"160000 commit " + b"a" * 40 + b"\tsubmod\0",
+    ):
+        monkeypatch.setattr(repository, "git", lambda *_args, e=entry: e)
+        with pytest.raises(RuntimeAdmissionError, match="symlinks and submodules"):
+            repository.snapshot(tmp_path, "a" * 40, destination)
 
     destination = tmp_path / "oversized"
     destination.mkdir()
