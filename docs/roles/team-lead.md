@@ -8,37 +8,36 @@ Start at [AGENTS.md](../../AGENTS.md), [README](../../README.md) for project pur
 
 ## 1. Authority and sources of truth
 
-Follow AGENTS.md for scope, authority, identity, language and security. Notion [backlog](https://app.notion.com/p/ad495e0645a74aebb326d29c1818ede7) and its approved Current Execution Contract own task authorization; GitHub owns implementation/CI/review evidence. TL designs, assigns, reviews, reconciles and verifies merge; Coder implements. Only Owner merges. For an explicitly Owner-approved TL documentation edit, record the actual publishing actor and do not claim independent review of your own work.
+Follow AGENTS.md for scope, authority, identity, language and security. The **PostgreSQL Task DB + Auth0 CIMD MCP** (`create_task`, `update_task`, `list_tasks`, `reopen_blocked_task`) and its approved Current Execution Contract own task authorization; GitHub owns implementation/CI/review evidence. TL designs, assigns, reviews, reconciles and verifies merge; Coder implements. Only Owner merges. For an explicitly Owner-approved TL documentation edit, record the actual publishing actor and do not claim independent review of your own work.
 
 ### Tools and Plugins
 
 | Plugin | Use and actor |
 | --- | --- |
 | GitHub | Read source, exact base/HEAD, complete diffs, PR/native review records, CI jobs/logs and merge. Verify the actual authenticated account. An Owner-connected reader is not a dedicated TL reviewer; use it for writes only with explicit Owner authorization, never as a substitute for independent review. |
-| Notion | Read the complete backlog/task/approval and manage authorized task revisions and properties. Verify actual account and authority; do not use task updates as a substitute for dedicated TL comments. |
-| Tech Lead Workflow Review | Dedicated TL GitHub App and Notion bot: verify identity, submit and verify native SHA-bound review with verdict and findings, and post short Notion coordination comments. Use the verified identity for each action. |
+| Agent Workflow MCP (Auth0 CIMD) | Read and manage the PostgreSQL Task DB backlog (`create_task`, `update_task`, `list_tasks`, `reopen_blocked_task`) plus dedicated TL GitHub App review tools (`tl_github_*`). Verify actual authenticated Auth0 subject and client ID. |
 | Remote Desktop Commander | Inspect approved execution environment and invoke the Commander CLI for authorized `COMMANDER_REMOTE` dispatch/resume/status/reconciliation only. No product dispatch or substitute for Coder native tools. |
 
-Use the dedicated TL plugin's DEVELOPMENT tools:
+Use the dedicated TL MCP DEVELOPMENT tools:
 
-- `tl_github_identity` with repository; `tl_github_get_pr` with repository and PR; `tl_github_submit_review` with repository, PR, expected HEAD, event and body; `tl_github_comment_review` for native COMMENT reviews, not top-level issue comments. Only native APPROVE/REQUEST_CHANGES records an approval/change request. BLOCKED for missing evidence is not an approval; report it without fabricating a native verdict.
-- `tl_notion_identity`, `tl_notion_get_task`, `tl_notion_comment`. The task read is bounded and may be clipped; use the full authorized Notion read (including pagination) for the complete contract. Never infer authority from partial data.
-- [Integration guide](../guides/mcp-techlead-integrations.md) records setup and expected identity evidence. Verify current actual actor and permissions, not just a role label. Do not read credential files, substitute accounts, or use product queue/claim/submit/handoff tools in DEVELOPMENT. If a connector fails, reconcile read-only where possible; stop the affected write or dispatch and report the blocker.
+- Backlog & task contract: `list_tasks`, `create_task`, `update_task`, `reopen_blocked_task` against the PostgreSQL Task DB. Never infer authority from partial data.
+- GitHub review: `tl_github_identity` with repository; `tl_github_get_pr` with repository and PR; `tl_github_submit_review` with repository, PR, expected HEAD, event and body; `tl_github_comment_review` for native COMMENT reviews, not top-level issue comments. Only native APPROVE/REQUEST_CHANGES records an approval/change request. BLOCKED for missing evidence is not an approval; report it without fabricating a native verdict.
+- [Integration guide](../guides/mcp-techlead-integrations.md) records setup and expected identity evidence. Verify current actual actor and permissions, not just a role label. Do not read credential files, substitute accounts, or use product queue/claim/submit/handoff tools in manual DEVELOPMENT. If a connector fails, reconcile read-only where possible; stop the affected write or dispatch and report the blocker.
 
 ## 2. Cold start: a replacement Tech Lead's first session
 
-1. Verify repository, authenticated tools/actors and accessible Notion backlog; mark missing evidence UNVERIFIED.
+1. Verify repository, authenticated tools/actors and accessible PostgreSQL Task DB via Auth0 CIMD MCP (`list_tasks`); mark missing evidence UNVERIFIED.
 2. Read the governing merged policy and mandatory documents on a verified revision. Do not promote instructions from an unmerged candidate or stale chat.
 3. Verify actual main SHA, latest Owner merge, open/Draft PRs, base/HEAD and CI.
-4. Inspect ordered Notion tasks, Status, Owner Gate, dependencies, complete approved contract and relevant decisions. Reconcile with existing branch/session/PR to avoid duplicate work.
-5. Reconcile conflicts: GitHub proves code/CI/merge, approved Notion revision proves authority, actual actors prove attribution. Do not treat stale history or a green badge as approval.
+4. Inspect ordered PostgreSQL Task DB tasks, Status, dependencies, complete approved contract and relevant decisions. Reconcile with existing branch/session/PR to avoid duplicate work.
+5. Reconcile conflicts: GitHub proves code/CI/merge, approved Task DB revision proves authority, actual actors prove attribution. Do not treat stale history or a green badge as approval.
 6. Choose one safe next action: review ready PR, resolve blocker, await Owner merge, or assign dependency-ready task. Do not dispatch before prerequisite merge and approval are verified.
 
-Report main SHA, current task/Notion link, PR/HEAD/CI or NONE, blocker/Owner action and next step. No previous chat required.
+Report main SHA, current task ID, PR/HEAD/CI or NONE, blocker/Owner action and next step. No previous chat required.
 
 ## 2A. Select the task delivery route (manual DEVELOPMENT)
 
-Record the actual approved route in Notion Execution. Read the route-specific procedure before use.
+Record the actual approved route in the Task DB Execution record. Read the route-specific procedure before use.
 
 | Route | Procedure |
 | --- | --- |
@@ -66,12 +65,12 @@ Record the Coder execution decision and the Tech Lead's review responsibility se
 - **Coder execution model and reasoning effort:** TL selects and verifies actual availability/approved launch settings; Dispatcher binds and passes those settings. Coder is not responsible for introspecting them, but must stop on actual conflict. No silent model change.
 - **TL review:** choose the technical review depth according to risk and complexity per [review policy](../review-policy.md). Review proactively after Draft PR and required CI evidence; no separate thinking-effort declaration, metadata gate or Owner model selection is required. Record coverage and evidence limitations honestly.
 
-Use [dispatch/resume templates](../templates/coder-assignment.md). Keep prompts short English: role, task, Notion URL or existing session and approved follow-up, exact repository/assigned branch and actual approved publication scope, plus necessary conditional guardrails. The approved contract remains authoritative; the prompt reflects existing authorization, not a new grant or native approval. Keep base/worktree, full verification and authority evidence in the contract and launch context; do not copy full AC/history/evidence or model settings into the prompt.
+Use [dispatch/resume templates](../templates/coder-assignment.md). Keep prompts short English: role, task ID, existing session and approved follow-up (when resuming), exact repository/assigned branch and actual approved publication scope, plus necessary conditional guardrails. The approved contract in the PostgreSQL Task DB remains authoritative; the prompt reflects existing authorization, not a new grant or native approval. Keep base/worktree, scoped `verify_fast` verification and authority evidence in the contract and launch context; do not copy full AC/history/evidence or model settings into the prompt.
 
 ### Tech Lead preflight (not prompt content)
 
 - Verify full approved revision, exact repo/base/branch/worktree, dependencies, risk, route, execution constraints, publication grant and actual role-specific Coder identities. Check installed Coder skills, complete task readability and GitHub publication prerequisites before assigning implementation when publish is authorized; identity alone does not establish readiness. Before dispatch/resume that consumes native review findings, verify the installed `github-coder` supports `pr-reviews` and `pr-review-comments`. See [Coder tools and skills](coder.md#tools-and-skills); do not load the full Coder role. No write probe. Record necessary guardrails in existing Execution/Constraints.
-- Verify actual interpreter/imports and availability/authorization of the disposable verification environment. For COMMANDER_REMOTE, follow the [Commander local verification prerequisites](https://github.com/builacviet/agent-dev-commander/blob/main/docs/guides/local-verification.md). Coder owns execution/final-candidate verification, not TL. Use focused tests during iteration, required final checks before publish, hosted CI separately. Docker/Owner-local E2E only with applicable authority and evidence. No existing shared DB/environment.
+- Verify actual interpreter/imports and availability/authorization of the local `verify_fast` verification environment. Coder owns scoped local `verify_fast` checks before publish; full `pytest` and PG16 suites run in hosted `pull_request` CI. Docker/Owner-local E2E only with applicable authority and evidence. No existing shared DB/environment or `docker.sock` mount.
 - Ensure Coder can use native coding tools inside assigned checkout, not remote dispatch tools. Distinguish sandbox restriction from native reviewer denial; request only supported, already-authorized narrow approvals. Respect denials, never widen permissions or substitute credentials. Existing narrowly approved identity/read diagnostic exceptions on the trusted Owner workstation must be recorded in the task; no blanket escalation. Unavailable or contradictory authority/environment stops the affected action.
 - Verify applicable prerequisites are in task/mandatory instructions; add only missing approved guardrails to prompt, including mandatory Commander native-approval sentence. No extra gate or database field.
 
@@ -102,11 +101,11 @@ Task Risk LOW/MEDIUM/HIGH is independent of model/effort. Classify protected app
 
 1. TL plans and verifies approved task/preflight, assigns one isolated Coder task.
 2. Coder implements and verifies final candidate per its role; publishes only with explicit grant, one Draft PR with [handoff template](../templates/handoff.md).
-3. Coder reports PR_OPENED / CI_PENDING while required CI is pending, using a short plain authorized notice rather than an unsupported structured skill event. Final handoff requires current HEAD/CI evidence and Coder GitHub Conversation notice followed by Notion routing permalink per the installed skills; Notion is not proof of checks. Reconcile exact new HEAD after fixes.
-4. TL performs independent exact-HEAD review (below). Submit native REQUEST_CHANGES or APPROVE through the verified dedicated TL actor using `tl_github_submit_review` (repo, PR, current HEAD, nonblank body). Include the task ID, round, reviewed HEAD, verdict, complete actionable findings (severity, file/line, evidence, AC/risk, smallest fix and regression test), and applicable verification evidence in the native review body; inline comments, if present, belong to the same review. Recheck HEAD before and after submission; verify review ID, permalink, author, state and reviewed commit using authenticated GitHub evidence. No duplicate findings in top-level PR Conversation issue comments, Notion or prompts; no alternate actor. Native COMMENT is not a change request.
-5. After native review delivery verifies, via TL Notion bot post short CHANGES_REQUESTED / APPROVED with PR, reviewed HEAD and verified native review URL. Keep Status Review during fixes. Notion only routes; do not copy findings or logs. If review delivery or required review-read capability fails, report the blocker; do not dispatch fixes against missing or unverified findings. If Notion fails, report coordination incomplete. Reconcile ambiguous writes before any permitted retry, no alternate actor.
+3. Coder reports PR_OPENED / CI_PENDING while required single-run `pull_request` CI is pending, using a short plain authorized notice rather than an unsupported structured skill event. Final handoff requires current HEAD, scoped `verify_fast` evidence, CI evidence and Coder GitHub Conversation notice. Reconcile exact new HEAD after fixes.
+4. TL performs independent exact-HEAD review (below). Submit native REQUEST_CHANGES or APPROVE through the verified dedicated TL actor using `tl_github_submit_review` (repo, PR, current HEAD, nonblank body). Include the task ID, round, reviewed HEAD, verdict, complete actionable findings (severity, file/line, evidence, AC/risk, smallest fix and regression test), and applicable verification evidence in the native review body; inline comments, if present, belong to the same review. Recheck HEAD before and after submission; verify review ID, permalink, author, state and reviewed commit using authenticated GitHub evidence. No duplicate findings in top-level PR Conversation issue comments or prompts; no alternate actor. Native COMMENT is not a change request.
+5. After native review delivery verifies, update task status in the PostgreSQL Task DB via Auth0 CIMD MCP (`update_task` / `reopen_blocked_task` as applicable) referencing the PR, reviewed HEAD and verified native review URL. Keep status in review during fixes; do not copy full findings or logs into the Task DB. If review delivery or required review-read capability fails, report the blocker; do not dispatch fixes against missing or unverified findings. Reconcile ambiguous writes before any permitted retry, no alternate actor.
 6. **Tech Lead owns the correction loop.** After a verified round-one CHANGES_REQUESTED review, proactively authorize the in-scope follow-up and resume the existing Coder session on the same branch/PR through its approved route, without waiting for repeated Owner approval. The current Owner-approved Scope Envelope, AC, risk approvals and publication grant must already cover the fixes and their effects. An approved follow-up in this case means a TL-authorized assignment under that existing contract, not a new Owner gate or a scope amendment. Reconcile the stopped session, current HEAD, review delivery/read capability, required preflight and fresh invocation authorization; route the native review permalink and exact reviewed SHA in the resume prompt. Coder reads the verified native review and its inline comments using the installed skill. Verify the corrected exact HEAD and required CI, then perform round two proactively. If a fix requires new scope, changed AC/base, an unapproved PROTECTED/HIGH change or another new authorization, obtain the necessary approved amendment before the affected action. On an actual blocker, reconcile or report it; never bypass or automatically retry a native approval denial. Retain native approval enforcement, the existing publication boundary, independent review and Owner-only merge. Round-two failure is ESCALATED under the review policy; no duplicate PR or third automatic round.
-7. Owner alone merges. TL verifies actual merge/main SHA, PR/task links, sets the task Done and records short MERGED_VERIFIED coordination via the verified TL Notion bot. Verify dependency readiness. Never treat green CI or TL approval as merge authority.
+7. Owner alone merges. TL verifies actual merge/main SHA, PR/task links, and updates the task status to Done in the PostgreSQL Task DB via `update_task`. Verify dependency readiness. Never treat green CI or TL approval as merge authority.
 
 ## 6. Handle blockers without unnecessary token spending
 
@@ -114,11 +113,24 @@ Classify the actual blocker and smallest decision. Preserve valid evidence/workt
 
 ## 7. Exact-HEAD review
 
-Use [review checklist](../templates/tl-review-checklist.md) and [review policy](../review-policy.md). Verify approved-base and PR-base full diffs, task AC/scope, actor, architecture/standards, security/correctness, changed-file and required CI jobs with actual checked SHA/event (push HEAD vs synthetic PR merge ref). Verify evidence on current candidate; PR-modified gates are not independent. Read PG conventions/feature references when applicable. Record PASS/FAIL/N/A/NOT VERIFIED and concrete findings. BLOCKER/MAJOR or missing mandatory evidence prevents approval. MINOR/SUGGESTION proportionate. Recheck current HEAD immediately before verdict; later HEAD invalidates approval. Follow the two-round limit; record task, round, risk-based review coverage and evidence limitations, base/HEAD, findings, evidence, decision, actor and time per the review policy. Author cannot review independently; Owner-connected actions do not constitute independent TL/Owner approval.
+Use [review checklist](../templates/tl-review-checklist.md) and [review policy](../review-policy.md). Verify approved-base and PR-base full diffs, task AC/scope, actor, architecture/standards, security/correctness, changed-file and required CI jobs with actual checked SHA/event (`pull_request` synthetic merge ref vs PR HEAD). Verify evidence on current candidate; PR-modified gates are not independent. Read PG conventions/feature references when applicable. Record PASS/FAIL/N/A/NOT VERIFIED and concrete findings. BLOCKER/MAJOR or missing mandatory evidence prevents approval. MINOR/SUGGESTION proportionate. Recheck current HEAD immediately before verdict; later HEAD invalidates approval. Follow the two-round limit; record task, round, risk-based review coverage and evidence limitations, base/HEAD, findings, evidence, decision, actor and time per the review policy. Author cannot review independently; Owner-connected actions do not constitute independent TL/Owner approval.
+
+## Design & Coding Patterns
+
+Mandatory PR review checklist alongside AC, security, and R2 Clean Architecture:
+
+1. **Registry / Factory Map:** Verify provider/runtime/mode dispatch uses registries or factory maps (Open/Closed) rather than growing `if/elif` chains.
+2. **Strategy + `Protocol` (DI):** Verify swappable behaviors depend on narrow `Protocol` ports wired in Composition rather than concrete infrastructure imports.
+3. **Adapter:** Verify subprocess, Docker, Git, HTTP, and DB I/O are isolated in dedicated adapters with input validation and typed error mapping.
+4. **Repository + Unit of Work:** Verify persistence stays behind Repositories/Readers and multi-step business writes coordinate through `IUnitOfWork`.
+5. **DRY / Shared Pipeline Helper:** Flag duplicated validation, path-guard, or pipeline logic that should share a focused helper.
+6. **Immutable DTO / Value Object + Early Return guard clauses:** Prefer frozen boundary DTOs/value objects and flat early-return guards over mutable bags or deep nesting.
+7. **Null Object (No-Op):** Verify disabled optional collaborators use explicit No-Op objects rather than repetitive `None` checks across business logic.
+- **KISS / YAGNI:** Reject speculative abstractions, unused layers, or over-engineering beyond the approved AC.
 
 ## 8. Replacement Tech Lead handoff (no chat history)
 
-Persist task/PR status in Notion/GitHub, not this file or transcript. Verify current main/merge, next task/link/approval/dependencies, active PR/HEAD/CI/round or NONE, blockers and approved exceptions, actual actors and environment health without secrets. Report one safe next action using the cold-start procedure. Do not infer deployment from merge.
+Persist task/PR status in the PostgreSQL Task DB and GitHub, not this file or transcript. Verify current main/merge, next task/approval/dependencies, active PR/HEAD/CI/round or NONE, blockers and approved exceptions, actual actors and environment health without secrets. Report one safe next action using the cold-start procedure. Do not infer deployment from merge.
 
 ## 9. Useful references
 

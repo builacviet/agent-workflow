@@ -1,6 +1,6 @@
 # Documentation catalog (optional lookup)
 
-Start with [AGENTS.md](../AGENTS.md) and its role routing. This catalog is **not mandatory onboarding** and does not grant authority. The role instructions define mandatory reading. Current merged source/tests and the approved Notion task establish actual behavior and authorization; target designs and historical records do not establish current deployment, approvals or execution rights.
+Start with [AGENTS.md](../AGENTS.md) and its role routing. This catalog is **not mandatory onboarding** and does not grant authority. The role instructions define mandatory reading. Current merged source/tests and the approved PostgreSQL Task DB contract (via Auth0 CIMD MCP) establish actual behavior and authorization; target designs and historical records do not establish current deployment, approvals or execution rights.
 
 Status is expressed by each section. Reference documents that mix current and older material must be checked against the current source before use. Retain only useful current/reference/target documents and historical records with remaining decision or consumer value. Removed POC/SQLite and completed task/evidence records remain in [the pinned pre-cleanup Git tree](https://github.com/builacviet/agent-workflow/tree/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs); do not use historical instructions as active.
 
@@ -11,7 +11,7 @@ Status is expressed by each section. Reference documents that mix current and ol
 | [`AGENTS.md`](../AGENTS.md) | Common authority, risk, security and role routing | Every manual task |
 | [`docs/roles/team-lead.md`](roles/team-lead.md) | Planning, delivery, review, blocker and handoff rules | Tech Lead only; before work |
 | [`docs/roles/coder.md`](roles/coder.md) | Implementation, verification and publication rules | Coder only; before work |
-| [`docs/architecture.md`](architecture.md) | Current architecture and explicitly marked remaining targets | Both roles before plan, code or review |
+| [`docs/architecture.md`](architecture.md) | As-built architecture (PostgreSQL Task DB, multi-runtime workers, Compose, CI) and remaining targets | Both roles before plan, code or review |
 | [`docs/conventions/engineering-standards.md`](conventions/engineering-standards.md) | Common engineering baseline and layer/validation rules | Both roles before plan, code or review |
 | [`docs/conventions/postgresql.md`](conventions/postgresql.md) | ORM/DTO, Reader/Repository/UoW, transaction and lock rules | When database changes are affected |
 | [`docs/review-policy.md`](review-policy.md) | Manual review rounds, verdicts and effort requirements | TL review and Coder follow-up |
@@ -36,8 +36,8 @@ Status is expressed by each section. Reference documents that mix current and ol
 | [`docs/guides/postgres-connection.md`](guides/postgres-connection.md) | Current R2 PostgreSQL connection boundary | Connection/Session work |
 | [`docs/guides/postgres-development.md`](guides/postgres-development.md) | Disposable PG16 development environment | Approved local DB tests |
 | [`docs/guides/worker-runtime-e2e.md`](guides/worker-runtime-e2e.md) | Owner-local runtime verification | Explicit E2E acceptance |
-| [`docs/architecture/worker-runtime-plugins.md`](architecture/worker-runtime-plugins.md) | Current and target adapter/runtime contracts | Runtime-related task; distinguish current from target |
-| [`.runtime/README.md`](../.runtime/README.md) | Local runtime configuration inventory | Approved environment/configuration work |
+| [`docs/architecture/worker-runtime-plugins.md`](architecture/worker-runtime-plugins.md) | Multi-runtime plugin contract (`codex`, `gemini`, `agy`, `trusted-git`) and targets | Runtime-related task; distinguish current from target |
+| [`.runtime/README.md`](../.runtime/README.md) | Local runtime config inventory (`.runtime/agent-workflow.yaml`, PostgreSQL Compose, worker Dockerfiles) | Approved environment/configuration work |
 | [`docs/auth0-oauth.md`](auth0-oauth.md) | Auth0 OAuth isolated MCP operator runbook (POC context) | OAuth investigation only; verify current applicability before operation |
 | [`docs/adr/AW-001-clean-architecture-governance.md`](adr/AW-001-clean-architecture-governance.md) | Architecture decision and governance rationale | When a decision needs its original rationale |
 
@@ -66,4 +66,4 @@ Status is expressed by each section. Reference documents that mix current and ol
 | [`docs/tasks/V1-12-owner-reject-uat.md`](tasks/V1-12-owner-reject-uat.md) | Dated planning round-trip integration UAT | Historical task/UAT record |
 | [`src/agent_workflow/resources/TASK-001-reference.md`](../src/agent_workflow/resources/TASK-001-reference.md) | Packaged synthetic reference task | Runtime fixture only; preserve unchanged |
 
-For task authorization and status use Notion; for implementation, CI and exact-HEAD review use GitHub. Do not maintain duplicate status snapshots here.
+For task authorization and status use the PostgreSQL Task DB via Auth0 CIMD MCP (`create_task`, `update_task`, `list_tasks`, `reopen_blocked_task`); for implementation, CI and exact-HEAD review use GitHub. Do not maintain duplicate status snapshots here.
