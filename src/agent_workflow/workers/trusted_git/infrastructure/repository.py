@@ -78,7 +78,7 @@ def is_linked(path: Path) -> bool:
     )
 
 
-def safe_path(value: str) -> str:
+def _safe_snapshot_path(value: str) -> str:
     path = PurePosixPath(value)
     if (
         not value
@@ -87,14 +87,24 @@ def safe_path(value: str) -> str:
         or ":" in value
         or any(part in {"", ".", ".."} for part in value.split("/"))
         or any(
-            part.casefold() in {name.casefold() for name in DENIED}
-            or part.casefold().startswith(".env")
+            part.casefold() == ".git"
             or part.endswith((" ", "."))
             or part.split(".")[0].casefold() in WINDOWS_DEVICES
             for part in path.parts
         )
-        or path.suffix.lower() in {".pem", ".key"}
     ):
+        raise RuntimeAdmissionError("unsafe coder path")
+    return value
+
+
+def safe_path(value: str) -> str:
+    _safe_snapshot_path(value)
+    path = PurePosixPath(value)
+    denied = {name.casefold() for name in DENIED}
+    if any(
+        part.casefold() in denied or part.casefold().startswith(".env")
+        for part in path.parts
+    ) or path.suffix.lower() in {".pem", ".key"}:
         raise RuntimeAdmissionError("unsafe coder path")
     return value
 
@@ -156,14 +166,7 @@ def snapshot(root: Path, sha: str, destination: Path) -> dict[str, tuple[str, by
         path = raw_path.decode("utf-8")
         if mode not in {"100644", "100755"} or kind != "blob":
             raise RuntimeAdmissionError("symlinks and submodules are not supported")
-        # Context may include AGENTS.md, but it is never publishable by the coder.
-        template = (
-            path == ".env.example"
-            or path.startswith(".runtime/")
-            and path.endswith(".example")
-        )
-        if path != "AGENTS.md" and not template:
-            safe_path(path)
+        _safe_snapshot_path(path)
         content = git(root, "cat-file", "blob", oid)
         if (
             len(content) + sum(len(item[1]) for item in baseline.values()) > MAX_BYTES
