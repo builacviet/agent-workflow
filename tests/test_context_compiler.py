@@ -304,6 +304,9 @@ def test_agent_execution_service_optional_context_compiler_wiring(
         "def ping() -> str:\n    return 'ok'\n", encoding="utf-8"
     )
 
+    (source_dir / "tests").mkdir()
+    (source_dir / "tests/test_mod.py").touch()
+
     events: list[str] = []
     captured_prompts: list[str] = []
 
@@ -458,7 +461,9 @@ def test_agent_execution_service_optional_context_compiler_wiring(
                 runtime="codex", provider="openai", model="gpt-5.4"
             ),
             registry=FakeRegistry(),
-            assignment_payload=lambda _: _sample_assignment(["src/pkg/mod.py"]),
+            assignment_payload=lambda _: _sample_assignment(
+                ["src/pkg/mod.py", "tests/test_mod.py"]
+            ),
             dispatch=FakeDispatch(),
             handoff_provider=lambda: nullcontext(FakeHandoff()),
             require_ci_tracking=False,
@@ -504,7 +509,9 @@ def test_agent_execution_service_optional_context_compiler_wiring(
             runtime="codex", provider="openai", model="gpt-5.4"
         ),
         registry=FakeRegistry(),
-        assignment_payload=lambda _: _sample_assignment(["src/pkg/mod.py"]),
+        assignment_payload=lambda _: _sample_assignment(
+            ["src/pkg/mod.py", "tests/test_mod.py"]
+        ),
         dispatch=FakeDispatch(),
         handoff_provider=lambda: nullcontext(FakeHandoff()),
         require_ci_tracking=False,
@@ -530,7 +537,9 @@ def test_agent_execution_service_optional_context_compiler_wiring(
             runtime="codex", provider="openai", model="gpt-5.4"
         ),
         registry=FakeRegistry(),
-        assignment_payload=lambda _: _sample_assignment(["src/pkg/mod.py"]),
+        assignment_payload=lambda _: _sample_assignment(
+            ["src/pkg/mod.py", "tests/test_mod.py"]
+        ),
         dispatch=FakeDispatch(),
         handoff_provider=lambda: nullcontext(FakeHandoff()),
         require_ci_tracking=False,

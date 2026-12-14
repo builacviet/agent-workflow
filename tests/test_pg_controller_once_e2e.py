@@ -585,7 +585,9 @@ def test_pg_once_runs_native_dev_stages(
     git(upstream, "init", "-b", branch)
     (upstream / "src").mkdir()
     (upstream / "src" / "value.txt").write_bytes(b"before\n")
-    git(upstream, "add", "src")
+    (upstream / "tests").mkdir()
+    (upstream / "tests/test_fixture.py").write_text("def test_fixture(): pass\n")
+    git(upstream, "add", "src", "tests")
     git(
         upstream,
         "-c",
@@ -617,7 +619,7 @@ def test_pg_once_runs_native_dev_stages(
         deadline=docker_runtime.time.time() + 120,
         identity=DispatchIdentity(*dev_identity),
     )
-    context_paths = (handoff_path, "src/value.txt")
+    context_paths = (handoff_path, "src/value.txt", "tests/test_fixture.py")
     snapshot = GetReviewContextOutput(
         task=ReviewTask(
             task_id=task_id,

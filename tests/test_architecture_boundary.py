@@ -202,7 +202,7 @@ def test_dispatch_pass_only_launches_phases_and_receives_result(
     task = {
         "worktree": str(tmp_path),
         "handoff_path": "docs/handoff.md",
-        "write_paths": ["src", "docs"],
+        "write_paths": ["src", "docs", "tests/test_fixture.py"],
     }
     model = "gpt-6-luna" if runtime_name == "codex" else "fixture-model"
     if failure == "unsupported model":
@@ -252,7 +252,8 @@ def test_dispatch_pass_only_launches_phases_and_receives_result(
         if mode == failure:
             raise BusinessRuleError("phase failed")
         if mode == "prepare":
-            (stage / "source").mkdir()
+            (stage / "source" / "tests").mkdir(parents=True)
+            (stage / "source" / "tests" / "test_fixture.py").touch()
         if mode == "publish":
             data = json.loads(prompt)
             assert data["app_slug"] == "fixture-app"

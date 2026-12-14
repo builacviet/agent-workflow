@@ -6,6 +6,7 @@ import subprocess
 import sys
 from dataclasses import asdict, replace
 from io import StringIO
+from unittest.mock import Mock
 
 import pytest
 
@@ -242,3 +243,45 @@ def test_cli_exception_redacted_and_no_success_output():
     assert output.getvalue() == ""
     assert errors.getvalue() == "agent runtime failed\n"
     assert len(executor.calls) == 1
+
+
+def test_scoped_test_cli_dispatch(monkeypatch):
+    from agent_workflow.workers.agent_runtime.interfaces import cli
+
+    calls = []
+    monkeypatch.setattr(cli, "run", lambda args: calls.append(args) or 0)
+    monkeypatch.setattr(sys, "argv", ["cli", "test"])
+    monkeypatch.setattr(
+        sys, "stdin", StringIO('{"targets": ["tests/test_pilot_smoke.py"]}')
+    )
+    assert cli.main() == 0
+    assert calls == [
+        ["python", "-m", "pytest", "-q", "--", "tests/test_pilot_smoke.py"]
+    ]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "",
+        "{}",
+        '{"targets": []}',
+        '{"targets": ["src/foo.py"]}',
+        '{"targets": ["-o"]}',
+        '{"targets": ["--help"]}',
+        '{"targets": ["tests/../x.py"]}',
+        json.dumps({"targets": ["tests\\test_bad.py"]}),
+        '{"targets": ["tests/test_*.py"]}',
+        json.dumps({"targets": ["tests/test_ok.py"] * 51}),
+        " " * 65537,
+    ],
+)
+def test_scoped_test_cli_rejects_invalid_without_subprocess(monkeypatch, payload):
+    from agent_workflow.workers.agent_runtime.interfaces import cli
+
+    run_mock = Mock()
+    monkeypatch.setattr(cli, "run", run_mock)
+    errors = StringIO()
+    assert cli._run_scoped_tests(stdin=StringIO(payload), stderr=errors) == 1
+    assert errors.getvalue()
+    run_mock.assert_not_called()
