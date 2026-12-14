@@ -284,6 +284,7 @@ def test_agy_executor_review_copies_readonly_auth_and_validates_verdict(
         "verdict": "APPROVED",
         "summary": "All checks look clean.",
         "findings": [],
+        "prior_resolutions": {"F-1": "FIXED"},
         "blocking_count": 0,
         "reviewed_head_sha": "b" * 40,
     }
@@ -319,7 +320,8 @@ def test_agy_executor_review_copies_readonly_auth_and_validates_verdict(
         "Do NOT run any shell commands, file readers, or other tools; "
         "all review evidence is already provided inline below.\n\n"
         "Return ONLY a single valid JSON object matching ReviewVerdictPayload "
-        "with keys: verdict, summary, findings, blocking_count, reviewed_head_sha.\n\n"
+        "with keys: verdict, summary, findings, prior_resolutions, "
+        "blocking_count, reviewed_head_sha.\n\n"
         f"Evidence bundle JSON:\n{json.dumps({'pr': 42, 'head_sha': 'b' * 40}, sort_keys=True)}"
     )
     cmd = captured["cmd"]
@@ -342,6 +344,7 @@ def test_agy_executor_review_copies_readonly_auth_and_validates_verdict(
         "verdict",
         "summary",
         "findings",
+        "prior_resolutions",
         "blocking_count",
         "reviewed_head_sha",
     }
@@ -417,6 +420,15 @@ def test_agy_executor_review_json_schema_declares_verdict_enum_and_finding_items
         "type": "string",
         "enum": ["APPROVED", "CHANGES_REQUESTED", "ESCALATED"],
     }
+
+    assert schema["properties"]["prior_resolutions"] == {
+        "type": "object",
+        "additionalProperties": {
+            "type": "string",
+            "enum": ["FIXED", "NOT_FIXED", "PARTIALLY_FIXED", "NOT_VERIFIED"],
+        },
+    }
+    assert "prior_resolutions" in schema["required"]
 
     findings_schema = schema["properties"]["findings"]
     assert findings_schema["type"] == "array"
@@ -578,3 +590,21 @@ def test_worker_cli_factory_map_dispatch_and_main_stderr(
     )
     assert rc == 1
     assert err_out.getvalue() == "Agy execution failed: missing agy auth directory\n"
+
+
+@pytest.mark.parametrize("prior_resolutions", [None, [], "FIXED", 0, False])
+def test_extract_verdict_json_rejects_non_dict_prior_resolutions(
+    prior_resolutions: object,
+) -> None:
+    verdict = {
+        "verdict": "APPROVED",
+        "summary": "ok",
+        "findings": [],
+        "prior_resolutions": prior_resolutions,
+        "blocking_count": 0,
+        "reviewed_head_sha": "b" * 40,
+    }
+    with pytest.raises(
+        RuntimeExecutionError, match="review verdict has invalid field types"
+    ):
+        agy_executor._extract_verdict_json(json.dumps(verdict))
