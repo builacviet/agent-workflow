@@ -76,6 +76,7 @@ def create_runtime_adapters(
             dispatch=dispatch,
             leadership_guard=guard,
             allowed_agents=app_config.agents,
+            credentials=app_config.credentials,
         ),
         workspace=RuntimeWorkspace(config),
     )

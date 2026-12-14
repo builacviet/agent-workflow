@@ -9,6 +9,7 @@ import re
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,7 +19,11 @@ from agent_workflow.application.exceptions import (
     RuntimeAdmissionError,
     RuntimeContractError,
 )
-from agent_workflow.application.runtime.dtos import RuntimePlan, RuntimeRequest
+from agent_workflow.application.runtime.dtos import (
+    RuntimePlan,
+    RuntimeRequest,
+    RuntimeSpec,
+)
 from agent_workflow.application.runtime.ports import IDispatchLaunchState
 from agent_workflow.budget import check_deadline, cleanup_budget, operation_timeout
 from agent_workflow.contracts.agent_runtime import (
@@ -29,10 +34,13 @@ from agent_workflow.contracts.agent_runtime import (
 )
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
-from agent_workflow.infrastructure.config.controller_settings import AgentSettings
+from agent_workflow.infrastructure.config.controller_settings import (
+    AgentSettings,
+    CredentialSettings,
+)
 from agent_workflow.infrastructure.config.resolved_controller import WorkerSettings
 from agent_workflow.infrastructure.runtime import sandbox
-from agent_workflow.infrastructure.runtime.registry import spec_allowed_by_agents
+from agent_workflow.infrastructure.runtime.registry import resolve_runtime_agent
 from agent_workflow.infrastructure.runtime.sandbox import (
     _DOCKER_HOST,
     SandboxManager,
@@ -193,6 +201,7 @@ class DockerRuntime:
         sandbox: SandboxManager,
         fixture_runtime_image: str | None = None,
         allowed_agents: tuple[AgentSettings, ...] = (),
+        credentials: tuple[CredentialSettings, ...] = (),
     ) -> None:
         if (
             not callable(getattr(dispatch, "is_pre_launch", None))
@@ -211,10 +220,13 @@ class DockerRuntime:
         self.config = config
         self._fixture_runtime_image = fixture_runtime_image
         self._allowed_agents = allowed_agents
+        self._credentials = {credential.id: credential for credential in credentials}
         self.dispatch = dispatch
         self.sandbox = sandbox
         self._leadership_guard = leadership_guard
-        self._code_stage_context: tuple[str, str | None, str, str | None] | None = None
+        self._code_stage_context: ContextVar[
+            tuple[RuntimeSpec, str, WorkerSettings] | None
+        ] = ContextVar("code_stage_context", default=None)
 
     def require_leadership(self) -> None:
         check_deadline()
@@ -259,12 +271,19 @@ class DockerRuntime:
             or request.dispatch_id != claim.dispatch_id
             or request.input_sha != claim.input_sha
             or (request.role, request.phase) != ("dev", "code")
-            or not spec_allowed_by_agents(
-                self.config, request.spec, self._allowed_agents
-            )
         ):
             raise RuntimeContractError("runtime request differs from claim or config")
+        agent = resolve_runtime_agent(self.config, request.spec, self._allowed_agents)
+        if agent is not None and approved_image_id != agent.image:
+            raise RuntimeContractError(
+                "approved runtime image differs from selected agent"
+            )
         builtin_policy = _BUILTIN_RUNTIMES.get(request.spec.runtime)
+        if agent is not None and builtin_policy is None:
+            raise RuntimeAdmissionError(
+                "selected agent runtime has no authentication policy"
+            )
+        auth_config = self._auth_config(agent)
         if builtin_policy is not None:
             trusted_image, runtime_image = validate_image_ids(self.config)
             if (
@@ -302,16 +321,13 @@ class DockerRuntime:
         elif approved_image_id is None:
             raise RuntimeAdmissionError("approved runtime image required")
         if builtin_policy is not None:
-            self._code_stage_context = (
-                request.spec.runtime,
-                approved_image_id,
-                request.spec.model,
-                request.spec.effort,
+            token = self._code_stage_context.set(
+                (request.spec, approved_image_id, auth_config)
             )
             try:
                 output = self.run_stage(claim, source, "code", prompt, code_plan=plan)
             finally:
-                self._code_stage_context = None
+                self._code_stage_context.reset(token)
             return output, approved_image_id
 
         policy = SandboxPolicy(timeout_seconds=self._remaining_seconds(claim))
@@ -327,6 +343,21 @@ class DockerRuntime:
             stdin=prompt,
         )
         return launch.output, launch.image_id
+
+    def _auth_config(self, agent: AgentSettings | None) -> WorkerSettings:
+        if agent is None:
+            return self.config
+        credential = self._credentials.get(agent.credential)
+        if credential is None or credential.kind != "agent-auth":
+            raise RuntimeAdmissionError(
+                "selected agent requires a configured agent-auth credential"
+            )
+        return self.config.model_copy(
+            update={
+                "codex_auth_volume": credential.volume or "",
+                "agent_auth_env": credential.env,
+            }
+        )
 
     def _validate_code_plan(
         self,
@@ -453,15 +484,11 @@ class DockerRuntime:
         _assert_daemon(daemon_id)
         if mode not in {"prepare", "publish", "code", "test", "probe"}:
             raise RuntimeAdmissionError("unknown worker stage")
-        stage_context = self._code_stage_context if mode == "code" else None
-        stage_runtime = (
-            stage_context[0] if stage_context is not None else self.config.runtime
+        stage_context = self._code_stage_context.get() if mode == "code" else None
+        spec, runtime_image_id, auth_config = (
+            stage_context if stage_context is not None else (None, None, self.config)
         )
-        runtime_image_id = stage_context[1] if stage_context is not None else None
-        expected_model = stage_context[2] if stage_context is not None else None
-        expected_effort = (
-            stage_context[3] if stage_context is not None else self.config.effort
-        )
+        stage_runtime = spec.runtime if spec is not None else self.config.runtime
         trusted_image, runtime_image = validate_image_ids(self.config)
         image_id = (
             trusted_image
@@ -528,13 +555,13 @@ class DockerRuntime:
             self._validate_code_plan(
                 code_plan,
                 runtime=stage_runtime,
-                model=expected_model,
-                effort=expected_effort,
+                model=spec.model if spec is not None else None,
+                effort=spec.effort if spec is not None else self.config.effort,
             )
             policy = _BUILTIN_RUNTIMES.get(stage_runtime)
             if policy is None:
                 raise RuntimeAdmissionError("unsupported built-in runtime")
-            args += policy.attach_auth(self.config)
+            args += policy.attach_auth(auth_config)
         elif mode not in {"prepare", "publish"}:
             args += ["--network=none"]
 

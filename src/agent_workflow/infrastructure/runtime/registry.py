@@ -134,15 +134,17 @@ def resolve_task_runtime_spec(
     )
 
 
-def spec_allowed_by_agents(
+def resolve_runtime_agent(
     config: WorkerSettings,
     spec: RuntimeSpec,
     agents: tuple[AgentSettings, ...],
-) -> bool:
-    """Return True if spec matches default config or an enabled YAML catalog agent."""
+) -> AgentSettings | None:
+    """Admit the spec and return the exact catalog agent when it names one."""
     if spec == runtime_spec_from_config(config):
-        return True
+        return None
     for agent in agents:
+        if spec.agent_id is not None and agent.id != spec.agent_id:
+            continue
         if agent.enabled is not True or agent.runtime != spec.runtime:
             continue
         provider_ok = (
@@ -156,8 +158,21 @@ def spec_allowed_by_agents(
             else spec.model == agent.resolved_model
         )
         if provider_ok and model_ok:
-            return True
-    return False
+            return agent if spec.agent_id is not None else None
+    raise RuntimeContractError("runtime request differs from claim or config")
+
+
+def spec_allowed_by_agents(
+    config: WorkerSettings,
+    spec: RuntimeSpec,
+    agents: tuple[AgentSettings, ...],
+) -> bool:
+    """Return whether the Worker settings or catalog admit this spec."""
+    try:
+        resolve_runtime_agent(config, spec, agents)
+    except RuntimeContractError:
+        return False
+    return True
 
 
 class RuntimeRegistry:
