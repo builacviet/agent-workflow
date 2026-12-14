@@ -338,6 +338,90 @@ def test_agy_executor_review_copies_readonly_auth_and_validates_verdict(
     ) == "{}"
 
 
+def _assert_all_arrays_define_items(node: object, path: str = "$") -> None:
+    if isinstance(node, dict):
+        if node.get("type") == "array":
+            assert isinstance(node.get("items"), dict) and node["items"], (
+                f"array schema at {path} must define a non-empty 'items' schema"
+            )
+        for key, value in node.items():
+            _assert_all_arrays_define_items(value, f"{path}.{key}")
+    elif isinstance(node, list):
+        for idx, item in enumerate(node):
+            _assert_all_arrays_define_items(item, f"{path}[{idx}]")
+
+
+def test_agy_executor_review_json_schema_declares_verdict_enum_and_finding_items(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_agy_env(tmp_path, monkeypatch)
+    bundle = tmp_path / "bundle.json"
+    bundle.write_text('{"pr": 1}', encoding="utf-8")
+
+    captured_cmd: list[str] = []
+    verdict_json = json.dumps(
+        {
+            "verdict": "APPROVED",
+            "summary": "ok",
+            "findings": [],
+            "blocking_count": 0,
+            "reviewed_head_sha": "b" * 40,
+        }
+    )
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+        captured_cmd.extend(cmd)
+        return SimpleNamespace(
+            returncode=0, stdout=json.dumps({"result": verdict_json}), stderr=""
+        )
+
+    monkeypatch.setattr(agy_executor.subprocess, "run", fake_run)
+
+    executor = AgyCliExecutor()
+    executor._readonly_auth_dir = tmp_path / "missing_ro_auth"
+    executor.execute_review(_request(), bundle)
+
+    schema_idx = captured_cmd.index("--json-schema")
+    schema = json.loads(captured_cmd[schema_idx + 1])
+
+    assert schema["type"] == "object"
+    assert schema["additionalProperties"] is True
+    assert schema["properties"]["verdict"] == {
+        "type": "string",
+        "enum": ["APPROVED", "CHANGES_REQUESTED", "ESCALATED"],
+    }
+
+    findings_schema = schema["properties"]["findings"]
+    assert findings_schema["type"] == "array"
+    items_schema = findings_schema["items"]
+    assert items_schema["type"] == "object"
+    assert items_schema["additionalProperties"] is False
+    assert items_schema["properties"] == {
+        "finding_id": {"type": "string"},
+        "severity": {
+            "type": "string",
+            "enum": ["low", "medium", "high", "critical"],
+        },
+        "acceptance_criterion": {"type": "string"},
+        "file_path": {"type": "string"},
+        "line": {"type": "integer", "minimum": 1},
+        "description": {"type": "string"},
+        "suggested_correction": {"type": "string"},
+        "required_verification": {"type": "string"},
+    }
+    assert items_schema["required"] == [
+        "finding_id",
+        "severity",
+        "acceptance_criterion",
+        "file_path",
+        "description",
+        "suggested_correction",
+        "required_verification",
+    ]
+    assert "line" not in items_schema["required"]
+    _assert_all_arrays_define_items(schema)
+
+
 def test_agy_executor_review_rejects_invalid_bundle_auth_and_verdict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
