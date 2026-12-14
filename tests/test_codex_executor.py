@@ -429,8 +429,34 @@ def test_review_uses_existing_readonly_mount_with_private_writable_home(
     homes = []
 
     def run(cmd, **kwargs):
+        # The untrusted bundle cannot use tools to read either the source mount
+        # or the writable OAuth copy. This restriction must be CLI-enforced.
+        disabled = {
+            cmd[index + 1]
+            for index, value in enumerate(cmd[:-1])
+            if value == "--disable"
+        }
+        assert disabled == {
+            "shell_tool",
+            "unified_exec",
+            "view_image",
+            "code_mode",
+            "code_mode_host",
+            "multi_agent",
+            "apps",
+            "plugins",
+            "browser_use",
+            "computer_use",
+        }
+        overrides = {
+            cmd[index + 1] for index, value in enumerate(cmd[:-1]) if value == "-c"
+        }
+        assert 'web_search="disabled"' in overrides
+        assert 'cli_auth_credentials_store="file"' in overrides
+        assert "--ignore-user-config" in cmd
         env = kwargs["env"]
         home = Path(env["HOME"])
+        assert Path(kwargs["cwd"]) == home
         codex_home = Path(env["CODEX_HOME"])
         homes.append(home)
         assert home.is_dir() and codex_home.parent == home
