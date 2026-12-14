@@ -108,7 +108,10 @@ def test_dynamic_db_mode_blocks_mismatched_assignment_task_id(ports):
     ):
         use_case(ports).execute(None, 60)
     ports.agent_execution.execute.assert_not_called()
-    ports.dispatch.block.assert_called_once_with("pass")
+    ports.dispatch.block.assert_called_once_with(
+        "pass",
+        "stage=unknown error=RuntimeContractError: dispatch outside exact task allowlist",
+    )
 
 
 @pytest.mark.parametrize(
@@ -129,7 +132,10 @@ def test_stale_assignment_blocks_without_worker_or_cleanup(ports, field, value):
     ports.agent_execution.execute.assert_not_called()
     ports.dispatch.finish.assert_not_called()
     ports.agent_execution.release_engine.assert_not_called()
-    ports.dispatch.block.assert_called_once_with("pass")
+    ports.dispatch.block.assert_called_once_with(
+        "pass",
+        "stage=unknown error=BusinessRuleError: assignment changed after dispatch",
+    )
     ports.leadership.release.assert_called_once()
 
 
@@ -157,7 +163,10 @@ def test_ineligible_task_blocks_before_worker_callback(
     ports.agent_execution.execute.assert_not_called()
     ports.dispatch.finish.assert_not_called()
     ports.agent_execution.release_engine.assert_not_called()
-    ports.dispatch.block.assert_called_once_with("pass")
+    ports.dispatch.block.assert_called_once_with(
+        "pass",
+        "stage=unknown error=RuntimeContractError: dispatch outside exact task allowlist",
+    )
     ports.leadership.release.assert_called_once()
 
 
@@ -173,7 +182,10 @@ def test_expired_claim_stops_before_assignment_and_releases_budget(ports):
     ports.agent_execution.execute.assert_not_called()
     ports.dispatch.finish.assert_not_called()
     ports.agent_execution.release_engine.assert_not_called()
-    ports.dispatch.block.assert_called_once_with("pass")
+    ports.dispatch.block.assert_called_once_with(
+        "pass",
+        "stage=unknown error=TimeoutError: dispatch deadline exceeded; reconciliation required",
+    )
     ports.leadership.release.assert_called_once()
     assert operation_timeout(10.0) == 10.0
 
@@ -209,7 +221,10 @@ def test_worker_deadline_allows_cleanup_and_blocks_before_release(ports, monkeyp
         call.worker_cleanup(),
         call.leadership.is_held(),
         call.leadership.is_held(),
-        call.dispatch.block("pass"),
+        call.dispatch.block(
+            "pass",
+            "stage=unknown error=TimeoutError: dispatch deadline exceeded; reconciliation required",
+        ),
         call.leadership.is_held(),
         call.leadership.release(),
     ]
@@ -229,7 +244,9 @@ def test_failed_worker_fences_block_and_releases(ports, lost_before_block):
     if lost_before_block:
         ports.dispatch.block.assert_not_called()
     else:
-        ports.dispatch.block.assert_called_once_with("pass")
+        ports.dispatch.block.assert_called_once_with(
+            "pass", "stage=unknown error=RuntimeError: Worker failed"
+        )
     ports.dispatch.finish.assert_not_called()
     ports.agent_execution.release_engine.assert_not_called()
     ports.leadership.release.assert_called_once()
@@ -284,4 +301,68 @@ def test_cleanup_fence_never_rewrites_committed_finish(ports, lost_before_cleanu
             "pass", ports.agent_execution.execute.return_value
         )
     ports.dispatch.block.assert_not_called()
+    ports.leadership.release.assert_called_once()
+
+
+def test_block_receives_bounded_sanitized_stage_and_error_detail(ports):
+    def fail(*_):
+        err = RuntimeError(
+            "Bearer topsecret-jwt sk-abc123 AIzaSySecretKey123 "
+            "postgresql://u:p@db.internal/app GEMINI_API_KEY=rawsecret "
+            "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY----- " + ("x" * 400)
+        )
+        err.dispatch_stage = "code"
+        raise err
+
+    ports.agent_execution.execute.side_effect = fail
+    with pytest.raises(RuntimeError):
+        use_case(ports).execute({"T"})
+
+    ports.dispatch.block.assert_called_once()
+    dispatch_id, detail = ports.dispatch.block.call_args.args
+    assert dispatch_id == "pass"
+    assert isinstance(detail, str)
+    assert detail.startswith("stage=code error=RuntimeError: ")
+    assert len(detail) <= 350
+    for leaked in (
+        "topsecret-jwt",
+        "sk-abc123",
+        "AIzaSySecretKey123",
+        "postgresql://",
+        "rawsecret",
+        "BEGIN PRIVATE KEY",
+    ):
+        assert leaked not in detail
+
+
+def test_block_still_runs_when_diagnostic_formatting_fails(ports, monkeypatch):
+    from agent_workflow.application.dispatch import run_dispatch_pass
+
+    monkeypatch.setattr(
+        run_dispatch_pass,
+        "_format_block_detail",
+        Mock(side_effect=RuntimeError("formatter crashed")),
+    )
+    ports.agent_execution.execute.side_effect = RuntimeError("worker crashed")
+
+    with pytest.raises(RuntimeError, match="worker crashed"):
+        use_case(ports).execute({"T"})
+
+    ports.dispatch.block.assert_called_once_with("pass", None)
+    ports.leadership.release.assert_called_once()
+
+
+def test_block_falls_back_for_legacy_single_arg_dispatch_double(ports):
+    blocked_ids: list[str] = []
+
+    def legacy_block(dispatch_id):
+        blocked_ids.append(dispatch_id)
+
+    ports.dispatch.block.side_effect = legacy_block
+    ports.agent_execution.execute.side_effect = RuntimeError("worker crashed")
+
+    with pytest.raises(RuntimeError, match="worker crashed"):
+        use_case(ports).execute({"T"})
+
+    assert blocked_ids == ["pass"]
     ports.leadership.release.assert_called_once()

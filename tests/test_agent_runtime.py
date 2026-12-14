@@ -566,3 +566,27 @@ def test_mapped_targets_are_passed_to_test_stage(tmp_path):
     assert json.loads(fake.payloads["test"]) == {
         "targets": ["tests/test_mapped.py", "tests/test_pilot_smoke.py"]
     }
+
+
+@pytest.mark.parametrize(
+    ("fail_at", "expected_stage"),
+    [
+        ("prepare", "prepare"),
+        ("code", "code"),
+        ("test", "test"),
+        ("publish", "publish"),
+        ("validate_result", "finalize"),
+    ],
+)
+def test_execute_phases_attaches_dispatch_stage_preserving_exception_type(
+    fail_at, expected_stage
+):
+    calls = []
+    runtime = make_service(
+        FakeRuntime(calls, fail_at=fail_at),
+        FakeDispatch(calls),
+        require_ci_tracking=False,
+    )
+    with pytest.raises(RuntimeError, match=f"uncertain {fail_at}") as exc_info:
+        run(runtime)
+    assert getattr(exc_info.value, "dispatch_stage", None) == expected_stage
