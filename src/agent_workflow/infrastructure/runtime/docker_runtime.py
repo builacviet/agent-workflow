@@ -64,6 +64,8 @@ from agent_workflow.infrastructure.runtime.worker_config import (
 )
 from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
 
+CODEX_HOME = "/home/coder/.codex"
+
 
 def _codex_expected_plan(model: str, _effort: str | None) -> RuntimePlan:
     return RuntimePlan(("code",), (("WFC_CODEX_MODEL", model),))
@@ -88,6 +90,7 @@ def _agy_expected_plan(model: str, effort: str | None) -> RuntimePlan:
 
 def _inspect_and_mount_auth_volume(
     *,
+    run_docker: Callable[[list[str]], bytes | str],
     volume: str,
     mount_dst: str,
     purpose_label: str,
@@ -96,7 +99,7 @@ def _inspect_and_mount_auth_volume(
     legacy_volume: str | None = None,
 ) -> list[str]:
     # Inspect only this existing named volume; Docker must never provision it.
-    raw = sandbox.docker_command(["docker", "volume", "inspect", volume])
+    raw = run_docker(["docker", "volume", "inspect", volume])
     try:
         rows = json.loads(raw)
         metadata = rows[0] if isinstance(rows, list) and len(rows) == 1 else {}
@@ -120,21 +123,28 @@ def _inspect_and_mount_auth_volume(
     return ["--mount", f"type=volume,src={volume},dst={mount_dst}"]
 
 
-def _attach_codex_auth(config: WorkerSettings) -> list[str]:
+def codex_auth_mount_args(
+    volume_name: str | None, run_docker: Callable[[list[str]], bytes | str]
+) -> list[str]:
     try:
-        volume = validate_codex_auth_volume(config.codex_auth_volume)
+        volume = validate_codex_auth_volume(volume_name)
     except InvalidApplicationRequestError:
         raise RuntimeAdmissionError(
             "approved Codex auth volume name required"
         ) from None
     return _inspect_and_mount_auth_volume(
         volume=volume,
-        mount_dst="/home/coder/.codex",
+        run_docker=run_docker,
+        mount_dst=CODEX_HOME,
         purpose_label=CODEX_AUTH_PURPOSE_LABEL,
         expected_purpose="codex",
         display_name="Codex",
         legacy_volume=LEGACY_CODEX_AUTH_VOLUME,
     )
+
+
+def _attach_codex_auth(config: WorkerSettings) -> list[str]:
+    return codex_auth_mount_args(config.codex_auth_volume, sandbox.docker_command)
 
 
 def _attach_gemini_auth(config: WorkerSettings) -> list[str]:
@@ -156,6 +166,7 @@ def _attach_agy_auth(config: WorkerSettings) -> list[str]:
         raise RuntimeAdmissionError("approved Agy auth volume name required") from None
     return _inspect_and_mount_auth_volume(
         volume=volume,
+        run_docker=sandbox.docker_command,
         mount_dst="/home/coder/.gemini",
         purpose_label=AGY_AUTH_PURPOSE_LABEL,
         expected_purpose="agy",
