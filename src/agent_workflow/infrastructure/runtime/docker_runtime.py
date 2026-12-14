@@ -274,6 +274,10 @@ class DockerRuntime:
         ):
             raise RuntimeContractError("runtime request differs from claim or config")
         agent = resolve_runtime_agent(self.config, request.spec, self._allowed_agents)
+        if agent is not None and approved_image_id != agent.image:
+            raise RuntimeContractError(
+                "approved runtime image differs from selected agent"
+            )
         builtin_policy = _BUILTIN_RUNTIMES.get(request.spec.runtime)
         if agent is not None and builtin_policy is None:
             raise RuntimeAdmissionError(

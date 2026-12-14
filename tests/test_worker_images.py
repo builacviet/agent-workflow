@@ -570,6 +570,55 @@ def test_code_uses_exact_agent_credentials_and_preserves_fallback(
     assert config.codex_auth_volume == "techlead-review-poc_codex_auth"
 
 
+def test_code_rejects_default_image_for_selected_agent_with_different_pin(
+    host, tmp_path, monkeypatch, coder_catalog
+):
+    default_runtime, claim, launch, local_image, _ = host
+    (alpha, beta), credentials = coder_catalog
+    beta = beta.model_copy(update={"image": "sha256:" + "3" * 64})
+    runtime = docker_runtime.DockerRuntime(
+        default_runtime.config,
+        dispatch=default_runtime.dispatch,
+        leadership_guard=lambda: True,
+        sandbox=default_runtime.sandbox,
+        allowed_agents=(alpha, beta),
+        credentials=credentials,
+    )
+    inspect = Mock(
+        side_effect=[
+            json.dumps(
+                [
+                    {
+                        "Name": credentials[1].volume,
+                        "Driver": "local",
+                        "Labels": {"org.agent-workflow.credential": "codex"},
+                    }
+                ]
+            ).encode(),
+            alpha.image.encode(),
+        ]
+    )
+    monkeypatch.setattr(sandbox, "docker_command", inspect)
+    request = RuntimeRequest(
+        RuntimeSpec("codex", "openai", "gpt-6-luna", agent_id=beta.id),
+        "dev",
+        "code",
+        claim.dispatch_id,
+        claim.input_sha,
+    )
+    plan = CodexCLIPlugin(alpha.image).plan(request)
+
+    with sandbox._bind_host("unix:///var/run/docker.sock"):
+        with pytest.raises(
+            RuntimeContractError, match="image differs from selected agent"
+        ):
+            runtime.run_code(claim, tmp_path, plan, request, "opaque", alpha.image)
+
+    local_image.assert_not_called()
+    inspect.assert_not_called()
+    launch.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "fault",
     [
