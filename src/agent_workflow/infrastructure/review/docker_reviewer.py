@@ -36,12 +36,15 @@ from agent_workflow.infrastructure.config.controller_settings import (
 )
 from agent_workflow.infrastructure.runtime.docker_runtime import (
     CODEX_HOME,
+    agy_auth_mount_args,
     codex_auth_mount_args,
 )
 from agent_workflow.infrastructure.runtime.sandbox import _selected_host
 
 CONTAINER_BUNDLE_PATH = "/run/review/review_bundle.json"
 DEFAULT_REVIEW_TIMEOUT_SECONDS = 300
+
+_OAUTH_MOUNT_ARGS = {"codex": codex_auth_mount_args, "agy": agy_auth_mount_args}
 
 _FORBIDDEN_ENV_KEYS = frozenset(
     {
@@ -171,13 +174,15 @@ class EphemeralDockerReviewExecutor:
             raise RuntimeAdmissionError(
                 "forbidden non-agent credential for reviewer container"
             )
-        if agent.runtime == "codex":
+        mount_auth = _OAUTH_MOUNT_ARGS.get(agent.runtime)
+        if mount_auth is not None:
             if credential is None or inspect_volume is None:
                 raise RuntimeAdmissionError(
-                    "reviewer requires an inspected Codex auth volume"
+                    f"reviewer requires an inspected {agent.runtime.capitalize()} auth volume"
                 )
-            args += codex_auth_mount_args(credential.volume, inspect_volume)
-            args += ["--env", f"CODEX_HOME={CODEX_HOME}"]
+            args += mount_auth(credential.volume, inspect_volume)
+            if agent.runtime == "codex":
+                args += ["--env", f"CODEX_HOME={CODEX_HOME}"]
         elif credential is not None:
             if credential.volume:
                 args += [
@@ -209,7 +214,11 @@ class EphemeralDockerReviewExecutor:
         }
 
     def _inspect_volume(
-        self, docker_prefix: list[str], env: dict[str, str], args: list[str]
+        self,
+        runtime: str,
+        docker_prefix: list[str],
+        env: dict[str, str],
+        args: list[str],
     ) -> str:
         try:
             completed = self._runner(
@@ -222,10 +231,12 @@ class EphemeralDockerReviewExecutor:
             )
         except (OSError, subprocess.SubprocessError):
             raise RuntimeAdmissionError(
-                "could not inspect reviewer Codex auth volume"
+                f"could not inspect reviewer {runtime.capitalize()} auth volume"
             ) from None
         if completed.returncode != 0:
-            raise RuntimeAdmissionError("could not inspect reviewer Codex auth volume")
+            raise RuntimeAdmissionError(
+                f"could not inspect reviewer {runtime.capitalize()} auth volume"
+            )
         return completed.stdout
 
     def execute(self, request: ReviewExecutionRequest) -> ReviewVerdictPayload:
@@ -235,12 +246,14 @@ class EphemeralDockerReviewExecutor:
         runner_env = self._sanitized_runner_env()
         docker_prefix = ["docker"]
         inspect_volume = None
-        if agent.runtime == "codex":
+        if agent.runtime in _OAUTH_MOUNT_ARGS:
             # Both inspection and launch must use the resolved local endpoint.
             host = _selected_host(env=runner_env, runner=self._runner)
             runner_env.pop("DOCKER_CONTEXT", None)
             docker_prefix += ["--host", host]
-            inspect_volume = partial(self._inspect_volume, docker_prefix, runner_env)
+            inspect_volume = partial(
+                self._inspect_volume, agent.runtime, docker_prefix, runner_env
+            )
         cmd = self.build_docker_command(
             request, agent=agent, credential=credential, inspect_volume=inspect_volume
         )

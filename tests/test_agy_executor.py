@@ -218,7 +218,6 @@ def test_agy_executor_timeout_and_nonzero_redact_secrets_no_canary_leak(
     canary_bundle = "secret-bundle-canary-888"
     bundle.write_text(json.dumps({"note": canary_bundle}), encoding="utf-8")
     review_executor = AgyCliExecutor()
-    review_executor._readonly_auth_dir = tmp_path / "missing_ro_auth"
     with pytest.raises(RuntimeExecutionError) as review_exc_info:
         review_executor.execute_review(
             _request(prompt=f"review {canary_prompt}"), bundle
@@ -260,25 +259,22 @@ def test_agy_executor_timeout_and_nonzero_redact_secrets_no_canary_leak(
         ("response", True, {}),
     ],
 )
-def test_agy_executor_review_copies_readonly_auth_and_validates_verdict(
+def test_agy_executor_review_uses_mounted_auth_and_validates_verdict(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     envelope_key: str,
     as_string: bool,
     extra_envelope: dict[str, str],
 ) -> None:
-    ro_auth = tmp_path / "ro_auth"
-    (ro_auth / "nested").mkdir(parents=True)
-    (ro_auth / "oauth_creds.json").write_text('{"token":"ok"}', encoding="utf-8")
-    (ro_auth / "nested" / "state.json").write_text("{}", encoding="utf-8")
-
-    tmp_home = tmp_path / "tmp_home"
-    tmp_home.mkdir()
+    home = _setup_agy_env(tmp_path, monkeypatch)
+    auth_dir = home / ".gemini"
+    (auth_dir / "nested").mkdir()
+    creds_path = auth_dir / "oauth_creds.json"
+    creds_path.write_text('{"token":"synthetic"}', encoding="utf-8")
+    (auth_dir / "nested" / "state.json").write_text("{}", encoding="utf-8")
 
     bundle = tmp_path / "review_bundle.json"
     bundle.write_text(json.dumps({"pr": 42, "head_sha": "b" * 40}), encoding="utf-8")
-
-    monkeypatch.delenv("HOME", raising=False)
 
     verdict_dict = {
         "verdict": "APPROVED",
@@ -303,13 +299,13 @@ def test_agy_executor_review_copies_readonly_auth_and_validates_verdict(
     def fake_run(cmd: list[str], **kwargs: object) -> SimpleNamespace:
         captured["cmd"] = cmd
         captured["kwargs"] = kwargs
+        assert creds_path.read_text(encoding="utf-8") == '{"token":"synthetic"}'
+        creds_path.write_text('{"token":"refreshed"}', encoding="utf-8")
         return SimpleNamespace(returncode=0, stdout=envelope, stderr="")
 
     monkeypatch.setattr(agy_executor.subprocess, "run", fake_run)
 
     executor = AgyCliExecutor()
-    executor._readonly_auth_dir = ro_auth
-    executor._tmp_home = tmp_home
 
     req = _request(model="gemini-3-pro", effort="medium")
     out_json = executor.execute_review(req, bundle)
@@ -357,15 +353,10 @@ def test_agy_executor_review_copies_readonly_auth_and_validates_verdict(
     assert kwargs["stdin"] is subprocess.DEVNULL
     sub_env = kwargs["env"]
     assert isinstance(sub_env, dict)
-    assert sub_env["HOME"] == str(tmp_home)
+    assert sub_env["HOME"] == str(home)
     assert sub_env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1"
     assert sub_env["SSH_TTY"] == "1"
-    assert (tmp_home / ".gemini" / "oauth_creds.json").read_text(
-        encoding="utf-8"
-    ) == '{"token":"ok"}'
-    assert (tmp_home / ".gemini" / "nested" / "state.json").read_text(
-        encoding="utf-8"
-    ) == "{}"
+    assert creds_path.read_text(encoding="utf-8") == '{"token":"refreshed"}'
 
 
 def _assert_all_arrays_define_items(node: object, path: str = "$") -> None:
@@ -408,7 +399,6 @@ def test_agy_executor_review_json_schema_declares_verdict_enum_and_finding_items
     monkeypatch.setattr(agy_executor.subprocess, "run", fake_run)
 
     executor = AgyCliExecutor()
-    executor._readonly_auth_dir = tmp_path / "missing_ro_auth"
     executor.execute_review(_request(), bundle)
 
     schema_idx = captured_cmd.index("--json-schema")
@@ -465,8 +455,6 @@ def test_agy_executor_review_rejects_invalid_bundle_auth_and_verdict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     executor = AgyCliExecutor()
-    executor._readonly_auth_dir = tmp_path / "nonexistent_ro_auth"
-    executor._tmp_home = tmp_path / "tmp_home"
 
     with pytest.raises(RuntimeExecutionError, match="invalid review bundle"):
         executor.execute_review(_request(), tmp_path / "missing.json")
@@ -488,6 +476,37 @@ def test_agy_executor_review_rejects_invalid_bundle_auth_and_verdict(
     )
     with pytest.raises(RuntimeExecutionError, match="non-JSON review result"):
         executor.execute_review(_request(), bundle)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_agy_executor_review_rejects_auth_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nested: bool
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    auth_dir = home / ".gemini"
+    target = tmp_path / "other"
+    target.mkdir()
+    if nested:
+        (auth_dir / "nested").mkdir(parents=True)
+    link = auth_dir / "nested" / "linked-dir" if nested else auth_dir
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        pytest.skip("Windows account lacks permission to create symlinks")
+
+    bundle = tmp_path / "bundle.json"
+    bundle.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        agy_executor.subprocess,
+        "run",
+        lambda *_a, **_k: pytest.fail("must not run Agy"),
+    )
+    with pytest.raises(RuntimeExecutionError, match="agy auth directory"):
+        AgyCliExecutor().execute_review(_request(), bundle)
 
 
 def test_worker_cli_factory_map_dispatch_and_main_stderr(
