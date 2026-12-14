@@ -40,9 +40,40 @@ _FENCED_JSON_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
 _REVIEW_VERDICT_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {
-        "verdict": {"type": "string"},
+        "verdict": {
+            "type": "string",
+            "enum": ["APPROVED", "CHANGES_REQUESTED", "ESCALATED"],
+        },
         "summary": {"type": "string"},
-        "findings": {"type": "array"},
+        "findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "finding_id": {"type": "string"},
+                    "severity": {
+                        "type": "string",
+                        "enum": ["low", "medium", "high", "critical"],
+                    },
+                    "acceptance_criterion": {"type": "string"},
+                    "file_path": {"type": "string"},
+                    "line": {"type": "integer", "minimum": 1},
+                    "description": {"type": "string"},
+                    "suggested_correction": {"type": "string"},
+                    "required_verification": {"type": "string"},
+                },
+                "required": [
+                    "finding_id",
+                    "severity",
+                    "acceptance_criterion",
+                    "file_path",
+                    "description",
+                    "suggested_correction",
+                    "required_verification",
+                ],
+                "additionalProperties": False,
+            },
+        },
         "blocking_count": {"type": "integer", "minimum": 0},
         "reviewed_head_sha": {"type": "string"},
     },
