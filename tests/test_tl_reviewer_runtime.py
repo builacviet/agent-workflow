@@ -263,8 +263,9 @@ def test_resolve_phase_runtime_spec_fails_closed_on_disabled_or_disallowed():
         )
 
 
+@pytest.mark.parametrize("reverse_catalog", [False, True])
 def test_ephemeral_docker_reviewer_mounts_ro_uses_rm_and_no_github_or_db_creds(
-    tmp_path: Path,
+    tmp_path: Path, reverse_catalog: bool
 ):
     bundle = tmp_path / "review_bundle.json"
     bundle.write_text('{"task": {}}', encoding="utf-8")
@@ -276,6 +277,17 @@ def test_ephemeral_docker_reviewer_mounts_ro_uses_rm_and_no_github_or_db_creds(
         env="ANTHROPIC_API_KEY",
         purpose="reviewer",
     )
+
+    other_agent = _agent("other-reviewer", credential="other-key", image=OTHER_IMAGE)
+    other_cred = CredentialSettings(
+        id="other-key",
+        kind="agent-auth",
+        env="OTHER_API_KEY",
+        purpose="reviewer",
+    )
+    agents = (other_agent, agent)
+    if reverse_catalog:
+        agents = agents[::-1]
 
     captured: dict[str, object] = {}
 
@@ -298,11 +310,12 @@ def test_ephemeral_docker_reviewer_mounts_ro_uses_rm_and_no_github_or_db_creds(
         )
 
     executor = EphemeralDockerReviewExecutor(
-        agents=(agent,),
-        credentials=(agent_cred,),
+        agents=agents,
+        credentials=(agent_cred, other_cred),
         runner=fake_runner,
         environ={
             "ANTHROPIC_API_KEY": "test-key",
+            "OTHER_API_KEY": "other-test-key",
             "PG_RUNTIME_DSN": "postgresql+psycopg://secret:secret@127.0.0.1/db",
             "GITHUB_TOKEN": "ghp_secret",
             "CONTROLLER_KEY_FILE": "/run/secret/app.pem",
@@ -321,6 +334,7 @@ def test_ephemeral_docker_reviewer_mounts_ro_uses_rm_and_no_github_or_db_creds(
                 provider="anthropic",
                 model="claude-sonnet-4-6",
                 effort="high",
+                agent_id=agent.id,
             ),
         )
     )
@@ -334,6 +348,8 @@ def test_ephemeral_docker_reviewer_mounts_ro_uses_rm_and_no_github_or_db_creds(
     # MAJOR-01: pass --env <name> only on argv, never KEY=VALUE or secret value
     assert "--env" in cmd
     assert "ANTHROPIC_API_KEY" in cmd
+    assert "OTHER_API_KEY" not in cmd
+    assert cmd[-2] == REVIEWER_IMAGE
     joined = " ".join(cmd)
     assert "test-key" not in joined
     assert "ANTHROPIC_API_KEY=" not in joined
@@ -351,6 +367,88 @@ def test_ephemeral_docker_reviewer_mounts_ro_uses_rm_and_no_github_or_db_creds(
     wire_req = decode_request(captured["stdin"])
     assert wire_req.role == "tl-reviewer"
     assert wire_req.input_sha == "c" * 40
+
+
+@pytest.mark.parametrize(
+    ("selected_id", "selected_agent", "error"),
+    [
+        ("missing-reviewer", _agent("selected-reviewer"), "no enabled catalog agent"),
+        (
+            "selected-reviewer",
+            _agent("selected-reviewer", enabled=False),
+            "no enabled catalog agent",
+        ),
+        (
+            "selected-reviewer",
+            _agent("selected-reviewer", runtime="gemini"),
+            "no enabled catalog agent",
+        ),
+        (
+            "selected-reviewer",
+            _agent(
+                "selected-reviewer", provider="vertex", allowed_providers=("vertex",)
+            ),
+            "no enabled catalog agent",
+        ),
+        (
+            "selected-reviewer",
+            _agent(
+                "selected-reviewer",
+                model="other-model",
+                allowed_models=("other-model",),
+            ),
+            "no enabled catalog agent",
+        ),
+        (
+            "selected-reviewer",
+            _agent("selected-reviewer", credential="missing-key"),
+            "missing configured reviewer agent-auth credential",
+        ),
+        (
+            "selected-reviewer",
+            _agent("selected-reviewer", credential="github-key"),
+            "may only use agent-auth credentials",
+        ),
+        (None, _agent("selected-reviewer"), "multiple catalog agents"),
+    ],
+)
+def test_ephemeral_docker_reviewer_rejects_invalid_or_ambiguous_agent_selection(
+    tmp_path: Path,
+    selected_id: str | None,
+    selected_agent: AgentSettings,
+    error: str,
+):
+    bundle = tmp_path / "review_bundle.json"
+    bundle.write_text("{}", encoding="utf-8")
+    executor = EphemeralDockerReviewExecutor(
+        agents=(_agent("fallback-reviewer"), selected_agent),
+        credentials=(
+            CredentialSettings(
+                id="reviewer-auth",
+                kind="agent-auth",
+                env="ANTHROPIC_API_KEY",
+                purpose="reviewer",
+            ),
+            CredentialSettings(
+                id="github-key", kind="github-app", env="GITHUB_APP_KEY_FILE"
+            ),
+        ),
+        runner=lambda *args, **kwargs: pytest.fail("must not launch container"),
+        environ={"ANTHROPIC_API_KEY": "test-key"},
+    )
+    req = ReviewExecutionRequest(
+        attempt_id="attempt-agent-selection",
+        task_id="SH-04B-1B.1",
+        reviewed_head_sha="c" * 40,
+        review_round=1,
+        bundle_path=bundle,
+        runtime_spec=RuntimeSpec(
+            "claude", "anthropic", "claude-sonnet-4-6", "high", agent_id=selected_id
+        ),
+    )
+
+    with pytest.raises(RuntimeAdmissionError, match=error):
+        executor.execute(req)
 
 
 def test_ephemeral_docker_reviewer_fails_closed_when_credential_env_missing_or_empty(
@@ -391,6 +489,14 @@ def test_ephemeral_docker_reviewer_fails_closed_on_nonzero_exit_or_bad_json(
     bundle = tmp_path / "review_bundle.json"
     bundle.write_text("{}", encoding="utf-8")
     agent = _agent("claude-reviewer")
+    credentials = (
+        CredentialSettings(
+            id="reviewer-auth",
+            kind="agent-auth",
+            volume="agent-workflow-reviewer",
+            purpose="reviewer",
+        ),
+    )
     req = ReviewExecutionRequest(
         attempt_id="attempt-err",
         task_id="SH-02B-3",
@@ -402,6 +508,7 @@ def test_ephemeral_docker_reviewer_fails_closed_on_nonzero_exit_or_bad_json(
 
     failing_executor = EphemeralDockerReviewExecutor(
         agents=(agent,),
+        credentials=credentials,
         runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "boom"),
     )
     with pytest.raises(RuntimeContractError, match="exited with status 1"):
@@ -409,6 +516,7 @@ def test_ephemeral_docker_reviewer_fails_closed_on_nonzero_exit_or_bad_json(
 
     bad_json_executor = EphemeralDockerReviewExecutor(
         agents=(agent,),
+        credentials=credentials,
         runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "not-json", ""),
     )
     with pytest.raises(RuntimeContractError, match="non-JSON"):

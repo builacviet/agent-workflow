@@ -53,9 +53,11 @@ def _resolve_agent_and_credential(
     spec: RuntimeSpec,
     agents: tuple[AgentSettings, ...],
     credentials: tuple[CredentialSettings, ...],
-) -> tuple[AgentSettings, CredentialSettings | None]:
-    credential_map = {item.id: item for item in credentials}
+) -> tuple[AgentSettings, CredentialSettings]:
+    matches = []
     for agent in agents:
+        if spec.agent_id is not None and agent.id != spec.agent_id:
+            continue
         if agent.enabled is not True or agent.runtime != spec.runtime:
             continue
         provider_ok = (
@@ -69,13 +71,27 @@ def _resolve_agent_and_credential(
             else spec.model == agent.resolved_model
         )
         if provider_ok and model_ok:
-            credential = credential_map.get(agent.credential)
-            if credential is not None and credential.kind != "agent-auth":
-                raise RuntimeAdmissionError(
-                    "reviewer container may only use agent-auth credentials"
-                )
-            return agent, credential
-    raise RuntimeAdmissionError("no enabled catalog agent matches reviewer RuntimeSpec")
+            matches.append(agent)
+
+    if not matches:
+        raise RuntimeAdmissionError(
+            "no enabled catalog agent matches reviewer RuntimeSpec"
+        )
+    if len(matches) > 1:
+        raise RuntimeAdmissionError(
+            "multiple catalog agents match reviewer RuntimeSpec"
+        )
+
+    agent = matches[0]
+    credential_map = {item.id: item for item in credentials}
+    credential = credential_map.get(agent.credential)
+    if credential is None:
+        raise RuntimeAdmissionError("missing configured reviewer agent-auth credential")
+    if credential.kind != "agent-auth":
+        raise RuntimeAdmissionError(
+            "reviewer container may only use agent-auth credentials"
+        )
+    return agent, credential
 
 
 def _dispatch_id_for_attempt(attempt_id: str) -> str:
