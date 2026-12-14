@@ -3,6 +3,7 @@ Responsibility: Dispatch fixed Code/Test/Probe stages in the trusted runtime ima
 Dependencies: Standard library and explicit worker Composition/Presentation entrypoints.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -55,6 +56,43 @@ def run(args: list[str]) -> int:
         return 124
 
 
+def _run_scoped_tests(
+    *, stdin: TextIO | None = None, stderr: TextIO | None = None
+) -> int:
+    source = sys.stdin if stdin is None else stdin
+    errors = sys.stderr if stderr is None else stderr
+    try:
+        raw = source.read(65537)
+        if len(raw) > 65536:
+            raise ValueError
+        request = json.loads(raw)
+        if not isinstance(request, dict) or set(request) != {"targets"}:
+            raise ValueError
+        targets = request["targets"]
+        if not isinstance(targets, list) or not 1 <= len(targets) <= 50:
+            raise ValueError
+        for target in targets:
+            if not isinstance(target, str):
+                raise ValueError
+            parts = target.split("/")
+            name = parts[-1]
+            if (
+                len(parts) < 2
+                or parts[0] != "tests"
+                or any(part in {"", ".", ".."} for part in parts)
+                or not name.endswith(".py")
+                or not (name.startswith("test_") or name.endswith("_test.py"))
+                or any(c in target for c in "\\:*?[")
+                or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in target)
+                or target.startswith("-")
+            ):
+                raise ValueError
+    except (ValueError, TypeError):
+        errors.write("invalid scoped test request\n")
+        return 1
+    return run(["python", "-m", "pytest", "-q", "--", *targets])
+
+
 def _run_review(
     *,
     stdin: TextIO | None = None,
@@ -99,7 +137,7 @@ def main() -> int:
     if sys.argv[1:] == ["review"]:
         return _run_review()
     if sys.argv[1:] == ["test"]:
-        return run(["python", "-m", "pytest", "-q"])
+        return _run_scoped_tests()
     if sys.argv[1:] == ["probe"]:
         Path(os.environ["CODEX_HOME"]).mkdir(parents=True, exist_ok=True)
         return run(

@@ -4,7 +4,7 @@ Dependencies: Runtime operation ports, typed assignments, handoff and dispatch b
 """
 
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,6 +42,41 @@ from agent_workflow.application.task.use_cases.register_task_handoff import (
 from agent_workflow.budget import check_deadline
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.task.handoff import HandoffRequest
+
+
+def _select_scoped_test_targets(
+    source: object,
+    write_paths: Sequence[str],
+    context_paths: Sequence[str],
+    mapped_test_paths: Sequence[str],
+) -> tuple[str, ...]:
+    targets = set()
+    for path in (*write_paths, *context_paths, *mapped_test_paths):
+        if not isinstance(path, str):
+            continue
+        parts = path.split("/")
+        name = parts[-1]
+        if (
+            len(parts) < 2
+            or parts[0] != "tests"
+            or any(part in {"", ".", ".."} for part in parts)
+            or not name.endswith(".py")
+            or not (name.startswith("test_") or name.endswith("_test.py"))
+            or any(c in path for c in "\\:*?[")
+            or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in path)
+            or path.startswith("-")
+        ):
+            continue
+        if isinstance(source, Path) and source.is_dir():
+            candidate = source.joinpath(*parts)
+            if (
+                not candidate.is_file()
+                or candidate.is_symlink()
+                or not candidate.resolve().is_relative_to(source.resolve())
+            ):
+                continue
+        targets.add(path)
+    return tuple(sorted(targets)[:50])
 
 
 @dataclass(frozen=True)
@@ -187,6 +222,10 @@ class AgentExecutionService:
             engine.run_stage(claim, stage, "prepare", prepare_input)
         source = workspace.source(stage)
         brief_note = ""
+        write_paths = (
+            envelope.get("write_paths") or context.get("allowed_write_paths") or ()
+        )
+        mapped_test_paths: Sequence[str] = ()
         if (
             self._context_compiler is not None
             and isinstance(source, Path)
@@ -194,12 +233,10 @@ class AgentExecutionService:
             and source.is_dir()
             and stage.is_dir()
         ):
-            write_paths = (
-                envelope.get("write_paths") or context.get("allowed_write_paths") or ()
-            )
             brief_path, brief = self._context_compiler.compile_and_stage(
                 source, stage, context, write_paths
             )
+            mapped_test_paths = brief.mapped_test_paths
             brief_summary = {
                 "brief_file": brief_path.name,
                 "context_files": len(brief.context_files),
@@ -226,10 +263,19 @@ class AgentExecutionService:
                 request, output, observed_image_id=observed_image_id
             )
         tested_digest = workspace.source_digest(source)
+        test_targets = _select_scoped_test_targets(
+            source, write_paths, context.get("context_paths") or (), mapped_test_paths
+        )
+        if not test_targets:
+            raise RuntimeContractError("no scoped test targets resolved for dispatch")
+        test_payload = json.dumps({"targets": list(test_targets)}, ensure_ascii=True)
         with _phase(engine, dispatch_id):
-            engine.run_stage(claim, source, "test")
+            engine.run_stage(claim, source, "test", test_payload)
         workspace.check_source_digest(source, tested_digest)
-        test_summary = "python -m pytest -q: exit 0 in credential-free network-disabled test container"
+        test_summary = (
+            f"python -m pytest -q -- {' '.join(test_targets)}: "
+            "exit 0 in credential-free network-disabled test container"
+        )
         envelope["test_summary"] = test_summary
         publish_input = json.dumps(envelope)
         with _phase(engine, dispatch_id):

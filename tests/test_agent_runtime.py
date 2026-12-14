@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 
 from agent_workflow.application.dispatch.ports import DispatchClaim
+from agent_workflow.application.exceptions import RuntimeContractError
 from agent_workflow.application.review.dtos import ReviewTask
 from agent_workflow.application.review.use_cases.get_review_context import (
     GetReviewContextOutput,
@@ -22,6 +23,7 @@ from agent_workflow.application.runtime.dtos import (
 from agent_workflow.application.runtime.ports import PublishedResult, RuntimeAdapters
 from agent_workflow.application.runtime.services.agent_execution import (
     AgentExecutionService,
+    _select_scoped_test_targets,
 )
 from agent_workflow.application.task.use_cases.get_coder_assignment import (
     CoderAssignmentOutput,
@@ -106,6 +108,7 @@ class FakeRuntime:
     def __init__(self, calls: list, fail_at: str | None = None) -> None:
         self.calls = calls
         self.fail_at = fail_at
+        self.payloads = {}
 
     def _call(self, name: str) -> None:
         self.calls.append(name)
@@ -117,10 +120,12 @@ class FakeRuntime:
         return Path("/synthetic"), {
             "context": context,
             "handoff_path": "docs/handoff.md",
+            "write_paths": ["tests/test_pilot_smoke.py"],
         }
 
     def run_stage(self, claim, stage, mode, prompt="", *, code_plan=None):
         self._call(mode)
+        self.payloads[mode] = prompt
         return b""
 
     def stop(self, dispatch_id):
@@ -222,10 +227,18 @@ def run(runtime: AgentExecutionService):
 
 def test_stage_order_and_injected_evidence_ci():
     calls = []
+    fake = FakeRuntime(calls)
     runtime = make_service(
-        FakeRuntime(calls), FakeDispatch(calls), FakeCi(calls), require_ci_tracking=True
+        fake, FakeDispatch(calls), FakeCi(calls), require_ci_tracking=True
     )
     assert run(runtime) == HEAD
+    assert json.loads(fake.payloads["test"]) == {
+        "targets": ["tests/test_pilot_smoke.py"]
+    }
+    assert (
+        "tests/test_pilot_smoke.py"
+        in json.loads(fake.payloads["publish"])["test_summary"]
+    )
     assert calls == [
         "stage",
         "prepare",
@@ -487,3 +500,69 @@ def test_workspace_uses_claim_identity_and_rejects_changed_config(tmp_path):
     mismatched = RuntimeWorkspace(config.model_copy(update={"app_id": 4}))
     with pytest.raises(RuntimeContractError, match="differs from claim"):
         mismatched.prepare_stage(CLAIM, CONTEXT)
+
+
+def test_no_targets_fail_before_test_and_publish():
+    calls = []
+
+    class NoTargets(FakeRuntime):
+        def prepare_stage(self, claim, context):
+            stage, envelope = super().prepare_stage(claim, context)
+            envelope["write_paths"] = ["src/foo.py"]
+            return stage, envelope
+
+    runtime = make_service(
+        NoTargets(calls), FakeDispatch(calls), require_ci_tracking=False
+    )
+    with pytest.raises(RuntimeContractError, match="no scoped test targets"):
+        run(runtime)
+    assert "test" not in calls and "publish" not in calls
+
+
+def test_select_scoped_targets_rejects_unsafe_and_missing(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_ok.py").touch()
+    assert _select_scoped_test_targets(
+        tmp_path,
+        ["tests/test_ok.py", "tests/test_missing.py", "tests/../test_bad.py"],
+        ["tests/test_*.py", "tests/test_ok.py"],
+        [],
+    ) == ("tests/test_ok.py",)
+
+
+def test_mapped_targets_are_passed_to_test_stage(tmp_path):
+    source = tmp_path / "source"
+    (source / "tests").mkdir(parents=True)
+    (source / "tests/test_pilot_smoke.py").touch()
+    (source / "tests/test_mapped.py").touch()
+    calls = []
+
+    class MappedRuntime(FakeRuntime):
+        def prepare_stage(self, claim, context):
+            _, envelope = super().prepare_stage(claim, context)
+            return tmp_path, envelope
+
+        def source(self, stage):
+            self._call("source")
+            return source
+
+    fake = MappedRuntime(calls)
+    runtime = make_service(fake, FakeDispatch(calls), require_ci_tracking=False)
+    compiler = Mock()
+    compiler.compile_and_stage.return_value = (
+        tmp_path / "brief.json",
+        type(
+            "Brief",
+            (),
+            {
+                "context_files": (),
+                "mapped_test_paths": ("tests/test_mapped.py",),
+                "truncated": False,
+            },
+        )(),
+    )
+    runtime._context_compiler = compiler
+    assert run(runtime) == HEAD
+    assert json.loads(fake.payloads["test"]) == {
+        "targets": ["tests/test_mapped.py", "tests/test_pilot_smoke.py"]
+    }
