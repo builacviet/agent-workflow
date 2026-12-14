@@ -25,6 +25,10 @@ def create_codex_execute_agent() -> ExecuteAgent:
     return ExecuteAgent(CodexCliExecutor(), time.time)
 
 
+def create_codex_executor() -> CodexCliExecutor:
+    return CodexCliExecutor()
+
+
 def create_gemini_execute_agent() -> ExecuteAgent:
     return ExecuteAgent(GeminiCliExecutor(), time.time)
 

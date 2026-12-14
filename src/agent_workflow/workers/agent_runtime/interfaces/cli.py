@@ -20,6 +20,7 @@ from agent_workflow.workers.agent_runtime.composition.dependencies import (
     create_agy_execute_agent,
     create_agy_executor,
     create_codex_execute_agent,
+    create_codex_executor,
     create_gemini_execute_agent,
     create_gemini_executor,
 )
@@ -42,6 +43,7 @@ _CODE_AGENT_FACTORIES: dict[str, Callable[[], ExecuteAgent]] = {
     "agy": lambda: create_agy_execute_agent(),
 }
 _REVIEW_EXECUTOR_FACTORIES: dict[str, Callable[[], _ReviewExecutor]] = {
+    "codex": lambda: create_codex_executor(),
     "gemini": lambda: create_gemini_executor(),
     "agy": lambda: create_agy_executor(),
 }
