@@ -248,8 +248,24 @@ def test_agy_executor_timeout_and_nonzero_redact_secrets_no_canary_leak(
     assert len(msg2) < 600
 
 
+@pytest.mark.parametrize(
+    ("envelope_key", "as_string", "extra_envelope"),
+    [
+        ("structured_output", False, {}),
+        ("structured_output", False, {"response": ""}),
+        ("structured_output", False, {"result": "ignored", "response": "ignored"}),
+        ("result", False, {}),
+        ("result", True, {}),
+        ("response", False, {}),
+        ("response", True, {}),
+    ],
+)
 def test_agy_executor_review_copies_readonly_auth_and_validates_verdict(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    envelope_key: str,
+    as_string: bool,
+    extra_envelope: dict[str, str],
 ) -> None:
     ro_auth = tmp_path / "ro_auth"
     (ro_auth / "nested").mkdir(parents=True)
@@ -265,13 +281,20 @@ def test_agy_executor_review_copies_readonly_auth_and_validates_verdict(
     monkeypatch.delenv("HOME", raising=False)
 
     verdict_dict = {
-        "verdict": "APPROVE",
+        "verdict": "APPROVED",
         "summary": "All checks look clean.",
         "findings": [],
         "blocking_count": 0,
         "reviewed_head_sha": "b" * 40,
     }
-    envelope = json.dumps({"result": f"```json\n{json.dumps(verdict_dict)}\n```"})
+    envelope = json.dumps(
+        {
+            **extra_envelope,
+            envelope_key: (
+                f"```json\n{json.dumps(verdict_dict)}\n```" if as_string else verdict_dict
+            ),
+        }
+    )
     captured: dict[str, object] = {}
 
     def fake_run(cmd: list[str], **kwargs: object) -> SimpleNamespace:
@@ -291,6 +314,8 @@ def test_agy_executor_review_copies_readonly_auth_and_validates_verdict(
 
     expected_review_prompt = (
         f"{req.prompt}\n\n"
+        "Do NOT run any shell commands, file readers, or other tools; "
+        "all review evidence is already provided inline below.\n\n"
         "Return ONLY a single valid JSON object matching ReviewVerdictPayload "
         "with keys: verdict, summary, findings, blocking_count, reviewed_head_sha.\n\n"
         f"Evidence bundle JSON:\n{json.dumps({'pr': 42, 'head_sha': 'b' * 40}, sort_keys=True)}"

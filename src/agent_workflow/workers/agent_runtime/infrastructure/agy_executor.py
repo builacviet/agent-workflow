@@ -135,7 +135,7 @@ def _extract_verdict_json(raw_stdout: object) -> str:
 
     candidate: object = parsed
     if "verdict" not in parsed:
-        for envelope_key in ("result", "response"):
+        for envelope_key in ("structured_output", "result", "response"):
             if envelope_key in parsed:
                 inner = parsed[envelope_key]
                 if isinstance(inner, str):
@@ -310,6 +310,8 @@ class AgyCliExecutor:
 
             review_prompt = (
                 f"{request.prompt}\n\n"
+                "Do NOT run any shell commands, file readers, or other tools; "
+                "all review evidence is already provided inline below.\n\n"
                 "Return ONLY a single valid JSON object matching ReviewVerdictPayload "
                 "with keys: verdict, summary, findings, blocking_count, reviewed_head_sha.\n\n"
                 f"Evidence bundle JSON:\n{json.dumps(bundle_data, sort_keys=True)}"
