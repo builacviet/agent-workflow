@@ -74,6 +74,13 @@ _REVIEW_VERDICT_SCHEMA: dict[str, object] = {
                 "additionalProperties": False,
             },
         },
+        "prior_resolutions": {
+            "type": "object",
+            "additionalProperties": {
+                "type": "string",
+                "enum": ["FIXED", "NOT_FIXED", "PARTIALLY_FIXED", "NOT_VERIFIED"],
+            },
+        },
         "blocking_count": {"type": "integer", "minimum": 0},
         "reviewed_head_sha": {"type": "string"},
     },
@@ -81,6 +88,7 @@ _REVIEW_VERDICT_SCHEMA: dict[str, object] = {
         "verdict",
         "summary",
         "findings",
+        "prior_resolutions",
         "blocking_count",
         "reviewed_head_sha",
     ],
@@ -167,6 +175,10 @@ def _extract_verdict_json(raw_stdout: object) -> str:
         or not verdict.strip()
         or not isinstance(summary, str)
         or not isinstance(findings, list)
+        or (
+            "prior_resolutions" in candidate
+            and not isinstance(candidate["prior_resolutions"], dict)
+        )
         or type(blocking_count) is not int
         or blocking_count < 0
         or not isinstance(reviewed_head_sha, str)
@@ -313,7 +325,8 @@ class AgyCliExecutor:
                 "Do NOT run any shell commands, file readers, or other tools; "
                 "all review evidence is already provided inline below.\n\n"
                 "Return ONLY a single valid JSON object matching ReviewVerdictPayload "
-                "with keys: verdict, summary, findings, blocking_count, reviewed_head_sha.\n\n"
+                "with keys: verdict, summary, findings, prior_resolutions, "
+                "blocking_count, reviewed_head_sha.\n\n"
                 f"Evidence bundle JSON:\n{json.dumps(bundle_data, sort_keys=True)}"
             )
             cmd = [
