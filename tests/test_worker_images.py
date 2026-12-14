@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock
@@ -26,6 +27,10 @@ from agent_workflow.application.runtime.dtos import (
     RuntimeSpec,
 )
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
+from agent_workflow.infrastructure.config.controller_settings import (
+    AgentSettings,
+    CredentialSettings,
+)
 from agent_workflow.infrastructure.runtime import docker_runtime, sandbox
 from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
 from agent_workflow.infrastructure.runtime.registry import RuntimeRegistry
@@ -479,3 +484,166 @@ def test_invalid_volume_name_rejected_before_inspect_or_launch(host, tmp_path, n
         )
     assert commands == []
     launch.assert_not_called()
+
+
+@pytest.fixture
+def coder_catalog():
+    agents = tuple(
+        AgentSettings(
+            id=name,
+            identity_ref="fixture-app",
+            runtime="codex",
+            provider="openai",
+            model="gpt-6-luna",
+            image=RUNTIME,
+            credential=f"{name}-auth",
+        )
+        for name in ("alpha", "beta")
+    )
+    credentials = tuple(
+        CredentialSettings(
+            id=agent.credential,
+            kind="agent-auth",
+            purpose="codex-auth",
+            volume=f"agent-workflow-codex-auth-{agent.id}",
+        )
+        for agent in agents
+    )
+    return agents, credentials
+
+
+@pytest.mark.parametrize("reverse_catalog", [False, True])
+def test_code_uses_exact_agent_credentials_and_preserves_fallback(
+    host, tmp_path, monkeypatch, coder_catalog, reverse_catalog
+):
+    default_runtime, claim, launch, _, _ = host
+    config = default_runtime.config
+    agents, credentials = coder_catalog
+    if reverse_catalog:
+        agents = agents[::-1]
+        credentials = credentials[::-1]
+    runtime = docker_runtime.DockerRuntime(
+        config,
+        dispatch=default_runtime.dispatch,
+        leadership_guard=lambda: True,
+        sandbox=default_runtime.sandbox,
+        allowed_agents=agents,
+        credentials=credentials,
+    )
+
+    def command(args):
+        if args[:3] == ["docker", "volume", "inspect"]:
+            return json.dumps(
+                [
+                    {
+                        "Name": args[-1],
+                        "Driver": "local",
+                        "Labels": {"org.agent-workflow.credential": "codex"},
+                    }
+                ]
+            ).encode()
+        assert args[:3] == ["docker", "container", "inspect"]
+        return RUNTIME.encode()
+
+    monkeypatch.setattr(sandbox, "docker_command", command)
+    with sandbox._bind_host("unix:///var/run/docker.sock"):
+        for agent_id, volume in (
+            ("beta", "agent-workflow-codex-auth-beta"),
+            ("alpha", "agent-workflow-codex-auth-alpha"),
+            (None, config.codex_auth_volume),
+        ):
+            request = RuntimeRequest(
+                RuntimeSpec("codex", "openai", "gpt-6-luna", agent_id=agent_id),
+                "dev",
+                "code",
+                claim.dispatch_id,
+                claim.input_sha,
+            )
+            plan = CodexCLIPlugin(RUNTIME).plan(request)
+            runtime.run_code(claim, tmp_path, plan, request, "opaque", RUNTIME)
+            args = launch.call_args.args[0]
+            assert [arg for arg in args if arg.startswith("type=volume,")] == [
+                f"type=volume,src={volume},dst=/home/coder/.codex"
+            ]
+    assert launch.call_count == 3
+    assert runtime.config is config
+    assert config.codex_auth_volume == "techlead-review-poc_codex_auth"
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "unknown",
+        "disabled",
+        "runtime",
+        "provider",
+        "model",
+        "missing-credential",
+        "wrong-kind",
+        "invalid-volume",
+    ],
+)
+def test_code_rejects_invalid_selected_agent_before_launch(
+    host, tmp_path, coder_catalog, fault
+):
+    default_runtime, claim, launch, _, commands = host
+    (alpha, beta), (alpha_auth, beta_auth) = coder_catalog
+    agent_id = beta.id
+    expected_error = RuntimeContractError
+    message = "runtime request differs from claim or config"
+    if fault == "unknown":
+        agent_id = "unknown"
+    elif fault == "disabled":
+        beta = beta.model_copy(update={"enabled": False})
+    elif fault == "runtime":
+        beta = beta.model_copy(update={"runtime": "agy"})
+    elif fault == "provider":
+        beta = beta.model_copy(update={"provider": "google"})
+    elif fault == "model":
+        beta = beta.model_copy(update={"model": "other"})
+    else:
+        expected_error = RuntimeAdmissionError
+        message = "configured agent-auth credential"
+        if fault == "missing-credential":
+            beta = beta.model_copy(update={"credential": "missing-auth"})
+        elif fault == "wrong-kind":
+            beta_auth = CredentialSettings(
+                id=beta_auth.id, kind="github-app", env="FIXTURE_KEY_FILE"
+            )
+        else:
+            beta_auth = beta_auth.model_copy(
+                update={"volume": "agent-workflow-foreign"}
+            )
+            message = "approved Codex auth volume name required"
+
+    runtime = docker_runtime.DockerRuntime(
+        default_runtime.config,
+        dispatch=default_runtime.dispatch,
+        leadership_guard=lambda: True,
+        sandbox=default_runtime.sandbox,
+        allowed_agents=(alpha, beta),
+        credentials=(alpha_auth, beta_auth),
+    )
+    request = RuntimeRequest(
+        RuntimeSpec("codex", "openai", "gpt-6-luna", agent_id=agent_id),
+        "dev",
+        "code",
+        claim.dispatch_id,
+        claim.input_sha,
+    )
+    plan = CodexCLIPlugin(RUNTIME).plan(request)
+    with sandbox._bind_host("unix:///var/run/docker.sock"):
+        with pytest.raises(expected_error, match=message):
+            runtime.run_code(claim, tmp_path, plan, request, "opaque", RUNTIME)
+        launch.assert_not_called()
+        assert commands == []
+
+        legacy_request = replace(request, spec=replace(request.spec, agent_id=None))
+        runtime.run_code(claim, tmp_path, plan, legacy_request, "opaque", RUNTIME)
+    launch.assert_called_once()
+    assert commands[0] == [
+        "docker",
+        "volume",
+        "inspect",
+        default_runtime.config.codex_auth_volume,
+    ]
