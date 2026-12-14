@@ -67,6 +67,7 @@ class RuntimeSpec:
     provider: str
     model: str
     effort: str | None = None
+    agent_id: str | None = None
 
     def __post_init__(self) -> None:
         if not (

@@ -61,7 +61,12 @@ def receipt(request):
         1,
         request.dispatch_id,
         request.input_sha,
-        wire.AgentSpec(**asdict(request.spec)),
+        wire.AgentSpec(
+            runtime=request.spec.runtime,
+            provider=request.spec.provider,
+            model=request.spec.model,
+            effort=request.spec.effort,
+        ),
         "0.161.0",
         0,
     )

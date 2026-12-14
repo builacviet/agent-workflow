@@ -240,9 +240,10 @@ def test_resolve_task_runtime_spec_fallback_and_catalog_overrides():
     )
 
     # Absent phase_assignments -> fallback to default WorkerSettings
-    assert resolve_task_runtime_spec(config, agents, _make_assignment({})) == (
-        RuntimeSpec("codex", "openai", "gpt-5.4", "medium")
-    )
+    fallback = resolve_task_runtime_spec(config, agents, _make_assignment({}))
+    assert fallback == RuntimeSpec("codex", "openai", "gpt-5.4", "medium")
+    assert fallback.agent_id is None
+    assert spec_allowed_by_agents(config, fallback, ()) is True
 
     # Valid override within allowlists
     overridden = resolve_task_runtime_spec(
@@ -261,7 +262,9 @@ def test_resolve_task_runtime_spec_fallback_and_catalog_overrides():
             }
         ),
     )
-    assert overridden == RuntimeSpec("codex", "azure-openai", "gpt-5.3-codex", "high")
+    assert overridden == RuntimeSpec(
+        "codex", "azure-openai", "gpt-5.3-codex", "high", agent_id="codex-flex"
+    )
     assert spec_allowed_by_agents(config, overridden, agents) is True
 
     # Fail-closed cases
