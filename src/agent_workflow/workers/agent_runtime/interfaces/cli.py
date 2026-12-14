@@ -99,7 +99,15 @@ def main() -> int:
     if sys.argv[1:] == ["review"]:
         return _run_review()
     if sys.argv[1:] == ["test"]:
-        return run(["python", "-m", "pytest", "-q"])
+        return run(
+            [
+                sys.executable,
+                "-P",
+                "-m",
+                "agent_workflow.interfaces.cli.dispatch_verify",
+            ]
+        )
+
     if sys.argv[1:] == ["probe"]:
         Path(os.environ["CODEX_HOME"]).mkdir(parents=True, exist_ok=True)
         return run(

@@ -186,6 +186,7 @@ class AgentExecutionService:
         with _phase(engine, dispatch_id):
             engine.run_stage(claim, stage, "prepare", prepare_input)
         source = workspace.source(stage)
+        baseline = workspace.source_manifest(source)
         brief_note = ""
         if (
             self._context_compiler is not None
@@ -226,10 +227,64 @@ class AgentExecutionService:
                 request, output, observed_image_id=observed_image_id
             )
         tested_digest = workspace.source_digest(source)
+        current = workspace.source_manifest(source)
+        changed = sorted(
+            path
+            for path in baseline.keys() | current.keys()
+            if baseline.get(path) != current.get(path)
+        )
+        write_paths = envelope.get("write_paths")
+        if (
+            not isinstance(write_paths, list)
+            or not write_paths
+            or not all(isinstance(path, str) and path for path in write_paths)
+        ):
+            raise RuntimeContractError("test requires authorized write paths")
+        context_paths = context.get("context_paths", ())
+        if not isinstance(context_paths, (list, tuple)):
+            raise RuntimeContractError("invalid task context paths")
+        required_tests = sorted(
+            {
+                path
+                for path in (*write_paths, *context_paths)
+                if isinstance(path, str)
+                and path.startswith("tests/")
+                and path.endswith(".py")
+            }
+        )
+        test_request = json.dumps(
+            {
+                "changed_files": changed,
+                "allowed_write_paths": write_paths,
+                "requested_tests": required_tests,
+            }
+        )
         with _phase(engine, dispatch_id):
-            engine.run_stage(claim, source, "test")
+            test_output = engine.run_stage(claim, source, "test", test_request)
         workspace.check_source_digest(source, tested_digest)
-        test_summary = "python -m pytest -q: exit 0 in credential-free network-disabled test container"
+        try:
+            test_result = json.loads(test_output)
+            targets = test_result["tests_run"]
+            summary = test_result["compact_output"]
+            if (
+                test_result["passed"] is not True
+                or type(test_result["exit_code"]) is not int
+                or test_result["exit_code"] != 0
+                or not isinstance(targets, list)
+                or not targets
+                or not all(isinstance(target, str) and target for target in targets)
+                or not set(required_tests).issubset(targets)
+                or not isinstance(summary, str)
+                or not summary
+            ):
+                raise ValueError("invalid verification result")
+        except (ValueError, TypeError, KeyError, UnicodeDecodeError):
+            raise RuntimeContractError(
+                "scoped verification failed or returned invalid evidence"
+            ) from None
+        test_summary = json.dumps(
+            {"targets": targets, "result": summary}, ensure_ascii=True
+        )
         envelope["test_summary"] = test_summary
         publish_input = json.dumps(envelope)
         with _phase(engine, dispatch_id):

@@ -324,6 +324,15 @@ def test_agent_execution_service_optional_context_compiler_wiring(
             self, claim: DispatchClaim, stage: Path, mode: str, prompt: str = ""
         ) -> bytes:
             events.append(f"stage:{mode}")
+            if mode == "test":
+                return json.dumps(
+                    {
+                        "passed": True,
+                        "exit_code": 0,
+                        "tests_run": ["tests/test_mod.py"],
+                        "compact_output": "1 passed",
+                    }
+                ).encode()
             return b"ok"
 
         def run_code(
@@ -364,6 +373,9 @@ def test_agent_execution_service_optional_context_compiler_wiring(
 
         def source(self, stage: Path) -> Path:
             return source_dir
+
+        def source_manifest(self, source: Path) -> dict[str, str]:
+            return {"src/pkg/mod.py": "abc"}
 
         def source_digest(self, source: Path) -> str:
             return "d" * 64
@@ -491,7 +503,7 @@ def test_agent_execution_service_optional_context_compiler_wiring(
     assert "\n" not in header
     assert json.loads(json_payload)["task_id"] == "SH-03-1"
 
-    # 2b. Minimal fake envelope without write_paths falls back safely without KeyError.
+    # 2b. Missing authorized write paths must fail before publication.
     class MinimalEnvelopeWorkspace(FakeWorkspace):
         def prepare_stage(self, claim: DispatchClaim, context: dict):
             return stage_dir, {"handoff_path": ".runtime/handoff.json"}  # type: ignore[return-value]
@@ -510,13 +522,15 @@ def test_agent_execution_service_optional_context_compiler_wiring(
         require_ci_tracking=False,
         context_compiler=RecordingCompiler(),
     )
-    minimal_service.execute(claim, assignment_input, lambda: None)
+    with pytest.raises(RuntimeContractError, match="authorized write paths"):
+        minimal_service.execute(claim, assignment_input, lambda: None)
 
     # 2c. Synthetic non-existent Path stage/source skips context compilation safely.
     class SyntheticPathWorkspace(FakeWorkspace):
         def prepare_stage(self, claim: DispatchClaim, context: dict):
             return tmp_path / "nonexistent-stage", {
-                "handoff_path": ".runtime/handoff.json"
+                "handoff_path": ".runtime/handoff.json",
+                "write_paths": ["src/pkg"],
             }  # type: ignore[return-value]
 
         def source(self, stage: Path) -> Path:

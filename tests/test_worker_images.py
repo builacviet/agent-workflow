@@ -36,7 +36,9 @@ RUNTIME = "sha256:" + "2" * 64
 PINS = {"trusted_git_image_id": TRUSTED, "agent_runtime_image_id": RUNTIME}
 
 
-@pytest.mark.parametrize("worker", ["trusted-git", "agent-runtime"])
+@pytest.mark.parametrize(
+    "worker", ["trusted-git", "agent-runtime", "agy-runtime", "gemini-runtime"]
+)
 def test_copy_import_closure_is_independent(worker, tmp_path):
     """Import every packaged module using only the exact Docker COPY closure."""
     recipe = (ROOT / f"docker/{worker}.Dockerfile").read_text()
@@ -68,7 +70,7 @@ def test_copy_import_closure_is_independent(worker, tmp_path):
         else "agent_workflow.workers.agent_runtime.interfaces.cli"
     )
     assert (
-        f'ENTRYPOINT ["python{"3" if worker == "trusted-git" else ""}", "-m", "{expected}"]'
+        f'ENTRYPOINT ["python{"3" if worker == "trusted-git" else ""}", {"" if worker == "trusted-git" else chr(34) + "-P" + chr(34) + ", "}"-m", "{expected}"]'
         in recipe
     )
     script = (
@@ -89,7 +91,8 @@ def test_copy_import_closure_is_independent(worker, tmp_path):
         assert "npm install" not in recipe and "/usr/local/bin/node" in recipe
         assert "pytest" not in recipe and "codex" not in recipe.casefold()
     else:
-        assert "ARG CODEX_VERSION=0.161.0" in recipe
+        if worker == "agent-runtime":
+            assert "ARG CODEX_VERSION=0.161.0" in recipe
         assert "'pytest>=8,<10' 'mcp==1.30.0'" in recipe
 
 
@@ -253,7 +256,6 @@ def test_reject_image_and_engine_evidence(host, tmp_path, monkeypatch, fault):
     [
         ("trusted_git.cli", "prepare"),
         ("trusted_git.cli", "publish"),
-        ("agent_runtime.interfaces.cli", "test"),
         ("agent_runtime.interfaces.cli", "probe"),
     ],
 )
@@ -274,8 +276,6 @@ def test_fixed_cli_timeout_and_exact_command(monkeypatch, tmp_path, worker, mode
             "agent_workflow.workers.trusted_git.main",
             mode,
         ]
-    elif mode == "test":
-        assert args == ["python", "-m", "pytest", "-q"]
     else:
         assert args[:7] == [
             "codex",

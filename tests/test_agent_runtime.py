@@ -117,10 +117,20 @@ class FakeRuntime:
         return Path("/synthetic"), {
             "context": context,
             "handoff_path": "docs/handoff.md",
+            "write_paths": ["src", "tests/test_example.py"],
         }
 
     def run_stage(self, claim, stage, mode, prompt="", *, code_plan=None):
         self._call(mode)
+        if mode == "test":
+            return json.dumps(
+                {
+                    "passed": True,
+                    "exit_code": 0,
+                    "tests_run": ["tests/test_example.py"],
+                    "compact_output": "1 passed",
+                }
+            ).encode()
         return b""
 
     def stop(self, dispatch_id):
@@ -160,6 +170,9 @@ class FakeRuntime:
                 )
             ).encode(), approved_image_id
         return b"", None
+
+    def source_manifest(self, source):
+        return {"src/example.py": "abc"}
 
     def source_digest(self, source):
         self._call("digest")
@@ -487,3 +500,62 @@ def test_workspace_uses_claim_identity_and_rejects_changed_config(tmp_path):
     mismatched = RuntimeWorkspace(config.model_copy(update={"app_id": 4}))
     with pytest.raises(RuntimeContractError, match="differs from claim"):
         mismatched.prepare_stage(CLAIM, CONTEXT)
+
+
+def test_failed_or_invalid_verification_never_publishes():
+    from agent_workflow.application.exceptions import RuntimeContractError
+
+    for response in (
+        b"{}",
+        b"not json",
+        json.dumps(
+            {
+                "passed": True,
+                "exit_code": 0,
+                "tests_run": ["tests/other.py"],
+                "compact_output": "pass",
+            }
+        ).encode(),
+    ):
+        calls = []
+        host = FakeRuntime(calls)
+        original = host.run_stage
+
+        def run_stage(claim, stage, mode, prompt="", **kwargs):
+            if mode == "test":
+                calls.append("test")
+                return response
+            return original(claim, stage, mode, prompt, **kwargs)
+
+        host.run_stage = run_stage
+        runtime = make_service(host, FakeDispatch(calls), require_ci_tracking=False)
+        with pytest.raises(RuntimeContractError, match="verification"):
+            run(runtime)
+        assert "publish" not in calls
+
+
+def test_snapshot_manifest_detects_added_changed_and_deleted_files(tmp_path):
+    from agent_workflow.infrastructure.runtime.workspace import source_manifest
+
+    (tmp_path / "same.py").write_text("same")
+    (tmp_path / "changed.py").write_text("old")
+    (tmp_path / "removed.py").write_text("remove")
+    before = source_manifest(tmp_path)
+    (tmp_path / "changed.py").write_text("new")
+    (tmp_path / "removed.py").unlink()
+    (tmp_path / "added.py").write_text("new")
+    after = source_manifest(tmp_path)
+    assert {
+        p for p in before.keys() | after.keys() if before.get(p) != after.get(p)
+    } == {"added.py", "changed.py", "removed.py"}
+
+
+def test_assignment_payload_preserves_authorized_context_test_paths():
+    from dataclasses import replace
+
+    details = assignment_for(CONTEXT)["details"]
+    task = replace(details.context.task, context_paths=("tests/test_example.py",))
+    payload = worker_assignment_payload(
+        replace(details, context=replace(details.context, task=task))
+    )
+    assert payload["context_paths"] == ("tests/test_example.py",)

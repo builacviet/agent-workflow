@@ -11,6 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from agent_workflow.application.review.deterministic_checks import (
+    DeterministicChecks as DeterministicChecks,
+)
 from agent_workflow.application.review.dtos import PreviousReview
 from agent_workflow.application.review.use_cases.get_review_context import (
     GetReviewContextOutput,
@@ -37,22 +40,6 @@ class CiDigest:
             "check_name": self.check_name,
             "workflow_run_id": self.workflow_run_id,
             "run_attempt": self.run_attempt,
-        }
-
-
-@dataclass(frozen=True)
-class DeterministicChecks:
-    """Zero-token deterministic checks computed in Python for exact HEAD."""
-
-    changed_files: tuple[str, ...]
-    scope_violations: tuple[str, ...]
-    protected_paths_touched: tuple[str, ...]
-
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "changed_files": list(self.changed_files),
-            "scope_violations": list(self.scope_violations),
-            "protected_paths_touched": list(self.protected_paths_touched),
         }
 
 

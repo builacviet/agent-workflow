@@ -5,7 +5,6 @@ shared local Worker App credential validation, runtime and Controller GitHub ada
 """
 
 import re
-import stat
 from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 
@@ -22,6 +21,7 @@ from agent_workflow.infrastructure.config.resolved_controller import (
 )
 from agent_workflow.infrastructure.github.app_token import ControllerAppToken
 from agent_workflow.infrastructure.github.client import GitHubClient
+from agent_workflow.infrastructure.runtime.path_check import is_linked as is_linked
 from agent_workflow.infrastructure.runtime.registry import (
     RuntimeRegistry,
     runtime_spec_from_config,
@@ -31,14 +31,6 @@ DENIED = {".git", ".secret", ".runtime", ".codex", ".env", "AGENTS.md"}
 WINDOWS_DEVICES = {"con", "prn", "aux", "nul"} | {
     f"{prefix}{number}" for prefix in ("com", "lpt") for number in range(1, 10)
 }
-
-
-def is_linked(path: Path) -> bool:
-    info = path.lstat()
-    return path.is_symlink() or bool(
-        getattr(info, "st_file_attributes", 0)
-        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    )
 
 
 LEGACY_CODEX_AUTH_VOLUME = "techlead-review-poc_codex_auth"

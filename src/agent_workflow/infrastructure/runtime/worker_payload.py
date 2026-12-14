@@ -20,7 +20,6 @@ def _review_context_payload(output: GetReviewContextOutput) -> dict:
     # The Worker wire format flattens the original task spec, including stored fields
     # absent from the typed workflow task projection.
     spec = json.loads(task.pop("spec_json"))
-    task.pop("context_paths")
     history = []
     for review in output.previous_reviews:
         record = asdict(review)

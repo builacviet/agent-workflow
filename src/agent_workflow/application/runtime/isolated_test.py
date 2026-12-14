@@ -68,6 +68,8 @@ class VerificationProfile:
     timeout_seconds: int = 120
 
     def __post_init__(self) -> None:
+        if type(self.require_scoped_tests) is not bool:
+            raise ValueError("require_scoped_tests must be a boolean")
         if not isinstance(self.name, str) or not self.name.strip():
             raise ValueError("name must be a non-empty string")
         _validate_positive_int(self.max_test_files, "max_test_files")

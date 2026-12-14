@@ -399,3 +399,46 @@ def test_required_scoped_tests_fail_closed(tmp_path: Path) -> None:
     )
     assert not excessive.passed
     assert calls == []
+
+
+def test_strict_scope_rejects_deleted_changed_test_and_architecture_only(tmp_path):
+    repo = _make_repo(tmp_path)
+    runner = PythonVerifyFastRunner()
+    profile = VerificationProfile(auto_fix_lint=False, require_scoped_tests=True)
+    deleted = runner.run(
+        VerificationRequest(
+            source_root=repo, changed_files=("tests/test_missing.py",), profile=profile
+        )
+    )
+    assert not deleted.passed
+    assert deleted.stage_failed == "scope"
+    architecture_only = runner.run(
+        VerificationRequest(source_root=repo, changed_files=(), profile=profile)
+    )
+    assert not architecture_only.passed
+    assert architecture_only.stage_failed == "scope"
+
+
+def test_strict_verifier_runs_offline_smoke_without_source_mutation(tmp_path):
+    repo = _make_repo(tmp_path)
+    before = {
+        p.relative_to(repo): p.read_bytes() for p in repo.rglob("*") if p.is_file()
+    }
+    result = PythonVerifyFastRunner().run(
+        VerificationRequest(
+            source_root=repo,
+            changed_files=("tests/test_alpha.py",),
+            allowed_write_paths=("tests",),
+            requested_tests=("tests/test_alpha.py",),
+            profile=VerificationProfile(
+                auto_fix_lint=False,
+                require_scoped_tests=True,
+                architecture_test_path=None,
+            ),
+        )
+    )
+    assert result.passed, result.compact_output
+    assert result.tests_run == ("tests/test_alpha.py",)
+    assert {
+        p.relative_to(repo): p.read_bytes() for p in repo.rglob("*") if p.is_file()
+    } == before

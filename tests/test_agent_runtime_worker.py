@@ -242,3 +242,68 @@ def test_cli_exception_redacted_and_no_success_output():
     assert output.getvalue() == ""
     assert errors.getvalue() == "agent runtime failed\n"
     assert len(executor.calls) == 1
+
+
+def test_test_stage_uses_scoped_runner_without_agent(monkeypatch, capsys):
+    from agent_workflow.application.runtime.isolated_test import VerificationResult
+    from agent_workflow.interfaces.cli import dispatch_verify
+    from agent_workflow.workers.agent_runtime.interfaces import cli
+
+    requests = []
+
+    class Runner:
+        def run(self, request):
+            requests.append(request)
+            return VerificationResult(
+                True, None, 0, "1 passed", None, ("tests/test_alpha.py",), (), ()
+            )
+
+    monkeypatch.setattr(dispatch_verify, "create_verify_fast_runner", lambda: Runner())
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        StringIO(
+            json.dumps(
+                {
+                    "changed_files": ["src/alpha.py"],
+                    "allowed_write_paths": ["src"],
+                    "requested_tests": ["tests/test_alpha.py"],
+                }
+            )
+        ),
+    )
+    monkeypatch.setattr(sys, "argv", ["worker", "test"])
+    monkeypatch.setattr(cli, "_CODE_AGENT_FACTORIES", {})
+    called = []
+
+    def invoke(args):
+        called.append(args)
+        return dispatch_verify.main()
+
+    monkeypatch.setattr(cli, "run", invoke)
+    assert cli.main() == 0
+    assert called == [
+        [sys.executable, "-P", "-m", "agent_workflow.interfaces.cli.dispatch_verify"]
+    ]
+    assert json.loads(capsys.readouterr().out)["tests_run"] == ["tests/test_alpha.py"]
+    assert requests[0].profile.require_scoped_tests
+    assert not requests[0].profile.auto_fix_lint
+
+
+def test_runtime_images_bundle_scoped_verification_without_runtime_installs():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    for name in (
+        "agy-runtime.Dockerfile",
+        "agent-runtime.Dockerfile",
+        "gemini-runtime.Dockerfile",
+    ):
+        text = (root / "docker" / name).read_text()
+        assert "application/runtime/isolated_test.py" in text
+        assert "infrastructure/runtime/verify_fast.py" in text
+        assert "COPY src/agent_workflow /opt/worker-src/agent_workflow" not in text
+        assert "'ruff==0.17.0'" in text
+        assert "'SQLAlchemy>=2,<3'" in text
+        assert "'PyYAML>=6.0.2,<7'" in text
+        assert 'ENTRYPOINT ["python", "-P", "-m"' in text

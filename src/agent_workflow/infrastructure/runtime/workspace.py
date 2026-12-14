@@ -33,9 +33,10 @@ MAX_SNAPSHOT_FILE_BYTES = 16 * 1024 * 1024
 MAX_SNAPSHOT_TOTAL_BYTES = 64 * 1024 * 1024
 
 
-def source_digest(root: Path) -> str:
-    """Hash a bounded snapshot without allocating file content on the host."""
+def _source_snapshot(root: Path) -> tuple[str, dict[str, str]]:
+    """Hash a bounded snapshot and its individual files without retaining content."""
     digest = hashlib.sha256()
+    manifest: dict[str, str] = {}
     file_count = 0
     total_bytes = 0
     for directory, dirs, files in os.walk(root, followlinks=False):
@@ -66,6 +67,7 @@ def source_digest(root: Path) -> str:
             digest.update(len(name_bytes).to_bytes(8, "big"))
             digest.update(name_bytes)
             digest.update(info.st_size.to_bytes(8, "big"))
+            file_digest = hashlib.sha256()
             with path.open("rb") as handle:
                 remaining = info.st_size
                 while remaining:
@@ -74,12 +76,22 @@ def source_digest(root: Path) -> str:
                     if not chunk:
                         raise RuntimeContractError("source file changed while hashing")
                     digest.update(chunk)
+                    file_digest.update(chunk)
                     remaining -= len(chunk)
                 if handle.read(1):
                     raise RuntimeContractError("source file grew while hashing")
             if path.stat().st_size != info.st_size:
                 raise RuntimeContractError("source file size changed while hashing")
-    return digest.hexdigest()
+            manifest[path.relative_to(root).as_posix()] = file_digest.hexdigest()
+    return digest.hexdigest(), manifest
+
+
+def source_digest(root: Path) -> str:
+    return _source_snapshot(root)[0]
+
+
+def source_manifest(root: Path) -> dict[str, str]:
+    return _source_snapshot(root)[1]
 
 
 class RuntimeWorkspace:
@@ -87,6 +99,7 @@ class RuntimeWorkspace:
         self.config = config
 
     source_digest = staticmethod(source_digest)
+    source_manifest = staticmethod(source_manifest)
 
     def prepare_stage(
         self, claim: DispatchClaim, context: dict

@@ -20,10 +20,10 @@ from agent_workflow.application.runtime.isolated_test import (
     compact_traceback,
     compute_error_fingerprint,
 )
-from agent_workflow.infrastructure.review.bundle_builder import (
+from agent_workflow.infrastructure.review.deterministic_checks import (
     compute_deterministic_checks,
 )
-from agent_workflow.infrastructure.runtime.worker_config import is_linked
+from agent_workflow.infrastructure.runtime.path_check import is_linked
 
 SubprocessRunner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -317,7 +317,11 @@ class PythonVerifyFastRunner:
                 protected_paths_touched=protected_touched,
             )
 
-        # Stage 2: Auto-fix lint & format for existing changed .py files.
+        # Stage 2: Lint changed Python without creating source-side caches.
+        lint_env = dict(os.environ)
+        if profile.require_scoped_tests:
+            lint_env["RUFF_NO_CACHE"] = "true"
+            lint_env["PYTHONDONTWRITEBYTECODE"] = "1"
         changed_py_files = [
             rel_path
             for rel_path in checks.changed_files
@@ -347,6 +351,7 @@ class PythonVerifyFastRunner:
                         ruff_cmd,
                         cwd=resolved_root,
                         timeout=profile.timeout_seconds,
+                        env=lint_env,
                     )
                     if err_msg is not None:
                         return self._finalize_failure(
@@ -363,6 +368,7 @@ class PythonVerifyFastRunner:
                 [self._python_executable, "-m", "ruff", "check", *changed_py_files],
                 cwd=resolved_root,
                 timeout=profile.timeout_seconds,
+                env=lint_env,
             )
             if err_msg is not None:
                 return self._finalize_failure(
@@ -440,6 +446,21 @@ class PythonVerifyFastRunner:
         changed_src_stems: set[str] = set()
         for rel_path in checks.changed_files:
             valid_changed_test = _validate_test_target(resolved_root, rel_path)
+            if (
+                profile.require_scoped_tests
+                and _is_valid_test_rel_path(rel_path)
+                and valid_changed_test is None
+            ):
+                return self._finalize_failure(
+                    stage="scope",
+                    exit_code=1,
+                    compact_output="SCOPE FAILED: changed test target missing: "
+                    + rel_path,
+                    max_output_chars=profile.max_output_chars,
+                    tests_run=(),
+                    scope_violations=(rel_path,),
+                    protected_paths_touched=protected_touched,
+                )
             if valid_changed_test is not None:
                 selected_candidates.add(valid_changed_test)
                 continue
@@ -455,8 +476,15 @@ class PythonVerifyFastRunner:
 
         selected_candidates.update(_find_mapped_tests(resolved_root, changed_src_stems))
 
+        task_candidates = selected_candidates - (
+            {arch_test}
+            if profile.architecture_test_path
+            and arch_test
+            and arch_test not in request.requested_tests
+            else set()
+        )
         if profile.require_scoped_tests and (
-            not selected_candidates or len(selected_candidates) > profile.max_test_files
+            not task_candidates or len(selected_candidates) > profile.max_test_files
         ):
             return self._finalize_failure(
                 stage="scope",
@@ -482,6 +510,8 @@ class PythonVerifyFastRunner:
 
         pytest_env = dict(os.environ)
         pytest_env["PYTHONPATH"] = "src"
+        if profile.require_scoped_tests:
+            pytest_env["PYTHONDONTWRITEBYTECODE"] = "1"
         pytest_cmd = [
             self._python_executable,
             "-m",
@@ -489,6 +519,7 @@ class PythonVerifyFastRunner:
             "-q",
             "--tb=short",
             f"--maxfail={profile.max_failures}",
+            *(["-p", "no:cacheprovider"] if profile.require_scoped_tests else []),
             *selected_tests,
         ]
         completed, err_msg, err_code = self._run_subprocess(
