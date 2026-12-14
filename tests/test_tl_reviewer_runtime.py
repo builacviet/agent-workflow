@@ -32,7 +32,10 @@ from agent_workflow.infrastructure.review.docker_reviewer import (
     EphemeralDockerReviewExecutor,
 )
 from agent_workflow.infrastructure.runtime.registry import resolve_phase_runtime_spec
-from agent_workflow.infrastructure.runtime.worker_config import CODEX_AUTH_PURPOSE_LABEL
+from agent_workflow.infrastructure.runtime.worker_config import (
+    AGY_AUTH_PURPOSE_LABEL,
+    CODEX_AUTH_PURPOSE_LABEL,
+)
 
 REVIEWER_IMAGE = "sha256:" + "a" * 64
 OTHER_IMAGE = "sha256:" + "b" * 64
@@ -371,51 +374,63 @@ def test_ephemeral_docker_reviewer_mounts_ro_uses_rm_and_no_github_or_db_creds(
 
 
 @pytest.mark.parametrize(
-    ("volume_name", "inspect_failure", "expected_error"),
+    ("runtime", "provider", "model", "home", "purpose_label"),
     [
-        ("agent-workflow-codex-auth-reviewer-fixture", None, None),
-        ("agent-workflow-codex-auth-reviewer-fixture", "missing", "could not inspect"),
-        (
-            "agent-workflow-codex-auth-reviewer-fixture",
-            "wrong-label",
-            "metadata differs",
-        ),
-        (
-            "agent-workflow-codex-auth-reviewer-fixture",
-            "local-options",
-            "metadata differs",
-        ),
-        ("agent-workflow-reviewer-fixture", None, "approved Codex auth volume name"),
-        (None, None, "approved Codex auth volume name"),
+        ("codex", "openai", "gpt-6-luna", ".codex", CODEX_AUTH_PURPOSE_LABEL),
+        ("agy", "google", "gemini-3-pro", ".gemini", AGY_AUTH_PURPOSE_LABEL),
     ],
 )
-def test_codex_reviewer_admits_only_selected_existing_oauth_volume(
+@pytest.mark.parametrize(
+    "failure",
+    [None, "missing", "wrong-label", "local-options", "invalid-name", "env-only"],
+)
+def test_oauth_reviewer_admits_only_selected_existing_volume(
     tmp_path: Path,
-    volume_name: str | None,
-    inspect_failure: str | None,
-    expected_error: str | None,
+    runtime: str,
+    provider: str,
+    model: str,
+    home: str,
+    purpose_label: str,
+    failure: str | None,
 ):
     bundle = tmp_path / "review_bundle.json"
     bundle.write_text("{}", encoding="utf-8")
-    model = "gpt-6-luna"
+    prefix = f"agent-workflow-{runtime}-auth-"
+    volume_name = prefix + "reviewer-fixture"
+    if failure == "env-only":
+        volume_name = None
+    expected_error = {
+        "missing": "could not inspect",
+        "wrong-label": "metadata differs",
+        "local-options": "metadata differs",
+        "invalid-name": f"approved {runtime.capitalize()} auth volume name",
+        "env-only": f"approved {runtime.capitalize()} auth volume name",
+    }.get(failure)
     agent = _agent(
         "selected-reviewer",
-        runtime="codex",
-        provider="openai",
+        runtime=runtime,
+        provider=provider,
         model=model,
         effort=None,
     )
     coder = agent.model_copy(
         update={"id": "coder", "credential": "coder-auth", "image": OTHER_IMAGE}
     )
-    coder_volume = "agent-workflow-codex-auth-coder-fixture"
+    coder_volume = prefix + "coder-fixture"
     selected_credential = CredentialSettings(
         id=agent.credential,
         kind="agent-auth",
         volume=volume_name,
-        env="OPENAI_API_KEY" if volume_name is None else None,
+        env="REVIEWER_API_KEY" if volume_name is None else None,
         purpose="reviewer",
     )
+    if failure == "invalid-name":
+        volume_name = "agent-workflow-reviewer-fixture"
+        if runtime == "agy":
+            volume_name += ",readonly"
+        selected_credential = selected_credential.model_copy(
+            update={"volume": volume_name}
+        )
     coder_credential = CredentialSettings(
         id=coder.credential, kind="agent-auth", volume=coder_volume, purpose="coder"
     )
@@ -433,18 +448,16 @@ def test_codex_reviewer_admits_only_selected_existing_oauth_volume(
         assert "DOCKER_CONTEXT" not in env
         if cmd[3:5] == ["volume", "inspect"]:
             assert cmd[5:] == [volume_name]
-            if inspect_failure == "missing":
+            if failure == "missing":
                 return subprocess.CompletedProcess(cmd, 1, "", "volume does not exist")
             metadata = {
                 "Name": volume_name,
                 "Driver": "local",
                 "Labels": {
-                    CODEX_AUTH_PURPOSE_LABEL: "agy"
-                    if inspect_failure == "wrong-label"
-                    else "codex"
+                    purpose_label: "wrong" if failure == "wrong-label" else runtime
                 },
                 "Options": {"device": "/unexpected"}
-                if inspect_failure == "local-options"
+                if failure == "local-options"
                 else None,
             }
             return subprocess.CompletedProcess(cmd, 0, json.dumps([metadata]), "")
@@ -462,7 +475,7 @@ def test_codex_reviewer_admits_only_selected_existing_oauth_volume(
             cmd[index + 1] for index, arg in enumerate(cmd) if arg == "--mount"
         ] == [
             f"type=bind,src={bundle},dst={CONTAINER_BUNDLE_PATH},readonly",
-            f"type=volume,src={volume_name},dst=/home/coder/.codex",
+            f"type=volume,src={volume_name},dst=/home/coder/{home}",
         ]
         assert [
             cmd[index + 1].split("=")[0]
@@ -472,9 +485,9 @@ def test_codex_reviewer_admits_only_selected_existing_oauth_volume(
             "WFC_REVIEW_BUNDLE",
             "WFC_REVIEW_MODEL",
             "WFC_RUNTIME_SECONDS",
-            "CODEX_HOME",
-        ]
-        assert "CODEX_HOME=/home/coder/.codex" in cmd
+        ] + (["CODEX_HOME"] if runtime == "codex" else [])
+        if runtime == "codex":
+            assert "CODEX_HOME=/home/coder/.codex" in cmd
         wire_request = decode_request(kwargs["input"])
         assert wire_request.role == "tl-reviewer"
         return subprocess.CompletedProcess(
@@ -494,21 +507,21 @@ def test_codex_reviewer_admits_only_selected_existing_oauth_volume(
             "GITHUB_TOKEN": "synthetic",
             "DATABASE_URL": "synthetic",
             "CONTROLLER_KEY_FILE": "/synthetic/key.pem",
-            "OPENAI_API_KEY": "synthetic",
+            "REVIEWER_API_KEY": "synthetic",
         },
     )
     request = ReviewExecutionRequest(
         attempt_id="attempt-review-volume",
-        task_id="SH-04B-1C.1",
+        task_id="SH-04B-1C.2",
         reviewed_head_sha="c" * 40,
         review_round=1,
         bundle_path=bundle,
-        runtime_spec=RuntimeSpec("codex", "openai", model, None, agent_id=agent.id),
+        runtime_spec=RuntimeSpec(runtime, provider, model, None, agent_id=agent.id),
     )
     if expected_error:
         with pytest.raises(RuntimeAdmissionError, match=expected_error):
             executor.execute(request)
-        assert len(calls) == (2 if inspect_failure else 1)
+        assert len(calls) == (1 if failure in {"invalid-name", "env-only"} else 2)
     else:
         assert executor.execute(request).verdict == "APPROVED"
         assert len(calls) == 3

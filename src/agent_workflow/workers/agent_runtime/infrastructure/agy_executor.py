@@ -6,6 +6,7 @@ Dependencies: Neutral wire DTOs, canonical errors and standard-library process/f
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -119,16 +120,23 @@ def _fail(reason: str) -> NoReturn:
     raise RuntimeExecutionError(message) from None
 
 
-def _copy_regular_files(src: Path, dst: Path) -> None:
-    dst.mkdir(parents=True, exist_ok=True)
-    for entry in src.iterdir():
-        if entry.is_symlink():
-            continue
-        target = dst / entry.name
-        if entry.is_dir():
-            _copy_regular_files(entry, target)
-        elif entry.is_file():
-            target.write_bytes(entry.read_bytes())
+def _validate_review_auth_dir(auth_dir: Path) -> None:
+    if (
+        auth_dir.is_symlink()
+        or not auth_dir.is_dir()
+        or not os.access(auth_dir, os.W_OK)
+    ):
+        _fail("missing agy auth directory")
+
+    # The CLI sees the volume directly, so reject entries the old copy omitted.
+    directories = [auth_dir]
+    while directories:
+        for entry in directories.pop().iterdir():
+            mode = entry.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                directories.append(entry)
+            elif not stat.S_ISREG(mode):
+                _fail("invalid entry in agy auth directory")
 
 
 def _extract_verdict_json(raw_stdout: object) -> str:
@@ -191,8 +199,6 @@ def _extract_verdict_json(raw_stdout: object) -> str:
 class AgyCliExecutor:
     # Declared CLI version from docker/agy-runtime.Dockerfile; never observed telemetry.
     declared_runtime_version = "1.5.28"
-    _readonly_auth_dir = Path("/run/agent-auth")
-    _tmp_home = Path("/tmp")
 
     def execute(self, request: ExecuteAgentRequest) -> ExecuteAgentResponse:
         request.validate()
@@ -294,23 +300,10 @@ class AgyCliExecutor:
         env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
         env["SSH_TTY"] = "1"
         try:
-            readonly_auth = self._readonly_auth_dir
-            if readonly_auth.is_symlink():
-                _fail("invalid agy auth directory")
-            if readonly_auth.is_dir():
-                writable_auth = self._tmp_home / ".gemini"
-                _copy_regular_files(readonly_auth, writable_auth)
-                env["HOME"] = str(self._tmp_home)
-            else:
-                home_raw = env.get("HOME", "")
-                auth_dir = Path(home_raw) / ".gemini" if home_raw.strip() else None
-                if (
-                    auth_dir is None
-                    or auth_dir.is_symlink()
-                    or not auth_dir.is_dir()
-                    or not os.access(auth_dir, os.W_OK)
-                ):
-                    _fail("missing agy auth directory")
+            home_raw = env.get("HOME", "")
+            if not home_raw.strip():
+                _fail("missing agy auth directory")
+            _validate_review_auth_dir(Path(home_raw) / ".gemini")
 
             try:
                 runtime_limit = int(env.get("WFC_RUNTIME_SECONDS", "1800"))

@@ -159,19 +159,25 @@ def _attach_gemini_auth(config: WorkerSettings) -> list[str]:
     return ["--env", auth_env]
 
 
-def _attach_agy_auth(config: WorkerSettings) -> list[str]:
+def agy_auth_mount_args(
+    volume_name: str | None, run_docker: Callable[[list[str]], bytes | str]
+) -> list[str]:
     try:
-        volume = validate_agy_auth_volume(config.codex_auth_volume)
+        volume = validate_agy_auth_volume(volume_name)
     except InvalidApplicationRequestError:
         raise RuntimeAdmissionError("approved Agy auth volume name required") from None
     return _inspect_and_mount_auth_volume(
         volume=volume,
-        run_docker=sandbox.docker_command,
+        run_docker=run_docker,
         mount_dst="/home/coder/.gemini",
         purpose_label=AGY_AUTH_PURPOSE_LABEL,
         expected_purpose="agy",
         display_name="Agy",
     )
+
+
+def _attach_agy_auth(config: WorkerSettings) -> list[str]:
+    return agy_auth_mount_args(config.codex_auth_volume, sandbox.docker_command)
 
 
 @dataclass(frozen=True)
