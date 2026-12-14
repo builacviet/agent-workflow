@@ -143,6 +143,7 @@ def test_resolve_phase_runtime_spec_uses_task_override_or_role_default():
         provider="vertex",
         model="claude-opus-4-6",
         effort="high",
+        agent_id="claude-reviewer",
     )
 
     # Fallback to (tl-reviewer, review) default agent when phase_assignments absent
@@ -157,7 +158,38 @@ def test_resolve_phase_runtime_spec_uses_task_override_or_role_default():
         provider="anthropic",
         model="claude-sonnet-4-6",
         effort="high",
+        agent_id="claude-reviewer",
     )
+
+
+def test_resolve_phase_runtime_spec_distinguishes_agents_with_identical_runtime():
+    agents = (_agent("default-reviewer"), _agent("assigned-reviewer"))
+    roles = (_reviewer_role("default-reviewer"),)
+
+    default = resolve_phase_runtime_spec(
+        spec_json="{}",
+        agents=agents,
+        roles=roles,
+        phase_key="tl-reviewer.review",
+    )
+    assigned = resolve_phase_runtime_spec(
+        spec_json=json.dumps(
+            {
+                "phase_assignments": {
+                    "tl-reviewer.review": {"agent": "assigned-reviewer"}
+                }
+            }
+        ),
+        agents=agents,
+        roles=roles,
+        phase_key="tl-reviewer.review",
+    )
+
+    assert (default.agent_id, assigned.agent_id) == (
+        "default-reviewer",
+        "assigned-reviewer",
+    )
+    assert default != assigned
 
 
 def test_resolve_phase_runtime_spec_fails_closed_on_disabled_or_disallowed():

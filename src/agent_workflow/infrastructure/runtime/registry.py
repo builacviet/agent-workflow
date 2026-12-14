@@ -59,7 +59,7 @@ def _spec_from_agent(
     elif model != agent.resolved_model:
         raise RuntimeAdmissionError("model override not permitted")
     effort = effort_override if effort_override is not None else agent.resolved_effort
-    return RuntimeSpec(agent.runtime, provider, model, effort)
+    return RuntimeSpec(agent.runtime, provider, model, effort, agent_id=agent.id)
 
 
 def resolve_phase_runtime_spec(
