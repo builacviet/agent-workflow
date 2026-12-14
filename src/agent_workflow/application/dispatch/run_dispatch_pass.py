@@ -6,6 +6,7 @@ Dependencies: Dispatch ports, execution budget, and Domain rules.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
@@ -17,7 +18,9 @@ from agent_workflow.application.dispatch.ports import (
 )
 from agent_workflow.application.exceptions import (
     DispatchCleanupUnconfirmedError,
+    RuntimeAdmissionError,
     RuntimeContractError,
+    RuntimeExecutionError,
 )
 from agent_workflow.application.notifications import (
     IOwnerNotifier,
@@ -39,6 +42,69 @@ _P = ParamSpec("_P")
 _T = TypeVar("_T")
 
 logger = logging.getLogger(__name__)
+
+
+_SUMMARY_ALLOWED_EXCEPTIONS = (
+    RuntimeAdmissionError,
+    RuntimeContractError,
+    RuntimeExecutionError,
+    DispatchCleanupUnconfirmedError,
+)
+
+
+def _format_block_detail(exc: BaseException) -> str | None:
+    try:
+        stage = getattr(exc, "dispatch_stage", "unknown")
+        if not isinstance(stage, str) or stage not in {
+            "preflight",
+            "prepare",
+            "code",
+            "test",
+            "publish",
+            "finalize",
+            "unknown",
+        }:
+            stage = "unknown"
+        result = f"stage={stage} error={type(exc).__name__}"
+        if not isinstance(exc, _SUMMARY_ALLOWED_EXCEPTIONS):
+            return result
+        raw = str(exc)
+        raw = re.sub(
+            r"(?is)-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)",
+            "[REDACTED]",
+            raw,
+        )
+        raw = re.sub(
+            r"(?i)\bpostgres(?:ql)?(?:\+[a-z0-9_]+)?://[^\s]+", "[REDACTED]", raw
+        )
+        raw = re.sub(r"(?i)\bbearer\s+[^\s,;]+", "Bearer [REDACTED]", raw)
+        raw = re.sub(
+            r"\b(?:sk-[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+|ya29\.[A-Za-z0-9._-]+|gh[pousr]_[A-Za-z0-9_]+)",
+            "[REDACTED]",
+            raw,
+        )
+        raw = re.sub(
+            r"(?i)\b[A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password)\s*[=:]\s*[^\s,;]+",
+            "[REDACTED]",
+            raw,
+        )
+        summary = sanitize_notification_text(raw, max_length=280)
+        return f"{result}: {summary}" if summary else result
+    except BaseException:
+        return None
+
+
+def _block_dispatch(
+    dispatch: IDispatchRepository,
+    dispatch_id: str,
+    detail: str | None,
+) -> None:
+    try:
+        dispatch.block(dispatch_id, detail)
+    except TypeError as exc:
+        if "positional argument" not in str(exc) and "takes" not in str(exc):
+            raise
+        dispatch.block(dispatch_id)
 
 
 def _fenced(
@@ -121,7 +187,17 @@ class RunDispatchPassUseCase:
                 # A lost owner leaves the active slot for operator reconciliation.
                 blocked = False
                 if leadership.is_held() is True:
-                    _fenced(guard, self._dispatch.block, claim.dispatch_id)
+                    try:
+                        detail = _format_block_detail(exc)
+                    except BaseException:
+                        detail = None
+                    _fenced(
+                        guard,
+                        _block_dispatch,
+                        self._dispatch,
+                        claim.dispatch_id,
+                        detail,
+                    )
                     blocked = True
                 if (
                     blocked

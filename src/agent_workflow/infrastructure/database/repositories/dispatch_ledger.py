@@ -371,7 +371,7 @@ class PostgresDispatchLedger:
             session.flush()
             unit.commit()
 
-    def block(self, dispatch_id: str) -> None:
+    def block(self, dispatch_id: str, detail: str | None = None) -> None:
         with (
             self.factory.get_scoped_session() as session,
             SqlAlchemyUnitOfWork(session) as unit,
@@ -380,7 +380,14 @@ class PostgresDispatchLedger:
             if row is not None and row.slot == 1:
                 row.status = DispatchStatus.BLOCKED.value
                 if row.detail != _PRE_LAUNCH:
-                    row.detail = _BLOCKED
+                    cleaned = (
+                        " ".join(detail.split()) if isinstance(detail, str) else ""
+                    )
+                    if cleaned:
+                        max_detail = 500 - len(_BLOCKED) - 3
+                        row.detail = f"{cleaned[:max_detail]} | {_BLOCKED}"
+                    else:
+                        row.detail = _BLOCKED
                 if session.is_modified(row):
                     session.flush()
                     unit.commit()

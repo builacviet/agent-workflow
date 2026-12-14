@@ -7,7 +7,7 @@ import logging
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import httpx
 import pytest
@@ -728,7 +728,7 @@ def test_run_dispatch_pass_does_not_notify_on_keyboard_interrupt() -> None:
     with pytest.raises(KeyboardInterrupt):
         uc.execute({"SH-02B-5"})
 
-    effects.dispatch.block.assert_called_once_with("disp-1")
+    effects.dispatch.block.assert_called_once_with("disp-1", ANY)
     notifier.notify.assert_not_called()
 
 
@@ -748,7 +748,7 @@ def test_run_dispatch_pass_swallows_notifier_exception_and_reraises_original() -
     with pytest.raises(ValueError, match="original failure"):
         uc.execute({"SH-02B-5"})
 
-    effects.dispatch.block.assert_called_once_with("disp-1")
+    effects.dispatch.block.assert_called_once_with("disp-1", ANY)
     notifier.notify.assert_called_once()
 
 

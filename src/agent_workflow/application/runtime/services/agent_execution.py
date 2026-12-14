@@ -213,109 +213,129 @@ class AgentExecutionService:
         plan: RuntimePlan,
         approved_image_id: str | None,
     ) -> str:
-        engine, workspace = adapters.engine, adapters.workspace
-        dispatch_id = claim.dispatch_id
-        engine.require_leadership()
-        stage, envelope = workspace.prepare_stage(claim, context)
-        prepare_input = json.dumps(envelope)
-        with _phase(engine, dispatch_id):
-            engine.run_stage(claim, stage, "prepare", prepare_input)
-        source = workspace.source(stage)
-        brief_note = ""
-        write_paths = (
-            envelope.get("write_paths") or context.get("allowed_write_paths") or ()
-        )
-        mapped_test_paths: Sequence[str] = ()
-        if (
-            self._context_compiler is not None
-            and isinstance(source, Path)
-            and isinstance(stage, Path)
-            and source.is_dir()
-            and stage.is_dir()
-        ):
-            brief_path, brief = self._context_compiler.compile_and_stage(
-                source, stage, context, write_paths
-            )
-            mapped_test_paths = brief.mapped_test_paths
-            brief_summary = {
-                "brief_file": brief_path.name,
-                "context_files": len(brief.context_files),
-                "mapped_test_paths": list(brief.mapped_test_paths),
-                "truncated": brief.truncated,
-            }
-            brief_note = (
-                " Pre-compiled context brief staged at "
-                f"{brief_path.name}: {json.dumps(brief_summary, sort_keys=True)}"
-            )
-        prompt = (
-            "Implement only this authorized task; do not commit/push/approve."
-            + brief_note
-            + "\n"
-            + json.dumps(context)
-        )
-        engine.require_leadership()
-        engine.assert_engine(dispatch_id)
-        with _phase(engine, dispatch_id):
-            output, observed_image_id = engine.run_code(
-                claim, source, plan, request, prompt, approved_image_id
-            )
-            runtime_result = self._registry.result(
-                request, output, observed_image_id=observed_image_id
-            )
-        tested_digest = workspace.source_digest(source)
-        test_targets = _select_scoped_test_targets(
-            source, write_paths, context.get("context_paths") or (), mapped_test_paths
-        )
-        if not test_targets:
-            raise RuntimeContractError("no scoped test targets resolved for dispatch")
-        test_payload = json.dumps({"targets": list(test_targets)}, ensure_ascii=True)
-        with _phase(engine, dispatch_id):
-            engine.run_stage(claim, source, "test", test_payload)
-        workspace.check_source_digest(source, tested_digest)
-        test_summary = (
-            f"python -m pytest -q -- {' '.join(test_targets)}: "
-            "exit 0 in credential-free network-disabled test container"
-        )
-        envelope["test_summary"] = test_summary
-        publish_input = json.dumps(envelope)
-        with _phase(engine, dispatch_id):
-            engine.run_stage(claim, stage, "publish", publish_input)
-        result = workspace.validated_result(stage, claim, context)
-        check_deadline()
-        engine.require_leadership()
-        self._dispatch.record_runtime_evidence(
-            dispatch_id,
-            claim.task_id,
-            claim.input_sha,
-            request.spec.runtime,
-            runtime_result.declared_runtime_version,
-            runtime_result.observed_image_id,
-            runtime_result.telemetry,
-            tested_digest,
-            result.head_sha,
-        )
-        engine.require_leadership()
-        handoff_request = HandoffRequest(
-            claim.task_id,
-            context["repository"],
-            context["branch"],
-            context["base_sha"],
-            result.head_sha,
-            envelope["handoff_path"],
-            test_summary + "; worker PR: " + result.pr_url,
-        )
-        with self._handoff_provider() as handoff:
-            handoff.execute(handoff_request)
-        # CI remains BLOCKED until the separate Controller re-verifies HEAD.
-        if self._require_ci_tracking and self._ci is not None:
+        phase_name = "prepare"
+        try:
+            engine, workspace = adapters.engine, adapters.workspace
+            dispatch_id = claim.dispatch_id
             engine.require_leadership()
-            self._ci.execute(
+            stage, envelope = workspace.prepare_stage(claim, context)
+            prepare_input = json.dumps(envelope)
+            with _phase(engine, dispatch_id):
+                engine.run_stage(claim, stage, "prepare", prepare_input)
+            source = workspace.source(stage)
+            brief_note = ""
+            write_paths = (
+                envelope.get("write_paths") or context.get("allowed_write_paths") or ()
+            )
+            mapped_test_paths: Sequence[str] = ()
+            if (
+                self._context_compiler is not None
+                and isinstance(source, Path)
+                and isinstance(stage, Path)
+                and source.is_dir()
+                and stage.is_dir()
+            ):
+                brief_path, brief = self._context_compiler.compile_and_stage(
+                    source, stage, context, write_paths
+                )
+                mapped_test_paths = brief.mapped_test_paths
+                brief_summary = {
+                    "brief_file": brief_path.name,
+                    "context_files": len(brief.context_files),
+                    "mapped_test_paths": list(brief.mapped_test_paths),
+                    "truncated": brief.truncated,
+                }
+                brief_note = (
+                    " Pre-compiled context brief staged at "
+                    f"{brief_path.name}: {json.dumps(brief_summary, sort_keys=True)}"
+                )
+            prompt = (
+                "Implement only this authorized task; do not commit/push/approve."
+                + brief_note
+                + "\n"
+                + json.dumps(context)
+            )
+            phase_name = "code"
+            engine.require_leadership()
+            engine.assert_engine(dispatch_id)
+            with _phase(engine, dispatch_id):
+                output, observed_image_id = engine.run_code(
+                    claim, source, plan, request, prompt, approved_image_id
+                )
+                runtime_result = self._registry.result(
+                    request, output, observed_image_id=observed_image_id
+                )
+            phase_name = "test"
+            tested_digest = workspace.source_digest(source)
+            test_targets = _select_scoped_test_targets(
+                source,
+                write_paths,
+                context.get("context_paths") or (),
+                mapped_test_paths,
+            )
+            if not test_targets:
+                raise RuntimeContractError(
+                    "no scoped test targets resolved for dispatch"
+                )
+            test_payload = json.dumps(
+                {"targets": list(test_targets)}, ensure_ascii=True
+            )
+            with _phase(engine, dispatch_id):
+                engine.run_stage(claim, source, "test", test_payload)
+            workspace.check_source_digest(source, tested_digest)
+            test_summary = (
+                f"python -m pytest -q -- {' '.join(test_targets)}: "
+                "exit 0 in credential-free network-disabled test container"
+            )
+            envelope["test_summary"] = test_summary
+            phase_name = "publish"
+            publish_input = json.dumps(envelope)
+            with _phase(engine, dispatch_id):
+                engine.run_stage(claim, stage, "publish", publish_input)
+            phase_name = "finalize"
+            result = workspace.validated_result(stage, claim, context)
+            check_deadline()
+            engine.require_leadership()
+            self._dispatch.record_runtime_evidence(
+                dispatch_id,
                 claim.task_id,
-                int(result.pr_url.rsplit("/", 1)[1]),
+                claim.input_sha,
+                request.spec.runtime,
+                runtime_result.declared_runtime_version,
+                runtime_result.observed_image_id,
+                runtime_result.telemetry,
+                tested_digest,
                 result.head_sha,
             )
-        engine.require_leadership()
-        return result.head_sha
+            engine.require_leadership()
+            handoff_request = HandoffRequest(
+                claim.task_id,
+                context["repository"],
+                context["branch"],
+                context["base_sha"],
+                result.head_sha,
+                envelope["handoff_path"],
+                test_summary + "; worker PR: " + result.pr_url,
+            )
+            with self._handoff_provider() as handoff:
+                handoff.execute(handoff_request)
+            # CI remains BLOCKED until the separate Controller re-verifies HEAD.
+            if self._require_ci_tracking and self._ci is not None:
+                engine.require_leadership()
+                self._ci.execute(
+                    claim.task_id,
+                    int(result.pr_url.rsplit("/", 1)[1]),
+                    result.head_sha,
+                )
+            engine.require_leadership()
+            return result.head_sha
+        except Exception as exc:
+            try:
+                if not hasattr(exc, "dispatch_stage"):
+                    setattr(exc, "dispatch_stage", phase_name)
+            except (AttributeError, TypeError):
+                pass
+            raise
 
     def release_engine(self, dispatch_id: str, execution: AgentExecutionResult) -> None:
         """Clear only the pin for this successful, now terminal dispatch."""

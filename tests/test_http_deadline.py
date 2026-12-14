@@ -8,7 +8,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import ANY, Mock, call
 
 import pytest
 
@@ -184,9 +184,9 @@ def test_trickle_timeout_runs_cleanup_and_blocks_dispatch(loopback):
     assert effects == ["cleanup"]
     assert all(process.poll() is not None for process in loopback.processes)
     ports.ledger.finish.assert_not_called()
-    ports.ledger.block.assert_called_once_with("dispatch")
+    ports.ledger.block.assert_called_once_with("dispatch", ANY)
     assert ports.mock_calls.index(
-        call.ledger.block("dispatch")
+        call.ledger.block("dispatch", ANY)
     ) < ports.mock_calls.index(call.leadership.release())
 
 

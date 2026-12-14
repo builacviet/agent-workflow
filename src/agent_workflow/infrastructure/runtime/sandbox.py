@@ -267,6 +267,36 @@ def docker_command(args: list[str]) -> bytes:
         raise RuntimeExecutionError(f"Docker {operation} I/O failed") from None
 
 
+def _sanitize_container_tail(raw: bytes, max_chars: int = 400) -> str:
+    if max_chars <= 0:
+        return ""
+    text = raw.decode("utf-8", errors="replace")
+    text = re.sub(
+        r"(?is)-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)",
+        "[REDACTED]",
+        text,
+    )
+    text = re.sub(r"(?is)^.*?-----END [^-]*PRIVATE KEY-----", "[REDACTED]", text)
+    text = re.sub(
+        r"(?i)\bpostgres(?:ql)?(?:\+[a-z0-9_]+)?://[^\s]+", "[REDACTED]", text
+    )
+    text = re.sub(r"(?i)\bbearer\s+[^\s,;]+", "Bearer [REDACTED]", text)
+    text = re.sub(
+        r"\b(?:sk-[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+|ya29\.[A-Za-z0-9._-]+|gh[pousr]_[A-Za-z0-9_]+)",
+        "[REDACTED]",
+        text,
+    )
+    text = re.sub(
+        r"(?i)\b[A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password)\s*[=:]\s*[^\s,;]+",
+        "[REDACTED]",
+        text,
+    )
+    text = " ".join(text.split())
+    if len(text) > max_chars:
+        return "..." + text[-(max_chars - 3) :] if max_chars > 3 else text[-max_chars:]
+    return text
+
+
 def run_container(args: list[str], prompt: str, remaining: int) -> bytes:
     # Output goes to private bounded temporary storage, never Docker logs/chat.
     with tempfile.TemporaryFile() as output:
@@ -294,9 +324,16 @@ def run_container(args: list[str], prompt: str, remaining: int) -> bytes:
                         )
             check_deadline()
             size = output.tell()
-            if process.returncode or size > 4_000_000:
+            if size > 4_000_000:
                 raise RuntimeExecutionError(
                     "coder/test container failed or output exceeded limit"
+                )
+            if process.returncode:
+                output.seek(max(0, size - 4096))
+                snippet = _sanitize_container_tail(output.read())
+                message = f"coder/test container failed (exit {process.returncode})"
+                raise RuntimeExecutionError(
+                    f"{message}: {snippet}" if snippet else message
                 )
             output.seek(0)
             return output.read()

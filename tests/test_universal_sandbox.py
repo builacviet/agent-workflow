@@ -1358,3 +1358,111 @@ def test_explicit_default_state_uses_stable_config_path(monkeypatch):
     assert (
         runtime.sandbox._fence_dir == Path.home() / ".agent-workflow" / "sandbox-fences"
     )
+
+
+def test_run_container_nonzero_exit_includes_exit_code_and_sanitized_tail(monkeypatch):
+    payload = (
+        b"Authorization: Bearer super-secret-jwt\n"
+        b"sk-testkey123456 AIzaSyFakeKey999 ya29.fake-oauth ghp_fakegithubtoken123\n"
+        b"postgresql+psycopg://user:pass@db.example/prod\n"
+        b"-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqh\n-----END PRIVATE KEY-----\n"
+        b"GEMINI_API_KEY=secret-gemini password=secret-pass\n"
+        b"fatal: pytest failed on test_demo.py\n"
+    )
+
+    class FakePopen:
+        def __init__(self, invocation, env, stdin, stdout, stderr):
+            self.returncode = 2
+            self._stdout = stdout
+
+        def communicate(self, data, timeout=None):
+            self._stdout.write(payload)
+            return b"", b""
+
+        def kill(self):
+            pass
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    monkeypatch.setattr(sandbox, "_docker_invocation", lambda args: (args, {}))
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+
+    with pytest.raises(
+        RuntimeExecutionError, match=r"coder/test container failed \(exit 2\)"
+    ) as exc_info:
+        sandbox.run_container(["docker", "run"], "prompt", 30)
+
+    message = str(exc_info.value)
+    assert "fatal: pytest failed on test_demo.py" in message
+    assert "[REDACTED]" in message
+    for secret in (
+        "super-secret-jwt",
+        "sk-testkey123456",
+        "AIzaSyFakeKey999",
+        "ya29.fake-oauth",
+        "ghp_fakegithubtoken123",
+        "user:pass@db.example",
+        "MIIEvAIBADANBgkqh",
+        "secret-gemini",
+        "secret-pass",
+    ):
+        assert secret not in message
+
+
+def test_run_container_nonzero_exit_truncates_oversized_tail(monkeypatch):
+    payload = (b"noise " * 1500) + b"TAIL_MARKER_END"
+
+    class FakePopen:
+        def __init__(self, invocation, env, stdin, stdout, stderr):
+            self.returncode = 1
+            self._stdout = stdout
+
+        def communicate(self, data, timeout=None):
+            self._stdout.write(payload)
+            return b"", b""
+
+        def kill(self):
+            pass
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    monkeypatch.setattr(sandbox, "_docker_invocation", lambda args: (args, {}))
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+
+    with pytest.raises(
+        RuntimeExecutionError, match=r"coder/test container failed \(exit 1\)"
+    ) as exc_info:
+        sandbox.run_container(["docker", "run"], "prompt", 30)
+
+    message = str(exc_info.value)
+    assert "TAIL_MARKER_END" in message
+    assert "..." in message
+    assert len(message) <= 460
+
+
+def test_run_container_output_over_limit_preserves_original_error(monkeypatch):
+    class FakePopen:
+        def __init__(self, invocation, env, stdin, stdout, stderr):
+            self.returncode = 1
+            self._stdout = stdout
+
+        def communicate(self, data, timeout=None):
+            self._stdout.write(b"a" * 4_000_001)
+            return b"", b""
+
+        def kill(self):
+            pass
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    monkeypatch.setattr(sandbox, "_docker_invocation", lambda args: (args, {}))
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+
+    with pytest.raises(
+        RuntimeExecutionError,
+        match=r"^coder/test container failed or output exceeded limit$",
+    ):
+        sandbox.run_container(["docker", "run"], "prompt", 30)

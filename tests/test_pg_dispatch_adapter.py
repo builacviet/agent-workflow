@@ -1029,3 +1029,78 @@ def test_corrupt_persisted_identity_is_not_projected(identity):
     )
     with pytest.raises(CorruptedPersistenceDataError, match="identity"):
         dispatch_ledger._project_claim(row)
+
+
+def test_block_persists_bounded_detail_with_operator_guidance(monkeypatch):
+    class FakeSession:
+        def __init__(self):
+            self.flushed = False
+            self.committed = False
+
+        def is_modified(self, _row):
+            return True
+
+        def flush(self):
+            self.flushed = True
+
+        def commit(self):
+            self.committed = True
+
+        def rollback(self):
+            pass
+
+    class FakeFactory:
+        def __init__(self, session):
+            self.session = session
+
+        @contextmanager
+        def get_scoped_session(self):
+            yield self.session
+
+    class FakeUoW:
+        def __init__(self, session):
+            self._session = session
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def commit(self):
+            self._session.commit()
+
+    monkeypatch.setattr(dispatch_ledger, "SqlAlchemyUnitOfWork", FakeUoW)
+
+    def run_block(initial_detail: str, detail: str | None) -> tuple[str, str]:
+        session = FakeSession()
+        row = SimpleNamespace(slot=1, status="RUNNING", detail=initial_detail)
+        ledger = PostgresDispatchLedger(
+            FakeFactory(session),
+            role="dev",
+            phase="code",
+            identity=DispatchIdentity(1, 2, "fixture-app", 123),
+        )
+        monkeypatch.setattr(ledger, "_locked", lambda _s, _id: row)
+        ledger.block("a" * 32, detail)
+        assert session.flushed and session.committed
+        return row.status, row.detail
+
+    status, saved = run_block("", None)
+    assert status == "BLOCKED"
+    assert saved == dispatch_ledger._BLOCKED
+
+    status, saved = run_block("", "stage=code error=RuntimeExecutionError: exit 2")
+    assert status == "BLOCKED"
+    assert saved == (
+        f"stage=code error=RuntimeExecutionError: exit 2 | {dispatch_ledger._BLOCKED}"
+    )
+
+    status, saved = run_block("", "x" * 1000)
+    assert status == "BLOCKED"
+    assert len(saved) == 500
+    assert saved.endswith(f" | {dispatch_ledger._BLOCKED}")
+
+    status, saved = run_block(dispatch_ledger._PRE_LAUNCH, "stage=prepare error=Boom")
+    assert status == "BLOCKED"
+    assert saved == dispatch_ledger._PRE_LAUNCH
