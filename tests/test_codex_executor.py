@@ -1,18 +1,27 @@
 """Offline worker execution checks with synthetic auth and a fake process only."""
 
+import io
+import json
 import subprocess
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from agent_workflow.application.exceptions import RuntimeExecutionError
-from agent_workflow.contracts.agent_runtime import AgentSpec, ExecuteAgentRequest
+from agent_workflow.contracts.agent_runtime import (
+    AgentSpec,
+    ExecuteAgentRequest,
+    encode_request,
+)
 from agent_workflow.workers.agent_runtime.composition.dependencies import (
     create_codex_execute_agent,
+    create_codex_executor,
 )
 from agent_workflow.workers.agent_runtime.infrastructure import codex_executor as module
+from agent_workflow.workers.agent_runtime.interfaces import cli as worker_cli
 
 
 @pytest.fixture
@@ -100,7 +109,21 @@ def test_failures_no_fallback_or_retry(execution, monkeypatch, failure):
         if failure == "symlink":
             target = auth / "synthetic.json"
             target.write_text("{}")
-            (auth / "auth.json").symlink_to(target)
+            try:
+                (auth / "auth.json").symlink_to(target)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != 1314:
+                    raise
+                # Keep the rejection guard covered without Windows symlink privilege.
+                (auth / "auth.json").write_text("{}")
+                original_is_symlink = Path.is_symlink
+                monkeypatch.setattr(
+                    Path,
+                    "is_symlink",
+                    lambda path: (
+                        path == auth / "auth.json" or original_is_symlink(path)
+                    ),
+                )
         if failure == "directory":
             (auth / "auth.json").mkdir()
     elif failure == "override":
@@ -232,3 +255,232 @@ def test_unexpected_oserror_logs_type_without_secret_details(execution, capsys):
     for text in (captured.err, str(error.value)):
         assert "unexpected OSError" in text
         assert "canary" not in text
+
+
+@pytest.fixture
+def review(execution, tmp_path, monkeypatch):
+    request, process, auth, home = execution
+    monkeypatch.setattr(
+        module.CodexCliExecutor, "_readonly_auth_dir", tmp_path / "absent"
+    )
+    request = replace(request, role="tl-reviewer")
+    bundle = tmp_path / "bundle.json"
+    bundle.write_text(json.dumps({"task": {"current_head_sha": request.input_sha}}))
+    verdict = {
+        "verdict": "APPROVED",
+        "summary": "All prior findings fixed.",
+        "findings": [],
+        "prior_resolutions": {"F-1": "FIXED"},
+        "blocking_count": 0,
+        "reviewed_head_sha": request.input_sha,
+    }
+
+    def run(cmd, **kwargs):
+        Path(cmd[cmd.index("--output-last-message") + 1]).write_text(
+            json.dumps(verdict), encoding="utf-8"
+        )
+        return SimpleNamespace(returncode=0)
+
+    process.side_effect = run
+    return request, process, bundle, verdict
+
+
+def test_review_factory_dispatch_and_structured_verdict(review, monkeypatch):
+    request, process, bundle, verdict = review
+    monkeypatch.setenv("WFC_REVIEW_BUNDLE", str(bundle))
+    # Reviewer admission comes from the wire request, not the coding-only model env.
+    monkeypatch.delenv("WFC_CODEX_MODEL")
+    output, errors = io.StringIO(), io.StringIO()
+    assert (
+        worker_cli._run_review(
+            stdin=io.StringIO(encode_request(request)), stdout=output, stderr=errors
+        )
+        == 0
+    )
+    assert json.loads(output.getvalue()) == verdict
+    assert errors.getvalue() == ""
+    cmd = process.call_args.args[0]
+    kwargs = process.call_args.kwargs
+    assert cmd[:2] == ["codex", "exec"]
+    assert cmd[cmd.index("--sandbox") + 1] == "read-only"
+    assert "--dangerously-bypass-approvals-and-sandbox" not in cmd
+    assert cmd[cmd.index("--model") + 1] == request.spec.model
+    assert {"--ephemeral", "--ignore-user-config", "--ignore-rules"} <= set(cmd)
+    assert cmd[-1] == "-"
+    assert kwargs["stdout"] == subprocess.DEVNULL
+    assert kwargs["stderr"] == subprocess.PIPE
+    assert kwargs["timeout"] == 10
+    assert kwargs["text"] is True and kwargs["check"] is False
+    assert not {"CODEX_API_KEY", "OPENAI_API_KEY"} & kwargs["env"].keys()
+    assert request.prompt in kwargs["input"]
+    assert "prior_resolutions" in kwargs["input"]
+    assert json.loads(bundle.read_text())["task"]["current_head_sha"] in kwargs["input"]
+    assert not Path(cmd[cmd.index("--output-last-message") + 1]).exists()
+    process.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("verdict", "APPROVE"),
+        ("summary", " "),
+        ("findings", {}),
+        ("prior_resolutions", []),
+        ("prior_resolutions", None),
+        ("blocking_count", True),
+        ("blocking_count", -1),
+        ("reviewed_head_sha", "c" * 40),
+    ],
+)
+def test_review_invalid_fields_fail_closed(review, monkeypatch, field, value):
+    request, process, bundle, verdict = review
+    verdict[field] = value
+    monkeypatch.setenv("WFC_REVIEW_BUNDLE", str(bundle))
+    output, errors = io.StringIO(), io.StringIO()
+    assert (
+        worker_cli._run_review(
+            stdin=io.StringIO(encode_request(request)), stdout=output, stderr=errors
+        )
+        == 1
+    )
+    assert output.getvalue() == ""
+    assert "invalid fields" in errors.getvalue()
+    process.assert_called_once()
+
+
+@pytest.mark.parametrize("raw", [None, "", "not-json", "[]", '"text"', "{}"])
+def test_review_missing_or_malformed_output(review, raw):
+    request, process, bundle, _ = review
+
+    def run(cmd, **kwargs):
+        if raw is not None:
+            Path(cmd[cmd.index("--output-last-message") + 1]).write_text(raw)
+        return SimpleNamespace(returncode=0)
+
+    process.side_effect = run
+    with pytest.raises(RuntimeExecutionError):
+        create_codex_executor().execute_review(request, bundle)
+    process.assert_called_once()
+
+
+@pytest.mark.parametrize("raw", ["[]", "null", "bad-json"])
+def test_review_invalid_bundle_before_process(review, raw):
+    request, process, bundle, _ = review
+    bundle.write_text(raw)
+    with pytest.raises(RuntimeExecutionError):
+        create_codex_executor().execute_review(request, bundle)
+    process.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["timeout", "nonzero", "boolean", "oserror"])
+def test_review_process_failures_no_retry_or_secret_leak(review, capsys, failure):
+    request, process, bundle, _ = review
+    if failure == "timeout":
+        process.side_effect = subprocess.TimeoutExpired(
+            ["codex", "secret-prompt-canary"], 10, stderr="Bearer secret-token-123"
+        )
+    elif failure == "oserror":
+        process.side_effect = OSError("secret-path-canary")
+    else:
+        process.side_effect = None
+        process.return_value = SimpleNamespace(
+            returncode=2 if failure == "nonzero" else False,
+            stderr="Bearer secret-token-123",
+        )
+    with pytest.raises(RuntimeExecutionError) as error:
+        create_codex_executor().execute_review(request, bundle)
+    for text in (str(error.value), capsys.readouterr().err):
+        assert "canary" not in text
+        assert "secret-token-123" not in text
+    process.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", ["auth", "expired", "limit", "bundle", "effort"])
+def test_review_preconditions_before_process(review, monkeypatch, failure):
+    request, process, bundle, _ = review
+    if failure == "auth":
+        monkeypatch.delenv("CODEX_HOME")
+    elif failure == "expired":
+        request = replace(request, deadline=100)
+    elif failure == "limit":
+        monkeypatch.setenv("WFC_RUNTIME_SECONDS", "invalid")
+    elif failure == "bundle":
+        bundle.unlink()
+    elif failure == "effort":
+        request = replace(request, spec=replace(request.spec, effort="high"))
+    with pytest.raises(RuntimeExecutionError):
+        create_codex_executor().execute_review(request, bundle)
+    process.assert_not_called()
+
+
+def test_review_uses_existing_readonly_mount_with_private_writable_home(
+    review, tmp_path, monkeypatch
+):
+    request, process, bundle, _ = review
+    mount = tmp_path / "mounted-auth"
+    mount.mkdir()
+    auth_bytes = b'{"tokens":{"access_token":"synthetic"}}'
+    (mount / "auth.json").write_bytes(auth_bytes)
+    (mount / "config.toml").write_text("untrusted configuration")
+    monkeypatch.setattr(module.CodexCliExecutor, "_readonly_auth_dir", mount)
+    monkeypatch.delenv("CODEX_HOME")
+    monkeypatch.delenv("HOME")
+    write_verdict = process.side_effect
+    homes = []
+
+    def run(cmd, **kwargs):
+        # The untrusted bundle cannot use tools to read either the source mount
+        # or the writable OAuth copy. This restriction must be CLI-enforced.
+        disabled = {
+            cmd[index + 1]
+            for index, value in enumerate(cmd[:-1])
+            if value == "--disable"
+        }
+        assert disabled == {
+            "shell_tool",
+            "unified_exec",
+            "view_image",
+            "code_mode",
+            "code_mode_host",
+            "multi_agent",
+            "apps",
+            "plugins",
+            "browser_use",
+            "computer_use",
+        }
+        overrides = {
+            cmd[index + 1] for index, value in enumerate(cmd[:-1]) if value == "-c"
+        }
+        assert 'web_search="disabled"' in overrides
+        assert 'cli_auth_credentials_store="file"' in overrides
+        assert "--ignore-user-config" in cmd
+        env = kwargs["env"]
+        home = Path(env["HOME"])
+        assert Path(kwargs["cwd"]) == home
+        codex_home = Path(env["CODEX_HOME"])
+        homes.append(home)
+        assert home.is_dir() and codex_home.parent == home
+        assert (codex_home / "auth.json").read_bytes() == auth_bytes
+        assert not (codex_home / "config.toml").exists()
+        (codex_home / "auth.json").write_text("refreshed synthetic auth")
+        return write_verdict(cmd, **kwargs)
+
+    process.side_effect = run
+    create_codex_executor().execute_review(request, bundle)
+    assert (mount / "auth.json").read_bytes() == auth_bytes
+    assert homes and not homes[0].exists()
+    process.assert_called_once()
+
+
+@pytest.mark.parametrize("target", ["directory", "file"])
+def test_review_rejects_symlink_auth_before_process(review, monkeypatch, target):
+    request, process, bundle, _ = review
+    auth_dir = Path(module.os.environ["CODEX_HOME"])
+    linked = auth_dir if target == "directory" else auth_dir / "auth.json"
+    original_is_symlink = Path.is_symlink
+    monkeypatch.setattr(
+        Path, "is_symlink", lambda path: path == linked or original_is_symlink(path)
+    )
+    with pytest.raises(RuntimeExecutionError):
+        create_codex_executor().execute_review(request, bundle)
+    process.assert_not_called()

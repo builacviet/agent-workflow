@@ -564,7 +564,9 @@ def test_worker_cli_factory_map_dispatch_and_main_stderr(
         worker_cli._run_review(
             stdin=io.StringIO(
                 encode_request(
-                    _request(runtime="codex", provider="openai", model="gpt-5.6-sol")
+                    _request(
+                        runtime="unsupported", provider="openai", model="gpt-5.6-sol"
+                    )
                 )
             ),
             stdout=io.StringIO(),
