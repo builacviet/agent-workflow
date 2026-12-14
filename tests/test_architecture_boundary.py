@@ -253,6 +253,15 @@ def test_dispatch_pass_only_launches_phases_and_receives_result(
             raise BusinessRuleError("phase failed")
         if mode == "prepare":
             (stage / "source").mkdir()
+        if mode == "test":
+            return json.dumps(
+                {
+                    "passed": True,
+                    "exit_code": 0,
+                    "tests_run": ["tests/test_fixture.py"],
+                    "compact_output": "1 passed",
+                }
+            ).encode()
         if mode == "publish":
             data = json.loads(prompt)
             assert data["app_slug"] == "fixture-app"

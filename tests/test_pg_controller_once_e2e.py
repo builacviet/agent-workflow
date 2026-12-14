@@ -647,6 +647,7 @@ def test_pg_once_runs_native_dev_stages(
     projection = GetCoderAssignmentUseCase(reader).get_coder_assignment(task_id)
     assignment = coder_assignment_response(projection["details"])
     assert worker_assignment_payload(projection["details"]) == assignment
+    assert assignment["context_paths"] == list(context_paths)
 
     factory = offline_factory
     deps = compose_postgres_controller(
@@ -896,6 +897,14 @@ def test_pg_once_runs_native_dev_stages(
             tested_digest = source_digest(source)
             if fault == "mutated_test":
                 (source / "src" / "value.txt").write_bytes(b"mutated\n")
+            return json.dumps(
+                {
+                    "passed": True,
+                    "exit_code": 0,
+                    "tests_run": ["tests/test_fixture.py"],
+                    "compact_output": "1 passed",
+                }
+            ).encode()
         return b""
 
     monkeypatch.setattr(sandbox, "_local_image", lambda image, **_: image)

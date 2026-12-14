@@ -558,4 +558,4 @@ def test_assignment_payload_preserves_authorized_context_test_paths():
     payload = worker_assignment_payload(
         replace(details, context=replace(details.context, task=task))
     )
-    assert payload["context_paths"] == ("tests/test_example.py",)
+    assert payload["context_paths"] == ["tests/test_example.py"]
