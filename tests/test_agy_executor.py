@@ -291,7 +291,9 @@ def test_agy_executor_review_copies_readonly_auth_and_validates_verdict(
         {
             **extra_envelope,
             envelope_key: (
-                f"```json\n{json.dumps(verdict_dict)}\n```" if as_string else verdict_dict
+                f"```json\n{json.dumps(verdict_dict)}\n```"
+                if as_string
+                else verdict_dict
             ),
         }
     )
