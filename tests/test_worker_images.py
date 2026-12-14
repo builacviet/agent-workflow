@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import time
+from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -260,6 +261,10 @@ def test_reject_image_and_engine_evidence(host, tmp_path, monkeypatch, fault):
 def test_fixed_cli_timeout_and_exact_command(monkeypatch, tmp_path, worker, mode):
     cli = importlib.import_module("agent_workflow.workers." + worker)
     monkeypatch.setattr(sys, "argv", ["entry", mode])
+    if worker == "agent_runtime.interfaces.cli" and mode == "test":
+        monkeypatch.setattr(
+            sys, "stdin", StringIO('{"targets":["tests/test_fixture.py"]}')
+        )
     monkeypatch.setenv("WFC_RUNTIME_SECONDS", "2401")
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     run = Mock(side_effect=subprocess.TimeoutExpired("fixed", 2401))
@@ -275,7 +280,7 @@ def test_fixed_cli_timeout_and_exact_command(monkeypatch, tmp_path, worker, mode
             mode,
         ]
     elif mode == "test":
-        assert args == ["python", "-m", "pytest", "-q"]
+        assert args == ["python", "-m", "pytest", "-q", "--", "tests/test_fixture.py"]
     else:
         assert args[:7] == [
             "codex",
