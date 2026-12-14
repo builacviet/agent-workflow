@@ -1,7 +1,7 @@
 """Deterministic guarded PostgreSQL Controller lifecycle tests."""
 
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -159,7 +159,7 @@ def test_callback_guard_stops_internal_effect_and_exception_blocks_only_while_ow
     )
     with pytest.raises(RuntimeError, match="worker failed"):
         dispatch_pass.execute({"T"})
-    deps.dispatch.block.assert_called_once_with("dispatch")
+    deps.dispatch.block.assert_called_once_with("dispatch", ANY)
     assert deps.leadership.release_calls == 1
 
 

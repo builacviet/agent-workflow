@@ -18,7 +18,9 @@ from agent_workflow.application.dispatch.ports import (
 )
 from agent_workflow.application.exceptions import (
     DispatchCleanupUnconfirmedError,
+    RuntimeAdmissionError,
     RuntimeContractError,
+    RuntimeExecutionError,
 )
 from agent_workflow.application.notifications import (
     IOwnerNotifier,
@@ -42,6 +44,14 @@ _T = TypeVar("_T")
 logger = logging.getLogger(__name__)
 
 
+_SUMMARY_ALLOWED_EXCEPTIONS = (
+    RuntimeAdmissionError,
+    RuntimeContractError,
+    RuntimeExecutionError,
+    DispatchCleanupUnconfirmedError,
+)
+
+
 def _format_block_detail(exc: BaseException) -> str | None:
     try:
         stage = getattr(exc, "dispatch_stage", "unknown")
@@ -55,6 +65,9 @@ def _format_block_detail(exc: BaseException) -> str | None:
             "unknown",
         }:
             stage = "unknown"
+        result = f"stage={stage} error={type(exc).__name__}"
+        if not isinstance(exc, _SUMMARY_ALLOWED_EXCEPTIONS):
+            return result
         raw = str(exc)
         raw = re.sub(
             r"(?is)-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)",
@@ -76,7 +89,6 @@ def _format_block_detail(exc: BaseException) -> str | None:
             raw,
         )
         summary = sanitize_notification_text(raw, max_length=280)
-        result = f"stage={stage} error={type(exc).__name__}"
         return f"{result}: {summary}" if summary else result
     except BaseException:
         return None

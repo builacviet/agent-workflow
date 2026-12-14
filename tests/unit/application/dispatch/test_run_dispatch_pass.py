@@ -10,6 +10,7 @@ from agent_workflow.application.dispatch.run_dispatch_pass import RunDispatchPas
 from agent_workflow.application.exceptions import (
     DispatchCleanupUnconfirmedError,
     RuntimeContractError,
+    RuntimeExecutionError,
 )
 from agent_workflow.budget import operation_timeout
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
@@ -134,7 +135,7 @@ def test_stale_assignment_blocks_without_worker_or_cleanup(ports, field, value):
     ports.agent_execution.release_engine.assert_not_called()
     ports.dispatch.block.assert_called_once_with(
         "pass",
-        "stage=unknown error=BusinessRuleError: assignment changed after dispatch",
+        "stage=unknown error=BusinessRuleError",
     )
     ports.leadership.release.assert_called_once()
 
@@ -184,7 +185,7 @@ def test_expired_claim_stops_before_assignment_and_releases_budget(ports):
     ports.agent_execution.release_engine.assert_not_called()
     ports.dispatch.block.assert_called_once_with(
         "pass",
-        "stage=unknown error=TimeoutError: dispatch deadline exceeded; reconciliation required",
+        "stage=unknown error=TimeoutError",
     )
     ports.leadership.release.assert_called_once()
     assert operation_timeout(10.0) == 10.0
@@ -223,7 +224,7 @@ def test_worker_deadline_allows_cleanup_and_blocks_before_release(ports, monkeyp
         call.leadership.is_held(),
         call.dispatch.block(
             "pass",
-            "stage=unknown error=TimeoutError: dispatch deadline exceeded; reconciliation required",
+            "stage=unknown error=TimeoutError",
         ),
         call.leadership.is_held(),
         call.leadership.release(),
@@ -245,7 +246,7 @@ def test_failed_worker_fences_block_and_releases(ports, lost_before_block):
         ports.dispatch.block.assert_not_called()
     else:
         ports.dispatch.block.assert_called_once_with(
-            "pass", "stage=unknown error=RuntimeError: Worker failed"
+            "pass", "stage=unknown error=RuntimeError"
         )
     ports.dispatch.finish.assert_not_called()
     ports.agent_execution.release_engine.assert_not_called()
@@ -306,7 +307,7 @@ def test_cleanup_fence_never_rewrites_committed_finish(ports, lost_before_cleanu
 
 def test_block_receives_bounded_sanitized_stage_and_error_detail(ports):
     def fail(*_):
-        err = RuntimeError(
+        err = RuntimeExecutionError(
             "Bearer topsecret-jwt sk-abc123 AIzaSySecretKey123 "
             "postgresql://u:p@db.internal/app GEMINI_API_KEY=rawsecret "
             "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY----- " + ("x" * 400)
@@ -315,14 +316,14 @@ def test_block_receives_bounded_sanitized_stage_and_error_detail(ports):
         raise err
 
     ports.agent_execution.execute.side_effect = fail
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeExecutionError):
         use_case(ports).execute({"T"})
 
     ports.dispatch.block.assert_called_once()
     dispatch_id, detail = ports.dispatch.block.call_args.args
     assert dispatch_id == "pass"
     assert isinstance(detail, str)
-    assert detail.startswith("stage=code error=RuntimeError: ")
+    assert detail.startswith("stage=code error=RuntimeExecutionError: ")
     assert len(detail) <= 350
     for leaked in (
         "topsecret-jwt",
@@ -333,6 +334,16 @@ def test_block_receives_bounded_sanitized_stage_and_error_detail(ports):
         "BEGIN PRIVATE KEY",
     ):
         assert leaked not in detail
+
+
+def test_block_omits_summary_for_non_runtime_exceptions(ports):
+    ports.agent_execution.execute.side_effect = ValueError("sensitive-payload")
+    with pytest.raises(ValueError, match="sensitive-payload"):
+        use_case(ports).execute({"T"})
+
+    ports.dispatch.block.assert_called_once_with(
+        "pass", "stage=unknown error=ValueError"
+    )
 
 
 def test_block_still_runs_when_diagnostic_formatting_fails(ports, monkeypatch):

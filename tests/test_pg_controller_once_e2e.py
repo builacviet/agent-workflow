@@ -9,7 +9,7 @@ from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock
+from unittest.mock import ANY, MagicMock, Mock
 
 import pytest
 from sqlalchemy import create_engine
@@ -924,7 +924,7 @@ def test_pg_once_runs_native_dev_stages(
             "block",
             "release",
         ]
-        events.block.assert_called_once_with(dispatch_id)
+        events.block.assert_called_once_with(dispatch_id, ANY)
         connection.begin.assert_not_called()
         session.commit.assert_not_called()
         transaction.commit.assert_not_called()
