@@ -57,7 +57,6 @@ def _fail(reason: str) -> NoReturn:
 class CodexCliExecutor:
     # Declared package version from docker/agent-runtime.Dockerfile; never observed telemetry.
     declared_runtime_version = "0.161.0"
-    _readonly_auth_dir = Path("/run/agent-auth")
 
     def execute(self, request: ExecuteAgentRequest) -> ExecuteAgentResponse:
         request.validate()
@@ -167,17 +166,13 @@ class CodexCliExecutor:
         env.pop("CODEX_API_KEY", None)
         env.pop("OPENAI_API_KEY", None)
         try:
-            auth_dir = self._readonly_auth_dir
-            if auth_dir.is_symlink():
+            try:
+                codex_home = Path(env["CODEX_HOME"])
+            except KeyError:
+                _fail("missing CODEX_HOME")
+            if not codex_home.is_absolute() or codex_home.is_symlink():
                 _fail("invalid Codex auth directory")
-            if not auth_dir.is_dir():
-                try:
-                    auth_dir = Path(env["CODEX_HOME"])
-                except KeyError:
-                    _fail("missing CODEX_HOME")
-                if auth_dir.is_symlink():
-                    _fail("invalid Codex auth directory")
-            auth = auth_dir / "auth.json"
+            auth = codex_home / "auth.json"
             if auth.is_symlink() or not auth.is_file():
                 _fail("missing device login")
             try:
@@ -206,11 +201,7 @@ class CodexCliExecutor:
             )
             with TemporaryDirectory(prefix="codex-review-") as scratch:
                 scratch_path = Path(scratch)
-                codex_home = scratch_path / ".codex"
-                codex_home.mkdir()
-                (codex_home / "auth.json").write_bytes(auth.read_bytes())
                 env["HOME"] = scratch
-                env["CODEX_HOME"] = str(codex_home)
                 output_path = scratch_path / "verdict.json"
                 result = subprocess.run(
                     [

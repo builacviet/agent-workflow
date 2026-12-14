@@ -32,6 +32,7 @@ from agent_workflow.infrastructure.review.docker_reviewer import (
     EphemeralDockerReviewExecutor,
 )
 from agent_workflow.infrastructure.runtime.registry import resolve_phase_runtime_spec
+from agent_workflow.infrastructure.runtime.worker_config import CODEX_AUTH_PURPOSE_LABEL
 
 REVIEWER_IMAGE = "sha256:" + "a" * 64
 OTHER_IMAGE = "sha256:" + "b" * 64
@@ -367,6 +368,150 @@ def test_ephemeral_docker_reviewer_mounts_ro_uses_rm_and_no_github_or_db_creds(
     wire_req = decode_request(captured["stdin"])
     assert wire_req.role == "tl-reviewer"
     assert wire_req.input_sha == "c" * 40
+
+
+@pytest.mark.parametrize(
+    ("volume_name", "inspect_failure", "expected_error"),
+    [
+        ("agent-workflow-codex-auth-reviewer-fixture", None, None),
+        ("agent-workflow-codex-auth-reviewer-fixture", "missing", "could not inspect"),
+        (
+            "agent-workflow-codex-auth-reviewer-fixture",
+            "wrong-label",
+            "metadata differs",
+        ),
+        (
+            "agent-workflow-codex-auth-reviewer-fixture",
+            "local-options",
+            "metadata differs",
+        ),
+        ("agent-workflow-reviewer-fixture", None, "approved Codex auth volume name"),
+        (None, None, "approved Codex auth volume name"),
+    ],
+)
+def test_codex_reviewer_admits_only_selected_existing_oauth_volume(
+    tmp_path: Path,
+    volume_name: str | None,
+    inspect_failure: str | None,
+    expected_error: str | None,
+):
+    bundle = tmp_path / "review_bundle.json"
+    bundle.write_text("{}", encoding="utf-8")
+    model = "gpt-6-luna"
+    agent = _agent(
+        "selected-reviewer",
+        runtime="codex",
+        provider="openai",
+        model=model,
+        effort=None,
+    )
+    coder = agent.model_copy(
+        update={"id": "coder", "credential": "coder-auth", "image": OTHER_IMAGE}
+    )
+    coder_volume = "agent-workflow-codex-auth-coder-fixture"
+    selected_credential = CredentialSettings(
+        id=agent.credential,
+        kind="agent-auth",
+        volume=volume_name,
+        env="OPENAI_API_KEY" if volume_name is None else None,
+        purpose="reviewer",
+    )
+    coder_credential = CredentialSettings(
+        id=coder.credential, kind="agent-auth", volume=coder_volume, purpose="coder"
+    )
+    endpoint = "npipe:////./pipe/reviewer-fixture"
+    calls = []
+
+    def fake_runner(cmd, **kwargs):
+        calls.append(cmd)
+        env = kwargs["env"]
+        assert {"GITHUB_TOKEN", "DATABASE_URL", "CONTROLLER_KEY_FILE"}.isdisjoint(env)
+        if cmd[1:3] == ["context", "inspect"]:
+            assert env["DOCKER_CONTEXT"] == "review-context"
+            return subprocess.CompletedProcess(cmd, 0, endpoint + "\n", "")
+        assert cmd[:3] == ["docker", "--host", endpoint]
+        assert "DOCKER_CONTEXT" not in env
+        if cmd[3:5] == ["volume", "inspect"]:
+            assert cmd[5:] == [volume_name]
+            if inspect_failure == "missing":
+                return subprocess.CompletedProcess(cmd, 1, "", "volume does not exist")
+            metadata = {
+                "Name": volume_name,
+                "Driver": "local",
+                "Labels": {
+                    CODEX_AUTH_PURPOSE_LABEL: "agy"
+                    if inspect_failure == "wrong-label"
+                    else "codex"
+                },
+                "Options": {"device": "/unexpected"}
+                if inspect_failure == "local-options"
+                else None,
+            }
+            return subprocess.CompletedProcess(cmd, 0, json.dumps([metadata]), "")
+        assert expected_error is None
+        assert cmd[3] == "run"
+        assert cmd[-2:] == [agent.image, "review"]
+        assert {
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--rm",
+        } <= set(cmd)
+        assert "/tmp:rw,nosuid,nodev,noexec,size=64m" in cmd
+        assert [
+            cmd[index + 1] for index, arg in enumerate(cmd) if arg == "--mount"
+        ] == [
+            f"type=bind,src={bundle},dst={CONTAINER_BUNDLE_PATH},readonly",
+            f"type=volume,src={volume_name},dst=/home/coder/.codex",
+        ]
+        assert [
+            cmd[index + 1].split("=")[0]
+            for index, arg in enumerate(cmd)
+            if arg == "--env"
+        ] == [
+            "WFC_REVIEW_BUNDLE",
+            "WFC_REVIEW_MODEL",
+            "WFC_RUNTIME_SECONDS",
+            "CODEX_HOME",
+        ]
+        assert "CODEX_HOME=/home/coder/.codex" in cmd
+        wire_request = decode_request(kwargs["input"])
+        assert wire_request.role == "tl-reviewer"
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            '{"verdict":"APPROVED","summary":"Reviewed","findings":[],"prior_resolutions":{}}',
+            "",
+        )
+
+    executor = EphemeralDockerReviewExecutor(
+        agents=(coder, agent),
+        credentials=(coder_credential, selected_credential),
+        runner=fake_runner,
+        environ={
+            "DOCKER_CONTEXT": "review-context",
+            "DOCKER_HOST": "npipe:////./pipe/wrong-fixture",
+            "GITHUB_TOKEN": "synthetic",
+            "DATABASE_URL": "synthetic",
+            "CONTROLLER_KEY_FILE": "/synthetic/key.pem",
+            "OPENAI_API_KEY": "synthetic",
+        },
+    )
+    request = ReviewExecutionRequest(
+        attempt_id="attempt-review-volume",
+        task_id="SH-04B-1C.1",
+        reviewed_head_sha="c" * 40,
+        review_round=1,
+        bundle_path=bundle,
+        runtime_spec=RuntimeSpec("codex", "openai", model, None, agent_id=agent.id),
+    )
+    if expected_error:
+        with pytest.raises(RuntimeAdmissionError, match=expected_error):
+            executor.execute(request)
+        assert len(calls) == (2 if inspect_failure else 1)
+    else:
+        assert executor.execute(request).verdict == "APPROVED"
+        assert len(calls) == 3
 
 
 @pytest.mark.parametrize(

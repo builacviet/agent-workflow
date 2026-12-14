@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -89,12 +90,18 @@ def _valid_host(host: object) -> bool:
     return isinstance(host, str) and _LOCAL_HOST.fullmatch(host) is not None
 
 
-def _selected_host() -> str:
-    if not os.environ.get("DOCKER_CONTEXT") and os.environ.get("DOCKER_HOST"):
-        host = os.environ["DOCKER_HOST"]
+def _selected_host(
+    *,
+    env: Mapping[str, str] | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+) -> str:
+    environ = os.environ if env is None else env
+    if not environ.get("DOCKER_CONTEXT") and environ.get("DOCKER_HOST"):
+        host = environ["DOCKER_HOST"]
     else:
         try:
-            host = subprocess.run(
+            run = subprocess.run if runner is None else runner
+            host = run(
                 [
                     "docker",
                     "context",
@@ -106,6 +113,7 @@ def _selected_host() -> str:
                 capture_output=True,
                 text=True,
                 timeout=operation_timeout(5),
+                env=env,
             ).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             raise RuntimeExecutionError(

@@ -11,6 +11,7 @@ import os
 import subprocess
 import time
 from collections.abc import Callable, Mapping
+from functools import partial
 from pathlib import Path
 
 from agent_workflow.application.exceptions import (
@@ -33,6 +34,11 @@ from agent_workflow.infrastructure.config.controller_settings import (
     AgentSettings,
     CredentialSettings,
 )
+from agent_workflow.infrastructure.runtime.docker_runtime import (
+    CODEX_HOME,
+    codex_auth_mount_args,
+)
+from agent_workflow.infrastructure.runtime.sandbox import _selected_host
 
 CONTAINER_BUNDLE_PATH = "/run/review/review_bundle.json"
 DEFAULT_REVIEW_TIMEOUT_SECONDS = 300
@@ -124,6 +130,7 @@ class EphemeralDockerReviewExecutor:
         *,
         agent: AgentSettings,
         credential: CredentialSettings | None,
+        inspect_volume: Callable[[list[str]], str] | None = None,
     ) -> list[str]:
         bundle_path = request.bundle_path
         if (
@@ -160,11 +167,18 @@ class EphemeralDockerReviewExecutor:
             f"WFC_RUNTIME_SECONDS={self._timeout_seconds}",
         ]
 
-        if credential is not None:
-            if credential.kind != "agent-auth":
+        if credential is not None and credential.kind != "agent-auth":
+            raise RuntimeAdmissionError(
+                "forbidden non-agent credential for reviewer container"
+            )
+        if agent.runtime == "codex":
+            if credential is None or inspect_volume is None:
                 raise RuntimeAdmissionError(
-                    "forbidden non-agent credential for reviewer container"
+                    "reviewer requires an inspected Codex auth volume"
                 )
+            args += codex_auth_mount_args(credential.volume, inspect_volume)
+            args += ["--env", f"CODEX_HOME={CODEX_HOME}"]
+        elif credential is not None:
             if credential.volume:
                 args += [
                     "--mount",
@@ -187,29 +201,50 @@ class EphemeralDockerReviewExecutor:
         args += [agent.image, "review"]
         return args
 
-    def _sanitized_runner_env(
-        self, credential: CredentialSettings | None
-    ) -> dict[str, str]:
-        sanitized = {
+    def _sanitized_runner_env(self) -> dict[str, str]:
+        return {
             key: value
             for key, value in self._environ.items()
             if key not in _FORBIDDEN_ENV_KEYS and not key.endswith("_KEY_FILE")
         }
-        if credential is not None and credential.env:
-            value = self._environ.get(credential.env)
-            if not isinstance(value, str) or not value:
-                raise RuntimeAdmissionError(
-                    f"missing required agent-auth credential env: {credential.env}"
-                )
-            sanitized[credential.env] = value
-        return sanitized
+
+    def _inspect_volume(
+        self, docker_prefix: list[str], env: dict[str, str], args: list[str]
+    ) -> str:
+        try:
+            completed = self._runner(
+                [*docker_prefix, *args[1:]],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=min(30, self._timeout_seconds),
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            raise RuntimeAdmissionError(
+                "could not inspect reviewer Codex auth volume"
+            ) from None
+        if completed.returncode != 0:
+            raise RuntimeAdmissionError("could not inspect reviewer Codex auth volume")
+        return completed.stdout
 
     def execute(self, request: ReviewExecutionRequest) -> ReviewVerdictPayload:
         agent, credential = _resolve_agent_and_credential(
             request.runtime_spec, self._agents, self._credentials
         )
-        cmd = self.build_docker_command(request, agent=agent, credential=credential)
-        runner_env = self._sanitized_runner_env(credential)
+        runner_env = self._sanitized_runner_env()
+        docker_prefix = ["docker"]
+        inspect_volume = None
+        if agent.runtime == "codex":
+            # Both inspection and launch must use the resolved local endpoint.
+            host = _selected_host(env=runner_env, runner=self._runner)
+            runner_env.pop("DOCKER_CONTEXT", None)
+            docker_prefix += ["--host", host]
+            inspect_volume = partial(self._inspect_volume, docker_prefix, runner_env)
+        cmd = self.build_docker_command(
+            request, agent=agent, credential=credential, inspect_volume=inspect_volume
+        )
+        cmd = [*docker_prefix, *cmd[1:]]
 
         wire_request = ExecuteAgentRequest(
             version=WIRE_VERSION,

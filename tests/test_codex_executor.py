@@ -258,11 +258,8 @@ def test_unexpected_oserror_logs_type_without_secret_details(execution, capsys):
 
 
 @pytest.fixture
-def review(execution, tmp_path, monkeypatch):
-    request, process, auth, home = execution
-    monkeypatch.setattr(
-        module.CodexCliExecutor, "_readonly_auth_dir", tmp_path / "absent"
-    )
+def review(execution, tmp_path):
+    request, process, _, _ = execution
     request = replace(request, role="tl-reviewer")
     bundle = tmp_path / "bundle.json"
     bundle.write_text(json.dumps({"task": {"current_head_sha": request.input_sha}}))
@@ -413,7 +410,7 @@ def test_review_preconditions_before_process(review, monkeypatch, failure):
     process.assert_not_called()
 
 
-def test_review_uses_existing_readonly_mount_with_private_writable_home(
+def test_review_refreshes_mounted_auth_with_private_scratch_home(
     review, tmp_path, monkeypatch
 ):
     request, process, bundle, _ = review
@@ -422,15 +419,13 @@ def test_review_uses_existing_readonly_mount_with_private_writable_home(
     auth_bytes = b'{"tokens":{"access_token":"synthetic"}}'
     (mount / "auth.json").write_bytes(auth_bytes)
     (mount / "config.toml").write_text("untrusted configuration")
-    monkeypatch.setattr(module.CodexCliExecutor, "_readonly_auth_dir", mount)
-    monkeypatch.delenv("CODEX_HOME")
+    monkeypatch.setenv("CODEX_HOME", str(mount))
     monkeypatch.delenv("HOME")
     write_verdict = process.side_effect
     homes = []
 
     def run(cmd, **kwargs):
-        # The untrusted bundle cannot use tools to read either the source mount
-        # or the writable OAuth copy. This restriction must be CLI-enforced.
+        # The untrusted bundle must have no tools that can read mounted auth.
         disabled = {
             cmd[index + 1]
             for index, value in enumerate(cmd[:-1])
@@ -459,15 +454,17 @@ def test_review_uses_existing_readonly_mount_with_private_writable_home(
         assert Path(kwargs["cwd"]) == home
         codex_home = Path(env["CODEX_HOME"])
         homes.append(home)
-        assert home.is_dir() and codex_home.parent == home
+        output_path = Path(cmd[cmd.index("--output-last-message") + 1])
+        assert home.is_dir() and output_path.parent == home
+        assert codex_home == mount and home != mount
+        assert not (home / ".codex").exists()
         assert (codex_home / "auth.json").read_bytes() == auth_bytes
-        assert not (codex_home / "config.toml").exists()
         (codex_home / "auth.json").write_text("refreshed synthetic auth")
         return write_verdict(cmd, **kwargs)
 
     process.side_effect = run
     create_codex_executor().execute_review(request, bundle)
-    assert (mount / "auth.json").read_bytes() == auth_bytes
+    assert (mount / "auth.json").read_text() == "refreshed synthetic auth"
     assert homes and not homes[0].exists()
     process.assert_called_once()
 
