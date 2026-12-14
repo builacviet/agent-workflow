@@ -353,3 +353,49 @@ def test_cli_verify_fast_plain_and_json_and_autodetect(
     assert exit_fail == 1
     out_plain = capsys.readouterr().out.strip()
     assert out_plain == "FAILED tests/test_a.py::test_x"
+
+
+def test_required_scoped_tests_fail_closed(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path)
+    calls = []
+
+    def fake_runner(
+        cmd: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    runner = PythonVerifyFastRunner(runner=fake_runner)
+    no_targets = runner.run(
+        VerificationRequest(
+            source_root=repo,
+            changed_files=(),
+            profile=VerificationProfile(
+                require_scoped_tests=True, architecture_test_path=None
+            ),
+        )
+    )
+    assert not no_targets.passed
+    assert no_targets.stage_failed == "scope"
+    missing_arch = runner.run(
+        VerificationRequest(
+            source_root=repo,
+            changed_files=(),
+            profile=VerificationProfile(
+                require_scoped_tests=True, architecture_test_path="tests/missing.py"
+            ),
+        )
+    )
+    assert not missing_arch.passed
+    excessive = runner.run(
+        VerificationRequest(
+            source_root=repo,
+            changed_files=(),
+            requested_tests=("tests/test_alpha.py", "tests/test_unrelated.py"),
+            profile=VerificationProfile(
+                require_scoped_tests=True, architecture_test_path=None, max_test_files=1
+            ),
+        )
+    )
+    assert not excessive.passed
+    assert calls == []

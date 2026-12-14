@@ -426,6 +426,16 @@ class PythonVerifyFastRunner:
             )
             if arch_test is not None:
                 selected_candidates.add(arch_test)
+            elif profile.require_scoped_tests:
+                return self._finalize_failure(
+                    stage="scope",
+                    exit_code=1,
+                    compact_output="SCOPE FAILED: required architecture test missing",
+                    max_output_chars=profile.max_output_chars,
+                    tests_run=(),
+                    scope_violations=(),
+                    protected_paths_touched=protected_touched,
+                )
 
         changed_src_stems: set[str] = set()
         for rel_path in checks.changed_files:
@@ -445,6 +455,18 @@ class PythonVerifyFastRunner:
 
         selected_candidates.update(_find_mapped_tests(resolved_root, changed_src_stems))
 
+        if profile.require_scoped_tests and (
+            not selected_candidates or len(selected_candidates) > profile.max_test_files
+        ):
+            return self._finalize_failure(
+                stage="scope",
+                exit_code=1,
+                compact_output="SCOPE FAILED: missing or excessive scoped test targets",
+                max_output_chars=profile.max_output_chars,
+                tests_run=(),
+                scope_violations=(),
+                protected_paths_touched=protected_touched,
+            )
         selected_tests = tuple(sorted(selected_candidates)[: profile.max_test_files])
         if not selected_tests:
             return VerificationResult(
