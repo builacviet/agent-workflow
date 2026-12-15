@@ -8,8 +8,12 @@ from unittest.mock import Mock
 
 import pytest
 
-from agent_workflow.application.exceptions import RuntimeContractError
-from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.application.exceptions import (
+    RuntimeAdmissionError,
+    RuntimeContractError,
+    RuntimeExecutionError,
+)
+from agent_workflow.domain.exceptions import BusinessRuleError, DomainError
 from agent_workflow.domain.workflow_identity import REPOSITORY
 from agent_workflow.workers.trusted_git import composition, main
 from agent_workflow.workers.trusted_git.application.contracts import (
@@ -396,4 +400,65 @@ def test_module_entrypoint_sanitizes_wire_errors():
     )
     assert result.returncode == 1
     assert result.stdout == b""
-    assert result.stderr.strip() == b"worker failed; operator reconciliation required"
+    assert (
+        result.stderr.strip()
+        == b"worker failed (RuntimeContractError): worker object required"
+    )
+    assert b"private synthetic payload" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("exc_factory", "expected_prefix"),
+    [
+        (
+            lambda msg: RuntimeAdmissionError(msg),
+            "worker failed (RuntimeAdmissionError): ",
+        ),
+        (
+            lambda msg: RuntimeContractError(msg),
+            "worker failed (RuntimeContractError): ",
+        ),
+        (
+            lambda msg: RuntimeExecutionError(msg),
+            "worker failed (RuntimeExecutionError): ",
+        ),
+        (lambda msg: DomainError(msg), "worker failed (DomainError): "),
+        (lambda msg: BusinessRuleError(msg), "worker failed (BusinessRuleError): "),
+    ],
+)
+def test_format_worker_error_sanitizes_and_bounds_safe_exceptions(
+    exc_factory, expected_prefix
+):
+
+    exc = exc_factory(
+        "auth failed Bearer secret_jwt_123 "
+        "token=ghp_1234567890abcdef "
+        "https://user:pass@github.com/org/repo.git "
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAK\n-----END RSA PRIVATE KEY-----\n"
+        + ("x" * 400)
+    )
+    formatted = main._format_worker_error(exc)
+    assert formatted.startswith(expected_prefix)
+    assert len(formatted) <= len(expected_prefix) + main._MAX_DIAGNOSTIC_CHARS
+    assert formatted.endswith("...")
+    assert "secret_jwt_123" not in formatted
+    assert "ghp_1234567890abcdef" not in formatted
+    assert "user:pass" not in formatted
+    assert "MIIEowIBAAK" not in formatted
+    assert "\n" not in formatted
+    assert "Bearer [REDACTED]" in formatted
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        RuntimeError("unexpected internal secret=abc123"),
+        ValueError("unexpected value"),
+        KeyError("missing_key"),
+    ],
+)
+def test_format_worker_error_uses_generic_fallback_for_unexpected_exceptions(exc):
+    assert (
+        main._format_worker_error(exc)
+        == "worker failed; operator reconciliation required"
+    )

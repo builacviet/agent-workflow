@@ -13,7 +13,11 @@ import stat
 from pathlib import Path
 
 from agent_workflow.application.dispatch.ports import DispatchClaim
-from agent_workflow.application.exceptions import RuntimeContractError
+from agent_workflow.application.exceptions import (
+    InvalidApplicationRequestError,
+    RuntimeAdmissionError,
+    RuntimeContractError,
+)
 from agent_workflow.application.runtime.ports import PublishedResult, WorkerEnvelope
 from agent_workflow.budget import check_deadline
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
@@ -25,6 +29,7 @@ from agent_workflow.infrastructure.runtime.worker_config import (
 )
 from agent_workflow.infrastructure.runtime.worker_config import (
     resolve_dynamic_task_settings,
+    safe_path,
 )
 
 GENERATED = {".pytest_cache", "__pycache__"}
@@ -109,6 +114,19 @@ class RuntimeWorkspace:
             task = self.config.tasks[task_id]
         else:
             task = resolve_dynamic_task_settings(self.config, task_id, context)
+        if type(task.handoff_path) is not str:
+            raise RuntimeContractError("unsafe handoff_path")
+        try:
+            handoff = safe_path(task.handoff_path)
+        except InvalidApplicationRequestError:
+            raise RuntimeContractError("unsafe handoff_path") from None
+        if not any(
+            handoff == prefix.rstrip("/")
+            or handoff.startswith(prefix.rstrip("/") + "/")
+            for prefix in task.write_paths
+            if prefix.rstrip("/")
+        ):
+            raise RuntimeAdmissionError("unauthorized handoff path")
         stage = Path(task.worktree) / ".runtime" / "dispatch" / claim.dispatch_id
         root = Path(task.worktree).resolve(strict=True)
         if not stage.resolve().is_relative_to(root):
