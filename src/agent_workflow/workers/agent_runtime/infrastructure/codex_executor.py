@@ -19,6 +19,9 @@ from agent_workflow.contracts.agent_runtime import (
     ExecuteAgentResponse,
 )
 
+_ALLOWED_EFFORTS: frozenset[str | None] = frozenset(
+    (None, "low", "medium", "high", "xhigh")
+)
 _MAX_STDERR_CHARS = 500
 _SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1[REDACTED]"),
@@ -63,7 +66,7 @@ class CodexCliExecutor:
         if (
             request.spec.runtime != "codex"
             or request.spec.provider != "openai"
-            or request.spec.effort is not None
+            or request.spec.effort not in _ALLOWED_EFFORTS
         ):
             raise RuntimeExecutionError("unsupported Codex selection")
         env = dict(os.environ)
@@ -71,6 +74,8 @@ class CodexCliExecutor:
         env.pop("OPENAI_API_KEY", None)
         if env.get("WFC_CODEX_MODEL") != request.spec.model:
             raise RuntimeExecutionError("Codex model differs from admitted plan")
+        if env.get("WFC_PLUGIN_EFFORT") != request.spec.effort:
+            raise RuntimeExecutionError("Codex effort differs from admitted plan")
         try:
             try:
                 home, codex_home = Path(env["HOME"]), Path(env["CODEX_HOME"])
@@ -88,21 +93,24 @@ class CodexCliExecutor:
                 _fail("expired deadline")
             home.mkdir(parents=True, exist_ok=True)
             codex_home.mkdir(parents=True, exist_ok=True)
+            cmd = [
+                "codex",
+                "exec",
+                "-c",
+                'cli_auth_credentials_store="file"',
+                "--ephemeral",
+                "--ignore-user-config",
+                "--ignore-rules",
+                "--skip-git-repo-check",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--model",
+                request.spec.model,
+            ]
+            if request.spec.effort is not None:
+                cmd.extend(["-c", f'model_reasoning_effort="{request.spec.effort}"'])
+            cmd.append("-")
             result = subprocess.run(
-                [
-                    "codex",
-                    "exec",
-                    "-c",
-                    'cli_auth_credentials_store="file"',
-                    "--ephemeral",
-                    "--ignore-user-config",
-                    "--ignore-rules",
-                    "--skip-git-repo-check",
-                    "--dangerously-bypass-approvals-and-sandbox",
-                    "--model",
-                    request.spec.model,
-                    "-",
-                ],
+                cmd,
                 input=request.prompt,
                 text=True,
                 env=env,
@@ -146,7 +154,7 @@ class CodexCliExecutor:
         if (
             request.spec.runtime != "codex"
             or request.spec.provider != "openai"
-            or request.spec.effort is not None
+            or request.spec.effort not in _ALLOWED_EFFORTS
         ):
             raise RuntimeExecutionError("unsupported Codex selection")
         if (
@@ -203,48 +211,51 @@ class CodexCliExecutor:
                 scratch_path = Path(scratch)
                 env["HOME"] = scratch
                 output_path = scratch_path / "verdict.json"
+                cmd = [
+                    "codex",
+                    "exec",
+                    "-c",
+                    'cli_auth_credentials_store="file"',
+                    "--ephemeral",
+                    "--ignore-user-config",
+                    "--ignore-rules",
+                    "--skip-git-repo-check",
+                    "--sandbox",
+                    "read-only",
+                    # Read-only sandboxing still permits credential reads. Remove
+                    # command, local-reader and indirect tool surfaces for review.
+                    "--disable",
+                    "shell_tool",
+                    "--disable",
+                    "unified_exec",
+                    "--disable",
+                    "view_image",
+                    "--disable",
+                    "code_mode",
+                    "--disable",
+                    "code_mode_host",
+                    "--disable",
+                    "multi_agent",
+                    "--disable",
+                    "apps",
+                    "--disable",
+                    "plugins",
+                    "--disable",
+                    "browser_use",
+                    "--disable",
+                    "computer_use",
+                    "-c",
+                    'web_search="disabled"',
+                    "--model",
+                    request.spec.model,
+                ]
+                if request.spec.effort is not None:
+                    cmd.extend(
+                        ["-c", f'model_reasoning_effort="{request.spec.effort}"']
+                    )
+                cmd.extend(["--output-last-message", str(output_path), "-"])
                 result = subprocess.run(
-                    [
-                        "codex",
-                        "exec",
-                        "-c",
-                        'cli_auth_credentials_store="file"',
-                        "--ephemeral",
-                        "--ignore-user-config",
-                        "--ignore-rules",
-                        "--skip-git-repo-check",
-                        "--sandbox",
-                        "read-only",
-                        # Read-only sandboxing still permits credential reads. Remove
-                        # command, local-reader and indirect tool surfaces for review.
-                        "--disable",
-                        "shell_tool",
-                        "--disable",
-                        "unified_exec",
-                        "--disable",
-                        "view_image",
-                        "--disable",
-                        "code_mode",
-                        "--disable",
-                        "code_mode_host",
-                        "--disable",
-                        "multi_agent",
-                        "--disable",
-                        "apps",
-                        "--disable",
-                        "plugins",
-                        "--disable",
-                        "browser_use",
-                        "--disable",
-                        "computer_use",
-                        "-c",
-                        'web_search="disabled"',
-                        "--model",
-                        request.spec.model,
-                        "--output-last-message",
-                        str(output_path),
-                        "-",
-                    ],
+                    cmd,
                     input=review_prompt,
                     cwd=scratch,
                     text=True,

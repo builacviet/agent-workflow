@@ -258,6 +258,8 @@ class RuntimeRegistry:
         # Custom adapters may supply only explicitly approved nonsecret literals.
         if type(plugin) is CodexCLIPlugin:
             approved = {("WFC_CODEX_MODEL", request.spec.model)}
+            if request.spec.effort is not None:
+                approved.add(("WFC_PLUGIN_EFFORT", request.spec.effort))
         else:
             approved = manifest.approved_plan_values
         if any(pair not in approved for pair in plan.env):
