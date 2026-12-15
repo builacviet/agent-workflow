@@ -278,6 +278,8 @@ def test_dispatch_pass_only_launches_phases_and_receives_result(
                     "https://github.com/builacviet/techlead-review-poc/pull/7"
                 )
             (stage / "result.json").write_text(json.dumps(result))
+        if mode == "code":
+            (stage / "tests" / "test_fixture.py").write_bytes(b"updated\n")
         if mode == "code" and failure != "receipt":
             from agent_workflow.contracts.agent_runtime import (
                 ExecuteAgentResponse,
@@ -306,6 +308,9 @@ def test_dispatch_pass_only_launches_phases_and_receives_result(
         assert invocation["approved_image_id"] == FAKE_IMAGE_ID
         assert invocation["command"] == ("fake-exec", "fixture-model", "medium")
         assert invocation["env"] == ()
+        (invocation["workspace"] / "tests" / "test_fixture.py").write_bytes(
+            b"updated\n"
+        )
         calls.append("code")
         return SandboxRunResult(output=b"fixture", image_id=FAKE_IMAGE_ID)
 
