@@ -39,7 +39,14 @@ from agent_workflow.infrastructure.database.session_factory import PostgresFacto
 from agent_workflow.infrastructure.database.unit_of_work import SqlAlchemyUnitOfWork
 
 _PRE_LAUNCH = "PRE_LAUNCH"
+_PRE_LAUNCH_PREFIX = f"{_PRE_LAUNCH} | "
 _BLOCKED = "Operator reconciliation required; do not retry automatically"
+
+
+def _is_pre_launch_detail(detail: object) -> bool:
+    return detail == _PRE_LAUNCH or (
+        isinstance(detail, str) and detail.startswith(_PRE_LAUNCH_PREFIX)
+    )
 
 
 def _project_claim(row: AgentDispatch) -> DispatchClaim:
@@ -250,7 +257,12 @@ class PostgresDispatchLedger:
                             AgentDispatch.role == self.role,
                             AgentDispatch.phase == self.phase,
                             AgentDispatch.slot == 1,
-                            AgentDispatch.detail == _PRE_LAUNCH,
+                            or_(
+                                AgentDispatch.detail == _PRE_LAUNCH,
+                                AgentDispatch.detail.startswith(
+                                    _PRE_LAUNCH_PREFIX, autoescape=True
+                                ),
+                            ),
                         )
                     ).first()
                     is not None
@@ -268,7 +280,7 @@ class PostgresDispatchLedger:
             SqlAlchemyUnitOfWork(session) as unit,
         ):
             row = self._locked(session, dispatch_id)
-            if row is not None and row.slot == 1 and row.detail == _PRE_LAUNCH:
+            if row is not None and row.slot == 1 and _is_pre_launch_detail(row.detail):
                 if row.status != DispatchStatus.ACTIVE.value:
                     raise BusinessRuleError(
                         "could not retire dispatch pre-launch evidence"
@@ -379,15 +391,18 @@ class PostgresDispatchLedger:
             row = self._locked(session, dispatch_id)
             if row is not None and row.slot == 1:
                 row.status = DispatchStatus.BLOCKED.value
-                if row.detail != _PRE_LAUNCH:
-                    cleaned = (
-                        " ".join(detail.split()) if isinstance(detail, str) else ""
-                    )
+                cleaned = " ".join(detail.split()) if isinstance(detail, str) else ""
+                if _is_pre_launch_detail(row.detail):
                     if cleaned:
-                        max_detail = 500 - len(_BLOCKED) - 3
-                        row.detail = f"{cleaned[:max_detail]} | {_BLOCKED}"
-                    else:
-                        row.detail = _BLOCKED
+                        max_detail = 500 - len(_PRE_LAUNCH_PREFIX) - len(_BLOCKED) - 3
+                        row.detail = (
+                            f"{_PRE_LAUNCH_PREFIX}{cleaned[:max_detail]} | {_BLOCKED}"
+                        )
+                elif cleaned:
+                    max_detail = 500 - len(_BLOCKED) - 3
+                    row.detail = f"{cleaned[:max_detail]} | {_BLOCKED}"
+                else:
+                    row.detail = _BLOCKED
                 if session.is_modified(row):
                     session.flush()
                     unit.commit()
@@ -402,7 +417,7 @@ class PostgresDispatchLedger:
             if row is None or row.slot != 1:
                 raise BusinessRuleError("unknown active dispatch")
             row.status, row.slot = DispatchStatus.ACKNOWLEDGED.value, None
-            if row.detail == _PRE_LAUNCH:
+            if _is_pre_launch_detail(row.detail):
                 row.detail = ""
             session.flush()
             unit.commit()

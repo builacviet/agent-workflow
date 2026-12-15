@@ -65,6 +65,7 @@ from agent_workflow.infrastructure.runtime.worker_config import (
 from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
 
 CODEX_HOME = "/home/coder/.codex"
+_IMAGE_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 def _codex_expected_plan(model: str, _effort: str | None) -> RuntimePlan:
@@ -252,10 +253,23 @@ class DockerRuntime:
         check_deadline()
 
     def validate_image(self, approved_image_id: str | None) -> None:
-        _, runtime_image = validate_image_ids(self.config)
+        trusted_image, runtime_image = validate_image_ids(self.config)
         if self.config.runtime in _BUILTIN_RUNTIMES:
-            if approved_image_id != runtime_image:
-                raise RuntimeAdmissionError("built-in image differs from approved pin")
+            if approved_image_id == runtime_image:
+                return
+            if (
+                isinstance(approved_image_id, str)
+                and _IMAGE_DIGEST_RE.fullmatch(approved_image_id) is not None
+                and approved_image_id != trusted_image
+                and any(
+                    agent.enabled
+                    and agent.runtime in _BUILTIN_RUNTIMES
+                    and agent.image == approved_image_id
+                    for agent in self._allowed_agents
+                )
+            ):
+                return
+            raise RuntimeAdmissionError("built-in image differs from approved pin")
         elif approved_image_id is None or not self._fixture_runtime_image:
             raise RuntimeAdmissionError(
                 "explicit sandbox image required for runtime plugin"

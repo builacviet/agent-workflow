@@ -1101,6 +1101,114 @@ def test_block_persists_bounded_detail_with_operator_guidance(monkeypatch):
     assert len(saved) == 500
     assert saved.endswith(f" | {dispatch_ledger._BLOCKED}")
 
-    status, saved = run_block(dispatch_ledger._PRE_LAUNCH, "stage=prepare error=Boom")
+    status, saved = run_block(dispatch_ledger._PRE_LAUNCH, None)
     assert status == "BLOCKED"
     assert saved == dispatch_ledger._PRE_LAUNCH
+
+    status, saved = run_block(dispatch_ledger._PRE_LAUNCH, "stage=prepare error=Boom")
+    assert status == "BLOCKED"
+    assert saved == (
+        f"{dispatch_ledger._PRE_LAUNCH} | stage=prepare error=Boom | {dispatch_ledger._BLOCKED}"
+    )
+
+    status, saved = run_block(dispatch_ledger._PRE_LAUNCH, "x" * 1000)
+    assert status == "BLOCKED"
+    assert len(saved) == 500
+    assert saved.startswith(f"{dispatch_ledger._PRE_LAUNCH} | ")
+    assert saved.endswith(f" | {dispatch_ledger._BLOCKED}")
+
+    existing_pre_launch_diag = (
+        f"{dispatch_ledger._PRE_LAUNCH} | first error | {dispatch_ledger._BLOCKED}"
+    )
+    status, saved = run_block(existing_pre_launch_diag, None)
+    assert status == "BLOCKED"
+    assert saved == existing_pre_launch_diag
+
+    status, saved = run_block(existing_pre_launch_diag, "second error")
+    assert status == "BLOCKED"
+    assert saved == (
+        f"{dispatch_ledger._PRE_LAUNCH} | second error | {dispatch_ledger._BLOCKED}"
+    )
+
+
+def test_pre_launch_helpers_recognize_exact_and_prefixed_details(monkeypatch):
+    from types import SimpleNamespace
+
+    assert dispatch_ledger._is_pre_launch_detail("PRE_LAUNCH")
+    assert dispatch_ledger._is_pre_launch_detail(
+        f"PRE_LAUNCH | stage=prepare | {dispatch_ledger._BLOCKED}"
+    )
+    assert not dispatch_ledger._is_pre_launch_detail("PRE_LAUNCH_OTHER")
+    assert not dispatch_ledger._is_pre_launch_detail("")
+    assert not dispatch_ledger._is_pre_launch_detail(None)
+
+    class FakeSession:
+        def __init__(self):
+            self.flushed = False
+            self.committed = False
+
+        def flush(self):
+            self.flushed = True
+
+        def commit(self):
+            self.committed = True
+
+        def rollback(self):
+            pass
+
+    class FakeFactory:
+        def __init__(self, session):
+            self.session = session
+
+        @contextmanager
+        def get_scoped_session(self):
+            yield self.session
+
+    class FakeUoW:
+        def __init__(self, session):
+            self._session = session
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def commit(self):
+            self._session.commit()
+
+    monkeypatch.setattr(dispatch_ledger, "SqlAlchemyUnitOfWork", FakeUoW)
+
+    prefixed = f"PRE_LAUNCH | stage=prepare | {dispatch_ledger._BLOCKED}"
+    session = FakeSession()
+    row = SimpleNamespace(slot=1, status="BLOCKED", detail=prefixed)
+    ledger = PostgresDispatchLedger(
+        FakeFactory(session),
+        role="dev",
+        phase="code",
+        identity=DispatchIdentity(1, 2, "fixture-app", 123),
+    )
+    monkeypatch.setattr(ledger, "_locked", lambda _s, _id: row)
+    with pytest.raises(BusinessRuleError, match="retire dispatch pre-launch"):
+        ledger.retire_pre_launch("a" * 32)
+    assert not session.committed
+
+    row.status = "ACTIVE"
+    ledger.retire_pre_launch("a" * 32)
+    assert row.detail == ""
+    assert session.committed
+
+    ack_session = FakeSession()
+    ack_row = SimpleNamespace(slot=1, status="BLOCKED", detail=prefixed)
+    ack_ledger = PostgresDispatchLedger(
+        FakeFactory(ack_session),
+        role="dev",
+        phase="code",
+        identity=DispatchIdentity(1, 2, "fixture-app", 123),
+    )
+    monkeypatch.setattr(ack_ledger, "_locked", lambda _s, _id: ack_row)
+    ack_ledger.acknowledge("a" * 32)
+    assert ack_row.status == "ACKNOWLEDGED"
+    assert ack_row.slot is None
+    assert ack_row.detail == ""
+    assert ack_session.committed

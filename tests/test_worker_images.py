@@ -144,6 +144,7 @@ def test_registry_requires_builtin_pin_and_composition_injects_it():
 @pytest.fixture
 def host(tmp_path, monkeypatch):
     manager = sandbox.SandboxManager(tmp_path / "fences")
+    monkeypatch.setattr(docker_runtime, "validate_sandbox_state_dir", lambda path: path)
     monkeypatch.setattr(manager, "recovery_engine", lambda _: ("synthetic", "daemon"))
     monkeypatch.setattr(docker_runtime, "_assert_selected_host", lambda _: None)
     monkeypatch.setattr(docker_runtime, "_assert_daemon", lambda _: None)
@@ -696,3 +697,102 @@ def test_code_rejects_invalid_selected_agent_before_launch(
         "inspect",
         default_runtime.config.codex_auth_volume,
     ]
+
+
+def test_validate_image_allows_enabled_builtin_agent_pins_and_fails_closed(
+    host, coder_catalog
+):
+    default_runtime, _, _, _, _ = host
+    (alpha, beta), credentials = coder_catalog
+    agy_pin = "sha256:" + "3" * 64
+    gemini_pin = "sha256:" + "4" * 64
+    disabled_pin = "sha256:" + "5" * 64
+    custom_pin = "sha256:" + "6" * 64
+    agents = (
+        alpha.model_copy(
+            update={"runtime": "agy", "provider": "google", "image": agy_pin}
+        ),
+        beta.model_copy(
+            update={"runtime": "gemini", "provider": "google", "image": gemini_pin}
+        ),
+        alpha.model_copy(
+            update={
+                "id": "disabled-agy",
+                "runtime": "agy",
+                "provider": "google",
+                "image": disabled_pin,
+                "enabled": False,
+            }
+        ),
+        alpha.model_copy(
+            update={
+                "id": "custom-agent",
+                "runtime": "custom",
+                "provider": "custom",
+                "image": custom_pin,
+            }
+        ),
+        alpha.model_copy(
+            update={
+                "id": "trusted-collision",
+                "runtime": "agy",
+                "provider": "google",
+                "image": TRUSTED,
+            }
+        ),
+        AgentSettings.model_construct(
+            id="invalid-digest",
+            identity_ref="fixture-app",
+            runtime="agy",
+            provider="google",
+            model="gpt-6-luna",
+            enabled=True,
+            image="tag:latest",
+            credential=alpha.credential,
+        ),
+    )
+    runtime = docker_runtime.DockerRuntime(
+        default_runtime.config,
+        dispatch=default_runtime.dispatch,
+        leadership_guard=lambda: True,
+        sandbox=default_runtime.sandbox,
+        allowed_agents=agents,
+        credentials=credentials,
+    )
+
+    runtime.validate_image(RUNTIME)
+    runtime.validate_image(agy_pin)
+    runtime.validate_image(gemini_pin)
+
+    for rejected in (
+        None,
+        "",
+        "tag:latest",
+        "sha256:" + "A" * 64,
+        TRUSTED,
+        disabled_pin,
+        custom_pin,
+        "sha256:" + "7" * 64,
+    ):
+        with pytest.raises(
+            RuntimeAdmissionError, match="built-in image differs from approved pin"
+        ):
+            runtime.validate_image(rejected)
+
+
+def test_host_fixture_bypasses_sandbox_state_dir_fs_check(
+    tmp_path, monkeypatch, request
+):
+    from agent_workflow import sandbox_state_paths
+
+    monkeypatch.setattr(
+        sandbox_state_paths,
+        "validate_sandbox_state_dir",
+        Mock(
+            side_effect=ValueError(
+                "WFC_SANDBOX_STATE_DIR must be a safe, durable local directory"
+            )
+        ),
+    )
+    runtime, _, _, _, _ = request.getfixturevalue("host")
+    assert runtime.sandbox._fence_dir == tmp_path / "fences"
