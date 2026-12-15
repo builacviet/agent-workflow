@@ -109,6 +109,7 @@ class FakeRuntime:
         self.calls = calls
         self.fail_at = fail_at
         self.payloads = {}
+        self._code_completed = False
 
     def _call(self, name: str) -> None:
         self.calls.append(name)
@@ -140,6 +141,8 @@ class FakeRuntime:
 
     def run_code(self, claim, source, plan, request, prompt, approved_image_id):
         self._call("code")
+        self.payloads["code"] = prompt
+        self._code_completed = True
         assert request.dispatch_id == claim.dispatch_id
         assert request.input_sha == claim.input_sha
         if request.spec.runtime == "codex":
@@ -167,8 +170,8 @@ class FakeRuntime:
         return b"", None
 
     def source_digest(self, source):
-        self._call("digest")
-        return "d" * 64
+        self._call("digest" if self._code_completed else "before_digest")
+        return "d" * 64 if self._code_completed else "b" * 64
 
     def check_source_digest(self, source, expected):
         self._call("verify_digest")
@@ -245,6 +248,7 @@ def test_stage_order_and_injected_evidence_ci():
         "stop",
         "source",
         "engine",
+        "before_digest",
         "code",
         "stop",
         "digest",
@@ -590,3 +594,38 @@ def test_execute_phases_attaches_dispatch_stage_preserving_exception_type(
     with pytest.raises(RuntimeError, match=f"uncertain {fail_at}") as exc_info:
         run(runtime)
     assert getattr(exc_info.value, "dispatch_stage", None) == expected_stage
+
+
+def test_agent_execution_code_prompt_isolated_worker_header():
+    calls = []
+    fake = FakeRuntime(calls)
+    runtime = make_service(fake, FakeDispatch(calls), require_ci_tracking=False)
+    assert run(runtime) == HEAD
+    header, payload = fake.payloads["code"].split("\n", 1)
+    assert "isolated worker container without .git" in header
+    assert "follow only the JSON task payload" in header
+    assert "AGENTS.md" in header
+    assert "allowed_write_paths" in header
+    assert (
+        "tests, commit, and Draft PR are handled separately by the Controller" in header
+    )
+    assert json.loads(payload)["task_id"] == "TASK"
+
+
+def test_agent_execution_rejects_no_source_changes_at_code_stage():
+    calls = []
+
+    class NoChangeRuntime(FakeRuntime):
+        def source_digest(self, source):
+            self._call("digest")
+            return "b" * 64
+
+    fake = NoChangeRuntime(calls)
+    runtime = make_service(fake, FakeDispatch(calls), require_ci_tracking=False)
+    with pytest.raises(
+        RuntimeContractError, match="coder completed without source changes"
+    ) as exc_info:
+        run(runtime)
+    assert getattr(exc_info.value, "dispatch_stage", None) == "code"
+    assert "test" not in calls
+    assert "publish" not in calls
