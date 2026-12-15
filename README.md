@@ -6,7 +6,7 @@ Agent Workflow is an approval-gated AI software-development workflow engine. Its
 
 | Context | Purpose |
 | --- | --- |
-| Manual DEVELOPMENT | The human Owner and ChatGPT Tech Lead develop this repository with Codex Coder. Notion holds approved task contracts; GitHub holds code, CI and review evidence. The Commander is an optional manual execution route. Follow [AGENTS.md](AGENTS.md) and the assigned development role. |
+| Manual DEVELOPMENT | The human Owner and ChatGPT Tech Lead develop this repository with Codex Coder. PostgreSQL Task DB (via Auth0 CIMD MCP) holds approved task contracts; GitHub holds code, CI and review evidence. The Commander is an optional manual execution route. Follow [AGENTS.md](AGENTS.md) and the assigned development role. |
 | Agent Workflow product | The workflow engine owns task, dispatch, CI and review state. Controller/Worker execute authorized stages; product agent roles, provider routing, planning/QC and human gates follow the separate [V1 product scope](docs/v1-scope-and-gates.md). Notion and Commander are not mandatory product dependencies. Target behavior is not proof of implementation or deployment. |
 
 ## Current source and direction
@@ -21,7 +21,7 @@ Agent Workflow is an approval-gated AI software-development workflow engine. Its
 
 ## Start here
 
-For a new DEVELOPMENT agent: read [AGENTS.md](AGENTS.md) first to establish authority and role, then this overview, the assigned role and its mandatory technical references. Do not preload the entire [documentation catalog](docs/INDEX.md). Current task authorization lives in Notion; do not infer task or write rights from README.
+For a new DEVELOPMENT agent: read [AGENTS.md](AGENTS.md) first to establish authority and role, then this overview, the assigned role and its mandatory technical references. Do not preload the entire [documentation catalog](docs/INDEX.md). Current task authorization lives in PostgreSQL Task DB; do not infer task or write rights from README.
 
 ## Development and verification
 
