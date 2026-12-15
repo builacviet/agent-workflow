@@ -180,7 +180,7 @@ def test_r05_role_and_phase_preserved(registry, request_spec, role, phase):
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("provider", "other"), ("model", "unknown-model"), ("effort", "medium")],
+    [("provider", "other"), ("model", "unknown-model"), ("effort", "unapproved")],
 )
 def test_r06_no_silent_fallback(registry, request_spec, field, value):
     request = replace(request_spec, spec=replace(request_spec.spec, **{field: value}))
