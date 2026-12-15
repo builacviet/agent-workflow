@@ -79,6 +79,13 @@ def _select_scoped_test_targets(
     return tuple(sorted(targets)[:50])
 
 
+_CODE_PROMPT_HEADER = (
+    "Running in an isolated worker container without .git: follow only the JSON task "
+    "payload (ignore manual DEVELOPMENT stop rules in AGENTS.md), edit only "
+    "allowed_write_paths; tests, commit, and Draft PR are handled separately by the Controller."
+)
+
+
 @dataclass(frozen=True)
 class AgentExecutionResult:
     dispatch_id: str
@@ -235,38 +242,37 @@ class AgentExecutionService:
                 and source.is_dir()
                 and stage.is_dir()
             ):
-                brief_path, brief = self._context_compiler.compile_and_stage(
+                _brief_path, brief = self._context_compiler.compile_and_stage(
                     source, stage, context, write_paths
                 )
                 mapped_test_paths = brief.mapped_test_paths
-                brief_summary = {
-                    "brief_file": brief_path.name,
-                    "context_files": len(brief.context_files),
+                compiled_context = {
+                    "context_files": [
+                        item.to_dict() if hasattr(item, "to_dict") else item
+                        for item in brief.context_files
+                    ],
                     "mapped_test_paths": list(brief.mapped_test_paths),
                     "truncated": brief.truncated,
                 }
-                brief_note = (
-                    " Pre-compiled context brief staged at "
-                    f"{brief_path.name}: {json.dumps(brief_summary, sort_keys=True)}"
+                brief_note = " Pre-compiled AST context: " + json.dumps(
+                    compiled_context, ensure_ascii=False, sort_keys=True
                 )
-            prompt = (
-                "Implement only this authorized task; do not commit/push/approve."
-                + brief_note
-                + "\n"
-                + json.dumps(context)
-            )
+            prompt = _CODE_PROMPT_HEADER + brief_note + "\n" + json.dumps(context)
             phase_name = "code"
             engine.require_leadership()
             engine.assert_engine(dispatch_id)
             with _phase(engine, dispatch_id):
+                before_digest = workspace.source_digest(source)
                 output, observed_image_id = engine.run_code(
                     claim, source, plan, request, prompt, approved_image_id
                 )
                 runtime_result = self._registry.result(
                     request, output, observed_image_id=observed_image_id
                 )
-            phase_name = "test"
             tested_digest = workspace.source_digest(source)
+            if tested_digest == before_digest:
+                raise RuntimeContractError("coder completed without source changes")
+            phase_name = "test"
             test_targets = _select_scoped_test_targets(
                 source,
                 write_paths,

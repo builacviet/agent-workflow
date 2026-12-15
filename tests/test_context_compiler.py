@@ -369,7 +369,7 @@ def test_agent_execution_service_optional_context_compiler_wiring(
             return source_dir
 
         def source_digest(self, source: Path) -> str:
-            return "d" * 64
+            return "d" * 64 if "code" in events else "b" * 64
 
         def check_source_digest(self, source: Path, expected: str) -> None:
             pass
@@ -470,14 +470,17 @@ def test_agent_execution_service_optional_context_compiler_wiring(
             context_compiler=compiler,
         )
 
-    # 1. Default None keeps prompt backward-compatible and writes no worker_brief.json.
+    # 1. Default None keeps prompt without compiled AST context and writes no worker_brief.json.
+    events.clear()
     make_service(None).execute(claim, assignment_input, lambda: None)
     assert not (stage_dir / "worker_brief.json").exists()
-    assert captured_prompts[-1].startswith(
-        "Implement only this authorized task; do not commit/push/approve.\n{"
-    )
+    none_header, none_payload = captured_prompts[-1].split("\n", 1)
+    assert "isolated worker container without .git" in none_header
+    assert "allowed_write_paths" in none_header
+    assert "Pre-compiled AST context" not in none_header
+    assert none_payload.startswith("{")
 
-    # 2. Provided compiler runs after prepare and before code, staging worker_brief.json.
+    # 2. Provided compiler runs after prepare and before code, embedding AST fields directly.
     events.clear()
 
     class RecordingCompiler:
@@ -492,11 +495,21 @@ def test_agent_execution_service_optional_context_compiler_wiring(
     assert events[:3] == ["stage:prepare", "compile_brief", "code"]
     assert (stage_dir / "worker_brief.json").is_file()
     header, json_payload = captured_prompts[-1].split("\n", 1)
-    assert "worker_brief.json" in header
+    assert "worker_brief.json" not in header
+    assert "Pre-compiled AST context: " in header
     assert "\n" not in header
+    compiled_context = json.loads(header.split("Pre-compiled AST context: ", 1)[1])
+    assert set(compiled_context) == {"context_files", "mapped_test_paths", "truncated"}
+    assert compiled_context["mapped_test_paths"] == ["tests/test_mod.py"]
+    assert compiled_context["truncated"] is False
+    assert len(compiled_context["context_files"]) >= 1
+    assert compiled_context["context_files"][0]["path"] == "src/pkg/mod.py"
+    assert compiled_context["context_files"][0]["symbols"][0]["name"] == "ping"
     assert json.loads(json_payload)["task_id"] == "SH-03-1"
 
     # 2b. Minimal fake envelope without write_paths falls back safely without KeyError.
+    events.clear()
+
     class MinimalEnvelopeWorkspace(FakeWorkspace):
         def prepare_stage(self, claim: DispatchClaim, context: dict):
             return stage_dir, {"handoff_path": ".runtime/handoff.json"}  # type: ignore[return-value]
