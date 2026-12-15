@@ -68,8 +68,11 @@ CODEX_HOME = "/home/coder/.codex"
 _IMAGE_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 
 
-def _codex_expected_plan(model: str, _effort: str | None) -> RuntimePlan:
-    return RuntimePlan(("code",), (("WFC_CODEX_MODEL", model),))
+def _codex_expected_plan(model: str, effort: str | None) -> RuntimePlan:
+    env_pairs: list[tuple[str, str]] = [("WFC_CODEX_MODEL", model)]
+    if effort is not None:
+        env_pairs.append(("WFC_PLUGIN_EFFORT", effort))
+    return RuntimePlan(("code",), tuple(env_pairs))
 
 
 def _gemini_expected_plan(model: str, _effort: str | None) -> RuntimePlan:

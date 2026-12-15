@@ -315,7 +315,7 @@ def test_unsafe_config_before_resources(config, monkeypatch, unsafe):
     elif unsafe == "provider":
         config["provider"] = "unapproved"
     elif unsafe == "effort":
-        config["effort"] = "medium"
+        config["effort"] = "unapproved"
     with pytest.raises(InvalidApplicationRequestError):
         run_dispatch(
             config,

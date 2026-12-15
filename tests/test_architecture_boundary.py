@@ -208,7 +208,9 @@ def test_dispatch_pass_only_launches_phases_and_receives_result(
     if failure == "unsupported model":
         model = "unapproved-model"
     effort = (
-        "medium" if runtime_name == "fake" or failure == "unsupported effort" else None
+        "medium"
+        if runtime_name == "fake"
+        else ("unapproved" if failure == "unsupported effort" else None)
     )
     ledger = BoundaryLedger(service)
     runtime, execution = injected_runtime(

@@ -796,3 +796,71 @@ def test_host_fixture_bypasses_sandbox_state_dir_fs_check(
     )
     runtime, _, _, _, _ = request.getfixturevalue("host")
     assert runtime.sandbox._fence_dir == tmp_path / "fences"
+
+
+def test_codex_plugin_and_docker_runtime_effort_support(host, tmp_path):
+    from agent_workflow.infrastructure.runtime.codex_plugin import (
+        CODEX_SUPPORTED_EFFORTS,
+    )
+
+    assert CODEX_SUPPORTED_EFFORTS == (None, "low", "medium", "high", "xhigh")
+
+    default_plugin = CodexCLIPlugin(RUNTIME)
+    custom_plugin = CodexCLIPlugin(RUNTIME, allowed_models=["gpt-6-luna"])
+    for plugin in (default_plugin, custom_plugin):
+        assert "WFC_PLUGIN_EFFORT" in plugin.manifest.approved_plan_env
+        for effort in CODEX_SUPPORTED_EFFORTS:
+            assert ("openai", "gpt-6-luna", effort) in (
+                plugin.manifest.supported_combinations
+            )
+
+    runtime, claim, launch, _, _ = host
+    registry = RuntimeRegistry((default_plugin,))
+
+    none_req = RuntimeRequest(
+        RuntimeSpec("codex", "openai", "gpt-6-luna", None),
+        "dev",
+        "code",
+        claim.dispatch_id,
+        claim.input_sha,
+    )
+    none_plan = default_plugin.plan(none_req)
+    assert none_plan == RuntimePlan(("code",), (("WFC_CODEX_MODEL", "gpt-6-luna"),))
+    assert docker_runtime._codex_expected_plan("gpt-6-luna", None) == none_plan
+
+    for effort in ("low", "medium", "high", "xhigh"):
+        req = replace(none_req, spec=replace(none_req.spec, effort=effort))
+        admitted_plan = registry.plan(req)
+        assert admitted_plan == RuntimePlan(
+            ("code",),
+            (("WFC_CODEX_MODEL", "gpt-6-luna"), ("WFC_PLUGIN_EFFORT", effort)),
+        )
+        assert (
+            docker_runtime._codex_expected_plan("gpt-6-luna", effort) == admitted_plan
+        )
+
+    bad_req = replace(none_req, spec=replace(none_req.spec, effort="invalid"))
+    with pytest.raises(RuntimeAdmissionError):
+        registry.plan(bad_req)
+
+    xhigh_runtime = docker_runtime.DockerRuntime(
+        runtime.config.model_copy(update={"effort": "xhigh"}),
+        dispatch=runtime.dispatch,
+        leadership_guard=lambda: True,
+        sandbox=runtime.sandbox,
+    )
+    xhigh_req = replace(none_req, spec=replace(none_req.spec, effort="xhigh"))
+    xhigh_plan = default_plugin.plan(xhigh_req)
+    with sandbox._bind_host("unix:///var/run/docker.sock"):
+        with pytest.raises(
+            RuntimeContractError, match="built-in Codex plan differs from admission"
+        ):
+            xhigh_runtime.run_code(
+                claim, tmp_path, none_plan, xhigh_req, "opaque", RUNTIME
+            )
+        launch.assert_not_called()
+        xhigh_runtime.run_code(
+            claim, tmp_path, xhigh_plan, xhigh_req, "opaque", RUNTIME
+        )
+    launch.assert_called_once()
+    assert "WFC_PLUGIN_EFFORT=xhigh" in launch.call_args.args[0]

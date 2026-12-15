@@ -151,7 +151,7 @@ def test_failures_no_fallback_or_retry(execution, monkeypatch, failure):
     [
         AgentSpec("other", "openai", "gpt-6-luna", None),
         AgentSpec("codex", "other", "gpt-6-luna", None),
-        AgentSpec("codex", "openai", "gpt-6-luna", "high"),
+        AgentSpec("codex", "openai", "gpt-6-luna", "invalid"),
     ],
 )
 def test_unsupported_selection_before_process(execution, spec):
@@ -404,7 +404,7 @@ def test_review_preconditions_before_process(review, monkeypatch, failure):
     elif failure == "bundle":
         bundle.unlink()
     elif failure == "effort":
-        request = replace(request, spec=replace(request.spec, effort="high"))
+        request = replace(request, spec=replace(request.spec, effort="invalid"))
     with pytest.raises(RuntimeExecutionError):
         create_codex_executor().execute_review(request, bundle)
     process.assert_not_called()
@@ -481,3 +481,60 @@ def test_review_rejects_symlink_auth_before_process(review, monkeypatch, target)
     with pytest.raises(RuntimeExecutionError):
         create_codex_executor().execute_review(request, bundle)
     process.assert_not_called()
+
+
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh"])
+def test_execute_passes_reasoning_effort_when_env_matches(
+    execution, monkeypatch, effort
+):
+    request, process, *_ = execution
+    monkeypatch.setenv("WFC_PLUGIN_EFFORT", effort)
+    response = module.CodexCliExecutor().execute(
+        replace(request, spec=replace(request.spec, effort=effort))
+    )
+    assert response.spec.effort == effort
+    cmd = process.call_args.args[0]
+    assert cmd[-3:] == ["-c", f'model_reasoning_effort="{effort}"', "-"]
+
+
+@pytest.mark.parametrize(
+    "request_effort,env_effort",
+    [
+        ("high", None),
+        ("high", "low"),
+        (None, "high"),
+    ],
+)
+def test_execute_rejects_effort_env_mismatch_before_process(
+    execution, monkeypatch, request_effort, env_effort
+):
+    request, process, *_ = execution
+    if env_effort is None:
+        monkeypatch.delenv("WFC_PLUGIN_EFFORT", raising=False)
+    else:
+        monkeypatch.setenv("WFC_PLUGIN_EFFORT", env_effort)
+    with pytest.raises(RuntimeExecutionError, match="effort differs"):
+        module.CodexCliExecutor().execute(
+            replace(request, spec=replace(request.spec, effort=request_effort))
+        )
+    process.assert_not_called()
+
+
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh"])
+def test_review_passes_reasoning_effort_without_requiring_env(
+    review, monkeypatch, effort
+):
+    request, process, bundle, _ = review
+    monkeypatch.delenv("WFC_PLUGIN_EFFORT", raising=False)
+    raw = create_codex_executor().execute_review(
+        replace(request, spec=replace(request.spec, effort=effort)), bundle
+    )
+    assert json.loads(raw)["verdict"] == "APPROVED"
+    cmd = process.call_args.args[0]
+    assert cmd[-5:] == [
+        "-c",
+        f'model_reasoning_effort="{effort}"',
+        "--output-last-message",
+        cmd[-2],
+        "-",
+    ]

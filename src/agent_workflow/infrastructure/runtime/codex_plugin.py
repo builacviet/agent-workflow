@@ -22,6 +22,14 @@ from agent_workflow.contracts.agent_runtime import (
     decode_response,
 )
 
+CODEX_SUPPORTED_EFFORTS: tuple[str | None, ...] = (
+    None,
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+)
+
 
 def _normalize_allowed_models(allowed_models: Iterable[str]) -> tuple[str, ...]:
     if isinstance(allowed_models, (str, bytes)) or not isinstance(
@@ -53,10 +61,9 @@ class CodexCLIPlugin:
     manifest = RuntimeManifest(
         runtime="codex",
         declared_runtime_version="0.161.0",
-        # Pinned CLI catalog snapshot in docs/tasks/V1-01.md. The
-        # built-in executor leaves effort to Codex and cannot request an explicit value.
+        # Pinned CLI catalog snapshot in docs/tasks/V1-01.md.
         supported_combinations=frozenset(
-            ("openai", model, None)
+            ("openai", model, effort)
             for model in (
                 "gpt-6.1-sol",
                 "gpt-6-astra",
@@ -67,9 +74,10 @@ class CodexCLIPlugin:
                 "gpt-5.6-luna",
                 "gpt-5.5",
             )
+            for effort in CODEX_SUPPORTED_EFFORTS
         ),
         capabilities=frozenset({"workspace-read", "workspace-write"}),
-        approved_plan_env=frozenset({"WFC_CODEX_MODEL"}),
+        approved_plan_env=frozenset({"WFC_CODEX_MODEL", "WFC_PLUGIN_EFFORT"}),
     )
 
     def __init__(
@@ -84,7 +92,11 @@ class CodexCLIPlugin:
             )
             return
         models = _normalize_allowed_models(allowed_models)
-        supported_combinations = frozenset(("openai", model, None) for model in models)
+        supported_combinations = frozenset(
+            ("openai", model, effort)
+            for model in models
+            for effort in CODEX_SUPPORTED_EFFORTS
+        )
         self.manifest = replace(
             type(self).manifest,
             approved_image_id=approved_image_id,
@@ -92,7 +104,10 @@ class CodexCLIPlugin:
         )
 
     def plan(self, request: RuntimeRequest) -> RuntimePlan:
-        return RuntimePlan(("code",), (("WFC_CODEX_MODEL", request.spec.model),))
+        env_pairs: list[tuple[str, str]] = [("WFC_CODEX_MODEL", request.spec.model)]
+        if request.spec.effort is not None:
+            env_pairs.append(("WFC_PLUGIN_EFFORT", request.spec.effort))
+        return RuntimePlan(("code",), tuple(env_pairs))
 
     def result(self, request: RuntimeRequest, output: bytes) -> WorkerResult:
         try:
