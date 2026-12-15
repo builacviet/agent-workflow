@@ -10,7 +10,10 @@ from unittest.mock import Mock
 import pytest
 
 from agent_workflow.application.dispatch.ports import DispatchClaim
-from agent_workflow.application.exceptions import RuntimeContractError
+from agent_workflow.application.exceptions import (
+    RuntimeAdmissionError,
+    RuntimeContractError,
+)
 from agent_workflow.application.review.dtos import ReviewTask
 from agent_workflow.application.review.use_cases.get_review_context import (
     GetReviewContextOutput,
@@ -472,7 +475,9 @@ def test_dispatch_identity_rejects_invalid_values(values):
 
 
 def test_workspace_uses_claim_identity_and_rejects_changed_config(tmp_path):
-    from agent_workflow.application.exceptions import RuntimeContractError
+    from agent_workflow.application.exceptions import (
+        RuntimeContractError,
+    )
     from agent_workflow.infrastructure.config.resolved_controller import (
         WorkerSettings,
         WorkerTaskSettings,
@@ -484,7 +489,7 @@ def test_workspace_uses_claim_identity_and_rejects_changed_config(tmp_path):
             "TASK": WorkerTaskSettings(
                 worktree=str(tmp_path),
                 write_paths=("src",),
-                handoff_path="handoff.md",
+                handoff_path="src/handoff.md",
             )
         },
         app_id=1,
@@ -504,6 +509,44 @@ def test_workspace_uses_claim_identity_and_rejects_changed_config(tmp_path):
     mismatched = RuntimeWorkspace(config.model_copy(update={"app_id": 4}))
     with pytest.raises(RuntimeContractError, match="differs from claim"):
         mismatched.prepare_stage(CLAIM, CONTEXT)
+
+
+@pytest.mark.parametrize(
+    ("handoff_path", "expected_exc", "match"),
+    [
+        ("../handoff.md", RuntimeContractError, "unsafe handoff_path"),
+        ("/abs/handoff.md", RuntimeContractError, "unsafe handoff_path"),
+        (".git/handoff.md", RuntimeContractError, "unsafe handoff_path"),
+        ("src/secret.pem", RuntimeContractError, "unsafe handoff_path"),
+        ("docs/handoff.md", RuntimeAdmissionError, "unauthorized handoff path"),
+    ],
+)
+def test_workspace_prepare_stage_rejects_unsafe_or_unauthorized_handoff_path(
+    tmp_path, handoff_path, expected_exc, match
+):
+    from agent_workflow.infrastructure.config.resolved_controller import (
+        WorkerSettings,
+        WorkerTaskSettings,
+    )
+    from agent_workflow.infrastructure.runtime.workspace import RuntimeWorkspace
+
+    config = WorkerSettings(
+        tasks={
+            "TASK": WorkerTaskSettings(
+                worktree=str(tmp_path),
+                write_paths=("src",),
+                handoff_path=handoff_path,
+            )
+        },
+        app_id=1,
+        installation_id=2,
+        app_slug="fixture-app",
+        bot_id=123,
+    )
+    workspace = RuntimeWorkspace(config)
+    with pytest.raises(expected_exc, match=match):
+        workspace.prepare_stage(CLAIM, CONTEXT)
+    assert not (tmp_path / ".runtime").exists()
 
 
 def test_no_targets_fail_before_test_and_publish():

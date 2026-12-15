@@ -12,7 +12,11 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from agent_workflow.application.exceptions import RuntimeContractError
+from agent_workflow.application.exceptions import (
+    RuntimeAdmissionError,
+    RuntimeContractError,
+    RuntimeExecutionError,
+)
 from agent_workflow.workers.trusted_git.application.contracts import (
     Missing,
     PrepareContext,
@@ -110,8 +114,73 @@ def main() -> None:
             (ROOT / "result.json").write_text(json.dumps(asdict(result)))
 
 
+_SAFE_DIAGNOSTIC_EXCEPTIONS = (
+    RuntimeAdmissionError,
+    RuntimeContractError,
+    RuntimeExecutionError,
+)
+_SAFE_DOMAIN_EXCEPTION_NAMES = frozenset({"DomainError", "BusinessRuleError"})
+_GENERIC_FAILURE_MESSAGE = "worker failed; operator reconciliation required"
+_MAX_DIAGNOSTIC_CHARS = 300
+
+
+def _is_safe_diagnostic_exception(exc: Exception) -> bool:
+    if isinstance(exc, _SAFE_DIAGNOSTIC_EXCEPTIONS):
+        return True
+    return any(
+        cls.__module__ == "agent_workflow.domain.exceptions"
+        and cls.__name__ in _SAFE_DOMAIN_EXCEPTION_NAMES
+        for cls in type(exc).__mro__
+    )
+
+
+def _sanitize_diagnostic(text: str, max_chars: int = _MAX_DIAGNOSTIC_CHARS) -> str:
+    """Redact credentials/tokens/PEMs and bound diagnostic output to one line."""
+    text = re.sub(
+        r"(?is)-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)",
+        "[REDACTED]",
+        text,
+    )
+    text = re.sub(r"(?is)^.*?-----END [^-]*PRIVATE KEY-----", "[REDACTED]", text)
+    text = re.sub(
+        r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/@]*:[^\s/@]*@[^\s]+",
+        "[REDACTED]",
+        text,
+    )
+    text = re.sub(
+        r"(?i)\b(bearer|basic)\s+[^\s,;]+",
+        r"\1 [REDACTED]",
+        text,
+    )
+    text = re.sub(
+        r"\b(?:sk-(?:proj-)?[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+|ya29\.[A-Za-z0-9._-]+|"
+        r"gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9_-]+|"
+        r"AKIA[A-Z0-9]{12,}|v1\.[A-Za-z0-9._-]+)",
+        "[REDACTED]",
+        text,
+    )
+    text = re.sub(
+        r"(?i)\b[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|token|secret|password|credential|authorization)\s*[=:]\s*[^\s,;]+",
+        "[REDACTED]",
+        text,
+    )
+    text = " ".join(text.split())
+    if len(text) > max_chars:
+        return text[: max_chars - 3] + "..."
+    return text
+
+
+def _format_worker_error(exc: Exception) -> str:
+    if _is_safe_diagnostic_exception(exc):
+        detail = _sanitize_diagnostic(str(exc))
+        if detail:
+            return f"worker failed ({type(exc).__name__}): {detail}"
+        return f"worker failed ({type(exc).__name__}); operator reconciliation required"
+    return _GENERIC_FAILURE_MESSAGE
+
+
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
-        raise SystemExit("worker failed; operator reconciliation required") from None
+    except Exception as exc:
+        raise SystemExit(_format_worker_error(exc)) from None

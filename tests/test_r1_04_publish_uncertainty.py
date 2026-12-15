@@ -293,12 +293,22 @@ def test_publish_rejects_unauthorized_handoff_before_git_or_api_effects(
     monkeypatch, tmp_path
 ):
     worker, app, data, git_calls, api_calls = _publish_harness(tmp_path, monkeypatch)
-    data["context"]["context_paths"] = []
+    data["write_paths"] = ["src"]
     with pytest.raises(RuntimeAdmissionError, match="unauthorized handoff path"):
         publish(worker, data, app)
     assert git_calls == []
     assert api_calls == []
     assert not (tmp_path / "result.json").exists()
+
+
+def test_publish_allows_writable_handoff_without_context_paths(monkeypatch, tmp_path):
+    pr = _selected_pr()
+    worker, app, data, _git_calls, _api_calls = _publish_harness(
+        tmp_path, monkeypatch, existing_pr=[pr], write_response=pr
+    )
+    data["context"]["context_paths"] = []
+    publish(worker, data, app)
+    assert (tmp_path / "result.json").exists()
 
 
 @pytest.mark.parametrize(

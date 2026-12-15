@@ -38,9 +38,7 @@ class PublishUseCase:
         client, workspace = self._client, self._workspace
         entries = workspace.collect(request.input_sha, request.write_paths)
         handoff = request.handoff_path
-        if handoff not in context.context_paths or not self._writable(
-            handoff, request.write_paths
-        ):
+        if not self._writable(handoff, request.write_paths):
             raise RuntimeAdmissionError("unauthorized handoff path")
         entries = tuple(entry for entry in entries if entry.path != handoff) + (
             Change(
