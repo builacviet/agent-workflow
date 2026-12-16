@@ -6,7 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
     && chmod 755 /usr/local/bin/agy \
     && agy --version \
     && python3 -m venv /opt/testenv \
-    && /opt/testenv/bin/pip install --no-cache-dir 'pytest>=8,<10' 'mcp==1.30.0' 'PyYAML>=6.0.2,<7' 'SQLAlchemy>=2.0,<3' 'ruff==0.17.0' \
+    && /opt/testenv/bin/pip install --no-cache-dir 'pytest>=8,<10' 'mcp==1.30.0' 'PyYAML>=6.0.2,<7' 'SQLAlchemy>=2.0,<3' 'psycopg[binary]>=3.2,<4' 'alembic>=1.13,<2' 'PyJWT[crypto]>=2.10,<3' 'ruff==0.17.0' \
     && useradd --uid 10001 --create-home coder
 ENV PATH=/opt/testenv/bin:$PATH HOME=/home/coder
 COPY src/agent_workflow/__init__.py /opt/worker-src/agent_workflow/
