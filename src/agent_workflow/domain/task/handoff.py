@@ -75,8 +75,6 @@ def validate_handoff(task: HandoffTask, request: HandoffRequest) -> None:
         request.base_sha,
     ) != (task.repository, task.branch, task.base_sha):
         raise BusinessRuleError("handoff differs from authorized task")
-    if request.handoff_file_path not in task.context_paths:
-        raise BusinessRuleError("handoff path is not authorized")
     if (
         task.status
         not in {

@@ -128,6 +128,48 @@ def _run_review(
         return 1
 
 
+_SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", ".venv"})
+
+
+def _snapshot_python_files(root: Path) -> dict[str, tuple[int, int]]:
+    if not root.is_dir():
+        return {}
+    snapshot: dict[str, tuple[int, int]] = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [name for name in dirnames if name not in _SKIP_DIRS]
+        for filename in filenames:
+            if not filename.endswith(".py"):
+                continue
+            path = Path(dirpath) / filename
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            snapshot[path.relative_to(root).as_posix()] = (
+                stat.st_mtime_ns,
+                stat.st_size,
+            )
+    return snapshot
+
+
+def _format_modified_python_files(
+    root: Path,
+    before: dict[str, tuple[int, int]],
+    after: dict[str, tuple[int, int]],
+) -> None:
+    changed = sorted(rel for rel, meta in after.items() if before.get(rel) != meta)
+    if not changed:
+        return
+    for cmd in (
+        ["ruff", "check", "--fix", "--quiet", "--", *changed],
+        ["ruff", "format", "--quiet", "--", *changed],
+    ):
+        try:
+            subprocess.run(cmd, cwd=root, check=False, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return
+
+
 def main() -> int:
     if sys.argv[1:] == ["code"]:
         runtime_name = os.environ.get("WFC_PLUGIN_RUNTIME", "codex")
@@ -135,7 +177,13 @@ def main() -> int:
         if factory is None:
             sys.stderr.write("unsupported plugin runtime\n")
             return 1
-        return execute_main(use_case=factory())
+        workspace = Path("/workspace")
+        before = _snapshot_python_files(workspace)
+        exit_code = execute_main(use_case=factory())
+        if exit_code == 0:
+            after = _snapshot_python_files(workspace)
+            _format_modified_python_files(workspace, before, after)
+        return exit_code
     if sys.argv[1:] == ["review"]:
         return _run_review()
     if sys.argv[1:] == ["test"]:

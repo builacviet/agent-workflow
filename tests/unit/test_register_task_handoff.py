@@ -83,7 +83,6 @@ def test_first_handoff_records_atomic_transition():
             "builacviet/techlead-review-poc",
             replace(REQUEST, repository="builacviet/techlead-review-poc"),
         ),
-        (REQUEST.repository, replace(REQUEST, handoff_file_path="other")),
         (REQUEST.repository, replace(REQUEST, branch="other")),
         (REQUEST.repository, replace(REQUEST, base_sha=NEW)),
     ],
@@ -140,6 +139,19 @@ def test_unknown_task_never_commits():
     repo.lock_task.assert_called_once_with(REQUEST.task_id)
     repo.record.assert_not_called()
     uow.commit.assert_not_called()
+
+
+def test_handoff_succeeds_when_path_omitted_from_context_paths():
+    task_without_handoff_path = replace(TASK, context_paths=("src/other.py",))
+    use, repo, uow = setup(task_without_handoff_path)
+    result = use.execute(REQUEST)
+    assert (result.task_id, result.status, result.head_sha) == (
+        "T",
+        WorkflowStatus.READY_IN_REVIEW,
+        HEAD,
+    )
+    uow.commit.assert_called_once_with()
+    repo.record.assert_called_once()
 
 
 def test_same_head_is_idempotent():
