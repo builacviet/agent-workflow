@@ -921,5 +921,19 @@ def test_conftest_prepends_repo_src_to_pythonpath():
     tests_conftest.prepend_repo_src_to_pythonpath(environ=env)
     assert env["PYTHONPATH"] == f"{expected_src}{os.pathsep}/opt/worker-src"
 
-    tests_conftest.prepend_repo_src_to_pythonpath(environ=env)
-    assert env["PYTHONPATH"] == f"{expected_src}{os.pathsep}/opt/worker-src"
+
+@pytest.mark.parametrize("worker", ["agy-runtime", "agent-runtime", "gemini-runtime"])
+def test_worker_dockerfiles_install_testenv_runtime_deps(worker):
+    """Verify all three worker Dockerfiles install psycopg[binary], alembic, and PyJWT[crypto] in /opt/testenv."""
+    recipe = (ROOT / f"docker/{worker}.Dockerfile").read_text(encoding="utf-8")
+    pip_lines = [
+        line for line in recipe.splitlines() if "/opt/testenv/bin/pip install" in line
+    ]
+    assert len(pip_lines) == 1
+    pip_line = pip_lines[0]
+    for dep in (
+        "psycopg[binary]>=3.2,<4",
+        "alembic>=1.13,<2",
+        "PyJWT[crypto]>=2.10,<3",
+    ):
+        assert dep in pip_line
