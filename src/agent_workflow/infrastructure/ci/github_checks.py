@@ -210,16 +210,29 @@ class ControllerChecksClient:
                     # never promote a success from a non-verdict workflow.
                     if conclusion != GitHubCheckConclusion.FAILURE:
                         continue
-                verified.append(
-                    {
-                        **check,
-                        "event": run_event,
-                        "workflow_path": _REQUIRED_WORKFLOW,
-                        "workflow_run_id": run_id,
-                        "run_attempt": job_attempt,
-                        "tested_sha": job["head_sha"],
-                    }
+                failed_steps = (
+                    [
+                        step["name"]
+                        for step in (job.get("steps") or ())
+                        if isinstance(step, Mapping)
+                        and step.get("conclusion") == GitHubCheckConclusion.FAILURE
+                        and isinstance(step.get("name"), str)
+                        and step["name"].strip()
+                    ]
+                    if conclusion == GitHubCheckConclusion.FAILURE
+                    else []
                 )
+                entry = {
+                    **check,
+                    "event": run_event,
+                    "workflow_path": _REQUIRED_WORKFLOW,
+                    "workflow_run_id": run_id,
+                    "run_attempt": job_attempt,
+                    "tested_sha": job["head_sha"],
+                }
+                if failed_steps:
+                    entry["failed_steps"] = failed_steps
+                verified.append(entry)
             if run["conclusion"] in DECISIVE_CONCLUSIONS and not latest_required_job:
                 raise OSError("trusted push workflow missing latest required job")
         return {"total_count": len(verified), "check_runs": verified}

@@ -29,6 +29,26 @@ CiWriteScope = Callable[
 ]
 
 
+class ICiRepairRepository(Protocol):
+    def request_repair(
+        self,
+        *,
+        task_id: str,
+        pr_number: int,
+        head_sha: str,
+        repair_round: int,
+        failure_summary: str,
+        now: float,
+    ) -> bool:
+        """Transition READY_IN_REVIEW -> CHANGES_REQUESTED if repair_heads < 2."""
+        ...
+
+
+CiRepairScope = Callable[
+    [], AbstractContextManager[tuple[IUnitOfWork, ICiRepairRepository]]
+]
+
+
 class ICiAcknowledgmentRepository(Protocol):
     def mark_processed(self, delivery_id: str) -> bool:
         """Settle a known delivery atomically; return False if it is unknown."""

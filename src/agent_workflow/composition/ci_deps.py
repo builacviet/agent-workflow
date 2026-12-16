@@ -13,6 +13,7 @@ from agent_workflow.app_config import GitHubSettings, ResolvedControllerSettings
 from agent_workflow.application.ci.ports import (
     ICiBusinessWriteRepository,
     ICiChecksReader,
+    ICiRepairRepository,
 )
 from agent_workflow.application.ci.use_cases.acknowledge_ci_event import (
     AcknowledgeCiEventUseCase,
@@ -21,7 +22,11 @@ from agent_workflow.application.ci.use_cases.reconcile_ci import ReconcileCiUseC
 from agent_workflow.application.ci.use_cases.record_ci_evidence import (
     RecordCiEvidenceUseCase,
 )
+from agent_workflow.application.ci.use_cases.request_ci_repair import (
+    RequestCiRepairUseCase,
+)
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
+from agent_workflow.application.notifications import IOwnerNotifier
 from agent_workflow.application.shared.unit_of_work import IUnitOfWork
 from agent_workflow.infrastructure.ci.github_checks import ControllerChecksClient
 from agent_workflow.infrastructure.ci.guarded_adapters import (
@@ -29,6 +34,9 @@ from agent_workflow.infrastructure.ci.guarded_adapters import (
     GuardedCiReader,
 )
 from agent_workflow.infrastructure.ci.leadership_scope import PostgresCiLeadershipScope
+from agent_workflow.infrastructure.ci.repair_repository import (
+    SqlAlchemyCiRepairRepository,
+)
 from agent_workflow.infrastructure.database.repositories.ci_state_reader import (
     SessionScope,
     SqlAlchemyCiStateReader,
@@ -58,6 +66,21 @@ class PostgresCiWriteScope:
             )
 
 
+@dataclass(frozen=True)
+class PostgresCiRepairScope:
+    """Construct a fresh shared-Session UoW and CI repair repository per invocation."""
+
+    factory: PostgresFactory
+
+    @contextmanager
+    def __call__(self) -> Iterator[tuple[IUnitOfWork, ICiRepairRepository]]:
+        with self.factory.get_scoped_session() as session:
+            yield (
+                SqlAlchemyUnitOfWork(session=session, profile="ci_write"),
+                SqlAlchemyCiRepairRepository(session=session),
+            )
+
+
 def create_ci_state_adapters(
     factory: PostgresFactory,
 ) -> tuple[SqlAlchemyCiStateReader, SqlAlchemyCiAcknowledgmentRepository]:
@@ -82,6 +105,7 @@ def create_ci_reconcile_use_case(
     checks: ICiChecksReader,
     *,
     installation_id: int,
+    notifier: IOwnerNotifier | None = None,
 ) -> ReconcileCiUseCase:
     """Assemble guarded CI Application graph once per command scope."""
     reader, repository = create_ci_state_adapters(factory)
@@ -93,6 +117,10 @@ def create_ci_reconcile_use_case(
         acknowledger=AcknowledgeCiEventUseCase(repository=repository),
         leadership=leadership,
         installation_id=installation_id,
+        repair_requester=RequestCiRepairUseCase(
+            scope=PostgresCiRepairScope(factory=factory)
+        ),
+        notifier=notifier,
     )
 
 
