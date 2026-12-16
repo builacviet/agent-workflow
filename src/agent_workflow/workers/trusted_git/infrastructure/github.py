@@ -12,6 +12,7 @@ from agent_workflow.application.exceptions import (
 )
 from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
 from agent_workflow.workers.trusted_git.application.contracts import (
+    GitHubHttpStatusError,
     PublicationReceipt,
     PublicationSelection,
 )
@@ -44,6 +45,50 @@ class GitHubVerifier:
         comparison = self._get(f"repos/{repository}/compare/{base}...{head}")
         if comparison.get("status") not in {"ahead", "identical"}:
             raise RuntimeContractError("base is not an ancestor of remote head")
+
+
+class GitHubBranchEnsurer:
+    """Create a missing task branch from base_sha on round 1 only."""
+
+    def __init__(self, allowed_repositories: set[str], client: AppClient) -> None:
+        self.allowed = set(allowed_repositories)
+        self._client = client
+
+    def __call__(self, repository: str, branch: str, base_sha: str) -> None:
+        if (
+            repository not in self.allowed
+            or not isinstance(branch, str)
+            or not branch.strip()
+            or branch in {"main", "master"}
+        ):
+            raise RuntimeAdmissionError("repository or branch is not authorized")
+        validate_sha(base_sha)
+        branch_endpoint = f"/repos/{repository}/branches/{quote(branch, safe='')}"
+        try:
+            self._client.api("GET", branch_endpoint)
+            return
+        except GitHubHttpStatusError as exc:
+            if exc.status_code != 404:
+                raise
+        try:
+            commit = self._client.api("GET", f"/repos/{repository}/commits/{base_sha}")
+        except GitHubHttpStatusError as exc:
+            if exc.status_code == 404:
+                raise RuntimeContractError(
+                    "base_sha does not exist on repository"
+                ) from None
+            raise
+        if not isinstance(commit, dict) or commit.get("sha") != base_sha:
+            raise RuntimeContractError("base_sha does not exist on repository")
+        try:
+            self._client.api(
+                "POST",
+                f"/repos/{repository}/git/refs",
+                {"ref": f"refs/heads/{branch}", "sha": base_sha},
+            )
+        except GitHubHttpStatusError as exc:
+            if exc.status_code != 422:
+                raise
 
 
 def select_pr(app: AppClient, branch: str) -> PublicationSelection | None:

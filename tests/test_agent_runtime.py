@@ -672,3 +672,149 @@ def test_agent_execution_rejects_no_source_changes_at_code_stage():
     assert getattr(exc_info.value, "dispatch_stage", None) == "code"
     assert "test" not in calls
     assert "publish" not in calls
+
+
+def test_workspace_prepare_stage_auto_creates_dynamic_worktree(tmp_path):
+    from agent_workflow.infrastructure.config.resolved_controller import WorkerSettings
+    from agent_workflow.infrastructure.runtime.workspace import RuntimeWorkspace
+
+    wt_root = tmp_path / "worktrees"
+    wt_root.mkdir()
+    config = WorkerSettings(
+        tasks={},
+        worktrees_root=str(wt_root),
+        app_id=1,
+        installation_id=2,
+        app_slug="fixture-app",
+        bot_id=123,
+    )
+    dynamic_context = dict(
+        CONTEXT,
+        task_id="AUTO-01",
+        allowed_write_paths=["src"],
+        handoff_path="src/handoff.md",
+    )
+    workspace = RuntimeWorkspace(config)
+    stage, envelope = workspace.prepare_stage(CLAIM, dynamic_context)
+    expected_worktree = wt_root / "AUTO-01"
+    assert expected_worktree.is_dir()
+    assert not (expected_worktree / ".git").exists()
+    assert stage == expected_worktree / ".runtime" / "dispatch" / CLAIM.dispatch_id
+    assert stage.is_dir()
+    assert envelope["context"]["task_id"] == "AUTO-01"
+    # Idempotent when directory already exists on subsequent rounds.
+    from dataclasses import replace
+
+    claim2 = replace(CLAIM, dispatch_id="b" * 32)
+    stage2, _ = workspace.prepare_stage(claim2, dynamic_context)
+    assert stage2 == expected_worktree / ".runtime" / "dispatch" / claim2.dispatch_id
+    assert stage2.is_dir()
+
+
+def test_workspace_prepare_stage_dynamic_rejects_linked_worktrees_root_or_parent(
+    tmp_path, monkeypatch
+):
+    import agent_workflow.infrastructure.runtime.workspace as ws_mod
+    from agent_workflow.infrastructure.config.resolved_controller import (
+        WorkerSettings,
+        WorkerTaskSettings,
+    )
+
+    wt_root = tmp_path / "worktrees"
+    wt_root.mkdir()
+    config = WorkerSettings(
+        tasks={},
+        worktrees_root=str(wt_root),
+        app_id=1,
+        installation_id=2,
+        app_slug="fixture-app",
+        bot_id=123,
+    )
+    dynamic_context = dict(
+        CONTEXT,
+        task_id="AUTO-01",
+        allowed_write_paths=["src"],
+        handoff_path="src/handoff.md",
+    )
+    workspace = ws_mod.RuntimeWorkspace(config)
+    monkeypatch.setattr(ws_mod, "is_linked", lambda path: path == wt_root)
+    monkeypatch.setattr(
+        ws_mod,
+        "resolve_dynamic_task_settings",
+        lambda _cfg, _tid, _ctx: WorkerTaskSettings(
+            worktree=str(wt_root / "AUTO-01"),
+            write_paths=("src",),
+            handoff_path="src/handoff.md",
+        ),
+    )
+    with pytest.raises(RuntimeContractError, match="worktrees_root"):
+        workspace.prepare_stage(CLAIM, dynamic_context)
+    assert not (wt_root / "AUTO-01").exists()
+
+
+def test_workspace_prepare_stage_dynamic_rejects_escaping_worktree(
+    tmp_path, monkeypatch
+):
+    import agent_workflow.infrastructure.runtime.workspace as ws_mod
+    from agent_workflow.infrastructure.config.resolved_controller import (
+        WorkerSettings,
+        WorkerTaskSettings,
+    )
+
+    wt_root = tmp_path / "worktrees"
+    wt_root.mkdir()
+    outside = tmp_path / "outside"
+    config = WorkerSettings(
+        tasks={},
+        worktrees_root=str(wt_root),
+        app_id=1,
+        installation_id=2,
+        app_slug="fixture-app",
+        bot_id=123,
+    )
+    dynamic_context = dict(
+        CONTEXT,
+        task_id="AUTO-01",
+        allowed_write_paths=["src"],
+        handoff_path="src/handoff.md",
+    )
+    workspace = ws_mod.RuntimeWorkspace(config)
+    monkeypatch.setattr(
+        ws_mod,
+        "resolve_dynamic_task_settings",
+        lambda _cfg, _tid, _ctx: WorkerTaskSettings(
+            worktree=str(outside),
+            write_paths=("src",),
+            handoff_path="src/handoff.md",
+        ),
+    )
+    with pytest.raises(RuntimeContractError, match="escapes worktrees_root"):
+        workspace.prepare_stage(CLAIM, dynamic_context)
+    assert not outside.exists()
+
+
+def test_workspace_prepare_stage_static_task_still_requires_existing_worktree(tmp_path):
+    from agent_workflow.infrastructure.config.resolved_controller import (
+        WorkerSettings,
+        WorkerTaskSettings,
+    )
+    from agent_workflow.infrastructure.runtime.workspace import RuntimeWorkspace
+
+    missing = tmp_path / "missing-static"
+    config = WorkerSettings(
+        tasks={
+            "TASK": WorkerTaskSettings(
+                worktree=str(missing),
+                write_paths=("src",),
+                handoff_path="src/handoff.md",
+            )
+        },
+        app_id=1,
+        installation_id=2,
+        app_slug="fixture-app",
+        bot_id=123,
+    )
+    workspace = RuntimeWorkspace(config)
+    with pytest.raises(FileNotFoundError):
+        workspace.prepare_stage(CLAIM, CONTEXT)
+    assert not missing.exists()

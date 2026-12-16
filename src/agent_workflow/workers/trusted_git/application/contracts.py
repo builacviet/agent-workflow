@@ -10,8 +10,17 @@ from typing import Protocol
 from agent_workflow.application.exceptions import (
     RuntimeAdmissionError,
     RuntimeContractError,
+    RuntimeExecutionError,
 )
 from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
+
+
+class GitHubHttpStatusError(RuntimeExecutionError):
+    """Sanitized numeric HTTP status failure from GitHub App transport."""
+
+    def __init__(self, status_code: int) -> None:
+        self.status_code = status_code
+        super().__init__(f"GitHub App request failed with HTTP {status_code}")
 
 
 class Missing(Enum):
@@ -153,6 +162,10 @@ class VerifyOperation(Protocol):
     def __call__(
         self, repository: str, branch: str, base_sha: str, input_sha: str
     ) -> None: ...
+
+
+class EnsureBranchOperation(Protocol):
+    def __call__(self, repository: str, branch: str, base_sha: str) -> None: ...
 
 
 class PublicationClient(Protocol):

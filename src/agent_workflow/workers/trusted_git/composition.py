@@ -9,13 +9,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent_workflow.budget import dispatch_budget
+from agent_workflow.domain.workflow_identity import REPOSITORY
 from agent_workflow.workers.trusted_git.application.prepare import PrepareUseCase
 from agent_workflow.workers.trusted_git.application.publish import PublishUseCase
 from agent_workflow.workers.trusted_git.infrastructure.app_auth import (
     AppVerifier,
     GitHubApp,
 )
-from agent_workflow.workers.trusted_git.infrastructure.github import GitHubPublication
+from agent_workflow.workers.trusted_git.infrastructure.github import (
+    GitHubBranchEnsurer,
+    GitHubPublication,
+)
 from agent_workflow.workers.trusted_git.infrastructure.repository import (
     GitWorkspace,
     writable,
@@ -52,6 +56,7 @@ def create_prepare(app: GitHubApp, root: Path) -> PrepareUseCase:
         identity=app.identity,
         verify=AppVerifier(app),
         prepare_source=GitWorkspace(app, root).prepare,
+        ensure_branch=GitHubBranchEnsurer({REPOSITORY}, app),
     )
 
 

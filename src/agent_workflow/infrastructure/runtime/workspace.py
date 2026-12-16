@@ -93,6 +93,32 @@ class RuntimeWorkspace:
 
     source_digest = staticmethod(source_digest)
 
+    def _ensure_dynamic_worktree(self, worktree: str) -> None:
+        raw_root = self.config.worktrees_root
+        if not isinstance(raw_root, str) or not raw_root.strip():
+            raise RuntimeContractError("worktrees_root required for dynamic task")
+        wt_root = Path(raw_root)
+        if not wt_root.exists() or is_linked(wt_root) or not wt_root.is_dir():
+            raise RuntimeContractError("dedicated canonical worktrees_root required")
+        wt_root_resolved = wt_root.resolve(strict=True)
+        task_path = Path(worktree)
+        for parent in task_path.parents:
+            if parent == wt_root or parent == wt_root_resolved:
+                break
+            if parent.exists() and is_linked(parent):
+                raise RuntimeContractError("linked worktree parent")
+        task_resolved = task_path.resolve(strict=False)
+        if (
+            not task_resolved.is_relative_to(wt_root_resolved)
+            or task_resolved == wt_root_resolved
+        ):
+            raise RuntimeContractError("dynamic worktree escapes worktrees_root")
+        if task_path.exists() or task_path.is_symlink():
+            if is_linked(task_path) or not task_path.is_dir():
+                raise RuntimeContractError("unsafe dynamic worktree")
+        else:
+            task_path.mkdir(parents=False, mode=0o755, exist_ok=True)
+
     def prepare_stage(
         self, claim: DispatchClaim, context: dict
     ) -> tuple[Path, WorkerEnvelope]:
@@ -110,7 +136,8 @@ class RuntimeWorkspace:
                 "configured dispatch identity differs from claim"
             )
         task_id = context["task_id"]
-        if task_id in self.config.tasks:
+        is_dynamic = task_id not in self.config.tasks
+        if not is_dynamic:
             task = self.config.tasks[task_id]
         else:
             task = resolve_dynamic_task_settings(self.config, task_id, context)
@@ -127,6 +154,8 @@ class RuntimeWorkspace:
             if prefix.rstrip("/")
         ):
             raise RuntimeAdmissionError("unauthorized handoff path")
+        if is_dynamic:
+            self._ensure_dynamic_worktree(task.worktree)
         stage = Path(task.worktree) / ".runtime" / "dispatch" / claim.dispatch_id
         root = Path(task.worktree).resolve(strict=True)
         if not stage.resolve().is_relative_to(root):

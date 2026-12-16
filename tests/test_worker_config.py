@@ -422,3 +422,34 @@ def test_validate_config_accepts_canonical_forward_slash_paths(config, tmp_path)
         InvalidApplicationRequestError, match="duplicate or noncanonical worktree"
     ):
         validate_config(worker_settings(noncanonical_task))
+
+
+def test_resolve_dynamic_task_settings_allows_absent_dir_without_dot_git(
+    config, tmp_path
+):
+    from agent_workflow.application.exceptions import RuntimeContractError
+    from agent_workflow.infrastructure.runtime.worker_config import (
+        resolve_dynamic_task_settings,
+    )
+
+    wt_root = tmp_path / "worktrees"
+    wt_root.mkdir()
+    settings = worker_settings(
+        dict(config, tasks={}, worktrees_root=str(wt_root.resolve()))
+    )
+    resolved = resolve_dynamic_task_settings(
+        settings,
+        "AUTO-01",
+        {"allowed_write_paths": ["src"], "handoff_path": "src/handoff.md"},
+    )
+    assert resolved.worktree == f"{wt_root.resolve()}/AUTO-01"
+    assert resolved.write_paths == ("src",)
+    assert resolved.handoff_path == "src/handoff.md"
+    assert not (wt_root / "AUTO-01").exists()
+
+    with pytest.raises(RuntimeContractError, match="unsafe dynamic task_id"):
+        resolve_dynamic_task_settings(
+            settings,
+            "../escape",
+            {"allowed_write_paths": ["src"]},
+        )
