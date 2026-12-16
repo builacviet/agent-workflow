@@ -146,3 +146,40 @@ def test_watch_loop_handles_keyboard_interrupt_cleanly():
     assert summary.ticks_completed == 1
     assert summary.stopped_by_interrupt is True
     assert len(summary.ticks) == 1
+
+
+def test_watch_loop_logs_step_error_type_and_sanitized_single_line_message(caplog):
+    caplog.set_level(logging.WARNING)
+    raw_msg = (
+        "db failed\n"
+        "dsn=postgresql://user:supersecret@db.internal:5432/app\n"
+        "Authorization: Bearer abcdef123456\n"
+        "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQE\n-----END PRIVATE KEY-----\n"
+        + ("x" * 300)
+    )
+
+    uc = RunControllerWatchUseCase(
+        ci_tick=lambda: (_ for _ in ()).throw(RuntimeError(raw_msg)),
+        review_tick=lambda: True,
+        dispatch_tick=lambda: True,
+        sleep=lambda _s: None,
+    )
+    summary = uc.execute(WatchLoopConfig(interval_seconds=1.0, max_ticks=1))
+
+    assert summary.ticks_completed == 1
+    warning_messages = [
+        rec.getMessage()
+        for rec in caplog.records
+        if rec.levelno == logging.WARNING
+        and "watch_tick_step_failed" in rec.getMessage()
+    ]
+    assert len(warning_messages) == 1
+    msg = warning_messages[0]
+    assert "step=ci" in msg
+    assert "error_type=RuntimeError" in msg
+    assert "error=" in msg
+    assert "\n" not in msg
+    assert "supersecret" not in msg
+    assert "abcdef123456" not in msg
+    assert "MIIEvQIBADANBgkqhkiG9w0BAQE" not in msg
+    assert len(msg) < 320
