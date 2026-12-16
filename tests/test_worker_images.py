@@ -908,3 +908,18 @@ def test_conftest_skips_universal_sandbox_tests(tmp_path, monkeypatch):
     )
     tests_conftest._allow_tmp_path_on_linux_tmpfs.__wrapped__(fake_request, monkeypatch)
     assert sandbox_state_paths._linux_mount_type is orig
+
+
+def test_conftest_prepends_repo_src_to_pythonpath():
+    import os
+
+    import conftest as tests_conftest
+
+    expected_src = str(ROOT / "src")
+    env = {"PYTHONPATH": "/opt/worker-src"}
+
+    tests_conftest.prepend_repo_src_to_pythonpath(environ=env)
+    assert env["PYTHONPATH"] == f"{expected_src}{os.pathsep}/opt/worker-src"
+
+    tests_conftest.prepend_repo_src_to_pythonpath(environ=env)
+    assert env["PYTHONPATH"] == f"{expected_src}{os.pathsep}/opt/worker-src"

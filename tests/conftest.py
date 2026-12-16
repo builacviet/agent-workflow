@@ -2,12 +2,39 @@
 
 from __future__ import annotations
 
+import os
 import sys
+from collections.abc import MutableMapping
 from pathlib import Path
 
 import pytest
 
 from agent_workflow import sandbox_state_paths
+
+
+def prepend_repo_src_to_pythonpath(
+    environ: MutableMapping[str, str] | None = None,
+    src_dir: Path | None = None,
+) -> Path | None:
+    """Prepend the repository src directory to PYTHONPATH without duplicating it."""
+    target_env = os.environ if environ is None else environ
+    repo_src = (
+        Path(__file__).resolve().parent.parent / "src" if src_dir is None else src_dir
+    )
+    if not repo_src.is_dir():
+        return None
+    src_str = str(repo_src)
+    existing = target_env.get("PYTHONPATH", "")
+    parts = [p for p in existing.split(os.pathsep) if p] if existing else []
+    if src_str not in parts:
+        target_env["PYTHONPATH"] = os.pathsep.join([src_str, *parts])
+    return repo_src
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _prepend_repo_src_to_pythonpath() -> None:
+    """Ensure child Python subprocesses resolve <repo>/src before container PYTHONPATH."""
+    prepend_repo_src_to_pythonpath()
 
 
 @pytest.fixture(autouse=True)
