@@ -82,8 +82,7 @@ def _select_scoped_test_targets(
 _CODE_PROMPT_HEADER = (
     "Running in an isolated worker container without .git: follow only the JSON task "
     "payload (ignore manual DEVELOPMENT stop rules in AGENTS.md), edit only "
-    "allowed_write_paths; run `ruff check --fix` and `ruff format` on modified .py "
-    "files before finishing; tests, commit, and Draft PR are handled separately by the Controller."
+    "allowed_write_paths; tests, commit, and Draft PR are handled separately by the Controller."
 )
 
 
