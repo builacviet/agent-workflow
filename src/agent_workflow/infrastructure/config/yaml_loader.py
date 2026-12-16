@@ -59,6 +59,189 @@ def _check_node(node: Node, seen: set[int], depth: int = 0) -> None:
             _check_node(child, seen, depth + 1)
 
 
+_V1_FIELDS = frozenset(
+    {
+        "sandbox_state_dir",
+        "version",
+        "system",
+        "database",
+        "trusted_git",
+        "ci",
+        "identities",
+        "credentials",
+        "agents",
+        "roles",
+        "dispatch",
+    }
+)
+_V2_FIELDS = _V1_FIELDS | {"agent"}
+_DEFAULT_ROLE_INSTRUCTIONS = "docs/conventions/engineering-standards.md"
+_DEFAULT_PHASE_INSTRUCTIONS = "docs/tasks/TASK.md"
+
+
+def _named_items(raw: object) -> list[dict[str, object]]:
+    """Normalize a list of dicts or an id-keyed mapping into a list of dicts."""
+    if isinstance(raw, list):
+        if not all(isinstance(item, dict) for item in raw):
+            raise ValueError
+        return [dict(item) for item in raw]
+    if isinstance(raw, dict):
+        items: list[dict[str, object]] = []
+        for key, value in raw.items():
+            if not isinstance(key, str) or not isinstance(value, dict):
+                raise ValueError
+            if "id" in value and value["id"] != key:
+                raise ValueError
+            items.append({**value, "id": key})
+        return items
+    raise ValueError
+
+
+def _normalize_v2(data: dict[str, object]) -> dict[str, object]:
+    """Expand concise version: 2 YAML into canonical version: 1 structure."""
+    if set(data) - _V2_FIELDS:
+        raise ValueError
+    if "agent" in data and "agents" in data:
+        raise ValueError
+    out = dict(data)
+    out["version"] = 1
+
+    if "system" in out:
+        if not isinstance(out["system"], dict):
+            raise ValueError
+        system = dict(out["system"])
+        system.setdefault("repository", "builacviet/agent-workflow")
+        out["system"] = system
+    if "database" not in out:
+        out["database"] = {"env": "PG_RUNTIME_DSN"}
+    elif out["database"] is None:
+        raise ValueError
+
+    raw_creds = out.get("credentials", [])
+    if not isinstance(raw_creds, list) or not all(
+        isinstance(item, dict) for item in raw_creds
+    ):
+        raise ValueError
+    credentials = [dict(item) for item in raw_creds]
+
+    identities = _named_items(out["identities"]) if "identities" in out else []
+    for identity in identities:
+        ident_id = identity.get("id")
+        if ident_id == "controller":
+            identity.setdefault("access", "read-only")
+        elif ident_id == "worker":
+            identity.setdefault("access", "worker")
+        if "key_env" in identity:
+            if "credential" in identity or not isinstance(ident_id, str):
+                raise ValueError
+            cred_id = f"{ident_id}-key"
+            identity["credential"] = cred_id
+            credentials.append(
+                {
+                    "id": cred_id,
+                    "kind": "github-app",
+                    "env": identity.pop("key_env"),
+                }
+            )
+    if identities:
+        out["identities"] = identities
+
+    if "agent" in out:
+        raw_agent = out.pop("agent")
+        if not isinstance(raw_agent, dict):
+            raise ValueError
+        agents = [dict(raw_agent)]
+    elif "agents" in out:
+        agents = _named_items(out["agents"])
+    else:
+        agents = []
+
+    for agent in agents:
+        agent.setdefault("id", "coder")
+        agent.setdefault("identity_ref", "worker")
+        agent.setdefault("runtime", "codex")
+        agent.setdefault("provider", "openai")
+        has_vol = "auth_volume" in agent
+        has_env = "auth_env" in agent
+        if has_vol and has_env:
+            raise ValueError
+        if has_vol or has_env:
+            if "credential" in agent:
+                raise ValueError
+            agent_id = agent["id"]
+            runtime = agent["runtime"]
+            if not isinstance(agent_id, str) or not isinstance(runtime, str):
+                raise ValueError
+            cred_id = f"{agent_id}-auth" if len(agents) > 1 else "agent-auth"
+            agent["credential"] = cred_id
+            cred: dict[str, object] = {
+                "id": cred_id,
+                "kind": "agent-auth",
+                "purpose": f"{runtime}-auth",
+            }
+            if has_vol:
+                cred["volume"] = agent.pop("auth_volume")
+            else:
+                cred["env"] = agent.pop("auth_env")
+            credentials.append(cred)
+    if agents:
+        out["agents"] = agents
+    if credentials:
+        out["credentials"] = credentials
+
+    first_agent = (
+        agents[0]["id"] if agents and isinstance(agents[0].get("id"), str) else "coder"
+    )
+    if "roles" in out:
+        if not isinstance(out["roles"], list) or not all(
+            isinstance(item, dict) for item in out["roles"]
+        ):
+            raise ValueError
+        roles = [dict(item) for item in out["roles"]]
+        for role in roles:
+            role.setdefault("id", "dev")
+            role.setdefault("phase", "code")
+            if "agent" not in role and "default_agent" not in role:
+                role["agent"] = first_agent
+            role.setdefault("role_instructions", _DEFAULT_ROLE_INSTRUCTIONS)
+            role.setdefault("phase_instructions", _DEFAULT_PHASE_INSTRUCTIONS)
+        out["roles"] = roles
+    elif "dispatch" in out or agents:
+        out["roles"] = [
+            {
+                "id": "dev",
+                "phase": "code",
+                "agent": first_agent,
+                "role_instructions": _DEFAULT_ROLE_INSTRUCTIONS,
+                "phase_instructions": _DEFAULT_PHASE_INSTRUCTIONS,
+            }
+        ]
+
+    if "ci" not in out and any(item.get("id") == "controller" for item in identities):
+        out["ci"] = {"controller_identity": "controller", "gate_required": True}
+    elif "ci" in out:
+        if not isinstance(out["ci"], dict):
+            raise ValueError
+        ci = dict(out["ci"])
+        ci.setdefault("controller_identity", "controller")
+        ci.setdefault("gate_required", True)
+        out["ci"] = ci
+
+    if "dispatch" in out:
+        if not isinstance(out["dispatch"], dict):
+            raise ValueError
+        dispatch = dict(out["dispatch"])
+        dispatch.setdefault("controller_identity", "controller")
+        dispatch.setdefault("worker_identity", "worker")
+        dispatch.setdefault("gate_required", True)
+        dispatch.setdefault("role", "dev")
+        dispatch.setdefault("phase", "code")
+        dispatch.setdefault("timeout_seconds", 1800)
+        out["dispatch"] = dispatch
+
+    return out
+
+
 def load_yaml(text: str) -> dict[str, object]:
     """Validate a nonsecret document; never load .env or resolve secret values."""
     try:
@@ -77,24 +260,16 @@ def load_yaml(text: str) -> dict[str, object]:
                 raise ValueError("invalid YAML scalar") from None
         finally:
             loader.dispose()
-        fields = {
-            "sandbox_state_dir",
-            "version",
-            "system",
-            "database",
-            "trusted_git",
-            "ci",
-            "identities",
-            "credentials",
-            "agents",
-            "roles",
-            "dispatch",
-        }
-        if not isinstance(data, dict) or set(data) - fields:
+        if not isinstance(data, dict):
+            raise ValueError
+        version = data.get("version")
+        if type(version) is not int or version not in {1, 2}:
+            raise ValueError
+        if version == 2:
+            data = _normalize_v2(data)
+        elif set(data) - _V1_FIELDS:
             raise ValueError
         if not {"version", "system", "database"} <= data.keys():
-            raise ValueError
-        if type(data["version"]) is not int or data["version"] != 1:
             raise ValueError
         if data["system"] is None or data["database"] is None:
             raise ValueError
