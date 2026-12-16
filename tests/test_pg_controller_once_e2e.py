@@ -749,6 +749,11 @@ def test_pg_once_runs_native_dev_stages(
     def github_api(method, endpoint, payload=None):
         prefix = f"/repos/{REPOSITORY}/pulls"
         if method == "GET":
+            if (
+                endpoint.startswith(f"/repos/{REPOSITORY}/branches/")
+                and payload is None
+            ):
+                return {"commit": {"sha": base_sha}}
             assert endpoint.startswith(prefix + "?") and payload is None
             return []
         assert method == "POST" and endpoint == prefix
