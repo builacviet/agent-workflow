@@ -5,7 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 python3
     && npm install --global @openai/codex@${CODEX_VERSION} \
     && test "$(codex --version)" = "codex-cli ${CODEX_VERSION}" \
     && python3 -m venv /opt/testenv \
-    && /opt/testenv/bin/pip install --no-cache-dir 'pytest>=8,<10' 'mcp==1.30.0' 'PyYAML>=6.0.2,<7' 'SQLAlchemy>=2.0,<3' \
+    && /opt/testenv/bin/pip install --no-cache-dir 'pytest>=8,<10' 'mcp==1.30.0' 'PyYAML>=6.0.2,<7' 'SQLAlchemy>=2.0,<3' 'ruff==0.17.0' \
     && useradd --uid 10001 --create-home coder
 ENV PATH=/opt/testenv/bin:$PATH HOME=/home/coder CODEX_HOME=/home/coder/.codex
 COPY src/agent_workflow/__init__.py /opt/worker-src/agent_workflow/

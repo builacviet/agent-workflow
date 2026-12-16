@@ -649,6 +649,8 @@ def test_agent_execution_code_prompt_isolated_worker_header():
     assert "follow only the JSON task payload" in header
     assert "AGENTS.md" in header
     assert "allowed_write_paths" in header
+    assert "ruff check --fix" in header
+    assert "ruff format" in header
     assert (
         "tests, commit, and Draft PR are handled separately by the Controller" in header
     )
