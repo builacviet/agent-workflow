@@ -9,13 +9,41 @@ import re
 from pathlib import PurePosixPath
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 
+_SHA256_IMAGE_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_DOCKER_TAG_RE = re.compile(
+    r"^(?:[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?(?::[0-9]+)?/)?"
+    r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*"
+    r":[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
+)
+
+
+def image_reference(value: str) -> str:
+    """Accept an immutable sha256 digest or an explicit Docker repo:tag."""
+    if not isinstance(value, str) or len(value) > 512:
+        raise ValueError("invalid image reference")
+    if value.startswith("sha256:"):
+        if not _SHA256_IMAGE_RE.fullmatch(value):
+            raise ValueError("invalid sha256 image digest")
+        return value
+    if not _DOCKER_TAG_RE.fullmatch(value):
+        raise ValueError("invalid Docker image tag")
+    return value
+
+
 Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$", max_length=100)]
 Text = Annotated[str, Field(min_length=1, max_length=200, pattern=r"^\S(?:.*\S)?$")]
-Image = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
+Image = Annotated[str, AfterValidator(image_reference)]
 
 
 def absolute_path(value: str) -> str:
