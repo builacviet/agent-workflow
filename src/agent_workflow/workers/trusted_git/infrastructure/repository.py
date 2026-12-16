@@ -63,7 +63,7 @@ def git_auth(app: GitHubApp, repo: Path, *args: str) -> bytes:
 
 
 DENIED = {".git", ".secret", ".runtime", ".codex", ".env", "AGENTS.md"}
-GENERATED = {".pytest_cache", "__pycache__"}
+GENERATED = {".pytest_cache", ".ruff_cache", "__pycache__"}
 MAX_BYTES = 10_000_000
 WINDOWS_DEVICES = {"con", "prn", "aux", "nul"} | {
     f"{prefix}{number}" for prefix in ("com", "lpt") for number in range(1, 10)
