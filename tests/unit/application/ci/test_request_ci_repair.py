@@ -326,3 +326,37 @@ def test_controller_checks_client_attaches_failed_steps():
     result = client.list_check_runs(REPO, HEAD)
     assert result["total_count"] == 1
     assert result["check_runs"][0]["failed_steps"] == ["Run pytest"]
+
+
+def test_sanitize_ci_failure_summary_redacts_quoted_keys_and_values():
+    raw = (
+        'JSON: {"password": "hunter2", "api_key": "space secret \\"quoted\\" end", "ok": "safe_field"} '
+        "Python: {'secret': 'my \\'escaped\\' secret with spaces', 'token': 'tok value'} "
+        'PlainKey: password="plain key spaced \\"secret\\"" '
+        "client_secret='single \\'quoted\\' val' "
+        'Unclosed: dsn="unclosed spaced secret'
+    )
+    sanitized = sanitize_ci_failure_summary(raw, max_length=1000)
+    assert '"ok": "safe_field"' in sanitized
+    for leaked in (
+        "hunter2",
+        "space secret",
+        "quoted",
+        "end",
+        "my",
+        "escaped",
+        "secret with spaces",
+        "tok value",
+        "plain key",
+        "single",
+        "val",
+        "unclosed spaced",
+    ):
+        assert leaked not in sanitized
+
+    # Redaction must happen before truncation so no secret prefix survives.
+    long_raw = ("a" * 485) + ' {"password": "very_secret_tail_token_123"}'
+    truncated = sanitize_ci_failure_summary(long_raw)
+    assert len(truncated) <= MAX_CI_FAILURE_SUMMARY_LENGTH
+    assert "very_secret" not in truncated
+    assert "tail_token" not in truncated

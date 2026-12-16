@@ -313,3 +313,48 @@ def test_create_ci_reconcile_use_case_wires_repair_requester():
     checks = Mock(installation_id=17)
     uc = create_ci_reconcile_use_case(factory, checks, installation_id=17)
     assert isinstance(uc.repair_requester, RequestCiRepairUseCase)
+
+
+def test_ci_repair_event_metadata_redacts_json_and_python_quoted_secrets():
+    session = _make_sqlite_session()
+    with session.begin():
+        session.add(_make_task(HEAD_1))
+        session.flush()
+        session.add(
+            CITask(
+                task_id="AUTO-02",
+                pr_number=42,
+                head_sha=HEAD_1,
+                verdict=CiVerdict.FAILURE,
+                repair_heads=0,
+            )
+        )
+
+    @contextmanager
+    def repair_scope():
+        uow = MagicMock()
+        repo = SqlAlchemyCiRepairRepository(session)
+        with session.begin():
+            yield uow, repo
+
+    uc = RequestCiRepairUseCase(repair_scope, clock=lambda: 250.0)
+    transitioned = uc.execute(
+        task_id="AUTO-02",
+        pr_number=42,
+        head_sha=HEAD_1,
+        repair_heads=0,
+        failure_summary=(
+            'CI failed with {"password": "hunter2 spaced \\"quote\\""} '
+            "and {'api_key': 'py secret \\'val\\' with spaces'}"
+        ),
+    )
+    assert transitioned is True
+
+    events = session.query(TaskEvent).filter_by(task_id="AUTO-02").all()
+    assert len(events) == 1
+    meta = json.loads(events[0].metadata_text)
+    summary = meta["failure_summary"]
+    assert "[REDACTED]" in summary
+    for leaked in ("hunter2", "spaced", "quote", "py secret", "val", "with spaces"):
+        assert leaked not in summary
+        assert leaked not in events[0].metadata_text

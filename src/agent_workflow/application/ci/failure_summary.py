@@ -27,8 +27,12 @@ _TOKEN_PREFIX_PATTERN = re.compile(
     r"xox[baprs]-[A-Za-z0-9-]+|AIza[0-9A-Za-z_-]+|ya29\.[A-Za-z0-9._-]+)\b"
 )
 _KV_SECRET_PATTERN = re.compile(
-    r"(?i)\b(password|passwd|secret|token|api[_-]?key|apikey|access[_-]?key|"
-    r"private[_-]?key|client[_-]?secret|dsn)\s*([:=])\s*([^\s,;]+)"
+    r"(?i)(?P<kq>[\"']?)\b"
+    r"(?P<key>password|passwd|secret|token|api[_-]?key|apikey|access[_-]?key|"
+    r"private[_-]?key|client[_-]?secret|dsn)"
+    r"\b(?P=kq)\s*(?P<sep>[:=])\s*"
+    r"(?P<val>\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|"
+    r"\"(?:\\.|[^\"\\\r\n])*|'(?:\\.|[^'\\\r\n])*|[^\s,;}\]]+)"
 )
 
 
@@ -44,7 +48,7 @@ def sanitize_ci_failure_summary(
     redacted = _DSN_CREDENTIAL_PATTERN.sub(r"\1[REDACTED]@", redacted)
     redacted = _AUTH_SCHEME_PATTERN.sub(r"\1 [REDACTED]", redacted)
     redacted = _TOKEN_PREFIX_PATTERN.sub("[REDACTED_TOKEN]", redacted)
-    redacted = _KV_SECRET_PATTERN.sub(r"\1\2[REDACTED]", redacted)
+    redacted = _KV_SECRET_PATTERN.sub(r"\g<kq>\g<key>\g<kq>\g<sep>[REDACTED]", redacted)
     return sanitize_notification_text(redacted, max_length=max_length)
 
 
