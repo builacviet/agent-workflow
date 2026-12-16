@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sys
+from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 API_ORIGIN = "https://api.github.com"
@@ -52,6 +53,9 @@ def main() -> None:
         data = json.loads(raw)
         body = request(data["method"], data["endpoint"], data["token"], data["payload"])
         sys.stdout.buffer.write(body)
+    except HTTPError as exc:
+        sys.stdout.buffer.write(json.dumps({"http_status": int(exc.code)}).encode())
+        raise SystemExit(2) from None
     except Exception:
         # No traceback, headers, response or credentials on worker stderr.
         raise SystemExit(1) from None

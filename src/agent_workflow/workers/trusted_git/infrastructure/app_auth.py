@@ -22,6 +22,9 @@ from agent_workflow.application.exceptions import (
 from agent_workflow.budget import check_deadline, operation_timeout
 from agent_workflow.domain.workflow_identity import REPOSITORY
 from agent_workflow.github_app_credentials import validate_worker_app_credentials
+from agent_workflow.workers.trusted_git.application.contracts import (
+    GitHubHttpStatusError,
+)
 from agent_workflow.workers.trusted_git.infrastructure.github import GitHubVerifier
 
 
@@ -56,6 +59,17 @@ def _run_http_worker(data: bytes) -> bytes:
             raise TimeoutError("HTTP request deadline exceeded")
         output, _ = process.communicate(data, timeout=remaining)
         check_deadline()
+        if process.returncode == 2 and len(output) <= 256:
+            try:
+                parsed = json.loads(output)
+            except ValueError:
+                parsed = None
+            if (
+                isinstance(parsed, dict)
+                and type(parsed.get("http_status")) is int
+                and 400 <= parsed["http_status"] <= 599
+            ):
+                raise GitHubHttpStatusError(parsed["http_status"])
         if process.returncode or len(output) > 2_000_000:
             raise RuntimeExecutionError("GitHub App request failed")
         return output
@@ -82,6 +96,8 @@ def request_json(
         ).encode()
         body = _run_http_worker(data)
         return json.loads(body) if body else None
+    except GitHubHttpStatusError as exc:
+        raise GitHubHttpStatusError(exc.status_code) from None
     except (
         OSError,
         subprocess.SubprocessError,

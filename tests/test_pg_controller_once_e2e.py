@@ -740,6 +740,9 @@ def test_pg_once_runs_native_dev_stages(
     monkeypatch.setattr(trusted_composition, "GitHubApp", forbidden)
     verifier = Mock()
     monkeypatch.setattr(trusted_composition, "AppVerifier", Mock(return_value=verifier))
+    monkeypatch.setattr(
+        trusted_composition, "GitHubBranchEnsurer", Mock(return_value=Mock())
+    )
     github = Mock(spec=["api", "identity", "bot_login", "bot_id"])
     github.bot_login = app_slug + "[bot]"
     github.bot_id = bot_id
@@ -749,6 +752,11 @@ def test_pg_once_runs_native_dev_stages(
     def github_api(method, endpoint, payload=None):
         prefix = f"/repos/{REPOSITORY}/pulls"
         if method == "GET":
+            if (
+                endpoint.startswith(f"/repos/{REPOSITORY}/branches/")
+                and payload is None
+            ):
+                return {"commit": {"sha": base_sha}}
             assert endpoint.startswith(prefix + "?") and payload is None
             return []
         assert method == "POST" and endpoint == prefix

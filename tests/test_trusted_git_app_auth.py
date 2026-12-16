@@ -375,3 +375,73 @@ def test_app_verifier_uses_injected_base_without_duplicate_state(app):
     verifier(REPOSITORY, "codex/test", BASE, HEAD)
     assert transport.calls[-2][1].endswith("branches/codex%2Ftest")
     assert transport.calls[-1][1].endswith(f"compare/{BASE}...{HEAD}")
+
+
+def test_http_worker_surfaces_numeric_http_status_without_leaking_body(monkeypatch):
+    import json
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    import agent_workflow.workers.trusted_git.infrastructure.app_auth as app_auth
+    import agent_workflow.workers.trusted_git.infrastructure.http_transport as transport
+    from agent_workflow.workers.trusted_git.application.contracts import (
+        GitHubHttpStatusError,
+    )
+
+    def raise_http_error(*_args, **_kwargs):
+        raise HTTPError(
+            url="https://api.github.com/repos/builacviet/agent-workflow/branches/codex%2Fauto-01",
+            code=404,
+            msg="Not Found",
+            hdrs={"X-Secret-Header": "secret-val"},
+            fp=BytesIO(b'{"message":"secret-body"}'),
+        )
+
+    monkeypatch.setattr(transport, "request", raise_http_error)
+    monkeypatch.setattr(
+        transport.sys,
+        "stdin",
+        type(
+            "Stdin",
+            (),
+            {
+                "buffer": BytesIO(
+                    json.dumps(
+                        {
+                            "method": "GET",
+                            "endpoint": "/repos/builacviet/agent-workflow/branches/codex%2Fauto-01",
+                            "token": "secret-token",
+                            "payload": None,
+                        }
+                    ).encode()
+                )
+            },
+        )(),
+    )
+    out = BytesIO()
+    monkeypatch.setattr(transport.sys, "stdout", type("Stdout", (), {"buffer": out})())
+    with pytest.raises(SystemExit) as exit_info:
+        transport.main()
+    assert exit_info.value.code == 2
+    assert out.getvalue() == b'{"http_status": 404}'
+
+    class StatusProcess:
+        returncode = 2
+
+        def poll(self):
+            return 2
+
+        def communicate(self, *_args, **_kwargs):
+            return b'{"http_status": 422}', None
+
+    monkeypatch.setattr(
+        app_auth.subprocess, "Popen", lambda *args, **kwargs: StatusProcess()
+    )
+    with pytest.raises(GitHubHttpStatusError) as err:
+        app_auth.request_json(
+            "POST", "/repos/builacviet/agent-workflow/git/refs", "secret-token", {}
+        )
+    assert err.value.status_code == 422
+    assert err.value.__suppress_context__
+    assert "secret-token" not in str(err.value)
+    assert "secret-body" not in str(err.value)

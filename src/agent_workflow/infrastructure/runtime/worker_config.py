@@ -160,17 +160,21 @@ def resolve_dynamic_task_settings(
         raise RuntimeContractError("noncanonical worktrees_root")
     worktree = f"{config.worktrees_root}/{task_id}"
     task_root = Path(worktree)
-    if not task_root.is_absolute() or is_linked(task_root) or not task_root.is_dir():
+    if not task_root.is_absolute():
         raise RuntimeContractError("dedicated canonical dynamic worktree required")
-    task_root_resolved = task_root.resolve(strict=True)
+    if task_root.exists() or task_root.is_symlink():
+        if is_linked(task_root) or not task_root.is_dir():
+            raise RuntimeContractError("dedicated canonical dynamic worktree required")
+        task_root_resolved = task_root.resolve(strict=True)
+    else:
+        task_root_resolved = task_root.resolve(strict=False)
     if (
         not task_root_resolved.is_relative_to(wt_root_resolved)
         or task_root_resolved == wt_root_resolved
+        or task_root_resolved.parent != wt_root_resolved
         or str(task_root_resolved) != str(task_root)
     ):
         raise RuntimeContractError("dynamic worktree escapes worktrees_root")
-    if not (task_root_resolved / ".git").is_file():
-        raise RuntimeContractError("dynamic task requires linked Git worktree")
     try:
         independent_path(task_root_resolved, directory=True)
     except InvalidApplicationRequestError:
