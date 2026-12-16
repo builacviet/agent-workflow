@@ -740,6 +740,9 @@ def test_pg_once_runs_native_dev_stages(
     monkeypatch.setattr(trusted_composition, "GitHubApp", forbidden)
     verifier = Mock()
     monkeypatch.setattr(trusted_composition, "AppVerifier", Mock(return_value=verifier))
+    monkeypatch.setattr(
+        trusted_composition, "GitHubBranchEnsurer", Mock(return_value=Mock())
+    )
     github = Mock(spec=["api", "identity", "bot_login", "bot_id"])
     github.bot_login = app_slug + "[bot]"
     github.bot_id = bot_id
