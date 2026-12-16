@@ -94,7 +94,7 @@ def test_unsafe_yaml_rejected(text):
 @pytest.mark.parametrize(
     "path,value",
     [
-        (("version",), 2),
+        (("version",), 3),
         (("version",), True),
         (("version",), "1"),
         (("database", "env"), "OTHER_DSN"),
@@ -980,3 +980,302 @@ def test_yaml_accepts_canonical_windows_forward_slash_paths(document):
     cfg = load(doc)
     assert cfg.system.scratch == "D:/WORK/runtime/agent-workflow/scratch"
     assert cfg.dispatch.worktrees_root == "D:/WORK/Project/agent-workflow/.worktrees"
+
+
+def test_image_tag_schema_and_auto_resolve(document, tmp_path, monkeypatch):
+    from agent_workflow.interfaces.cli.controller_config import read_controller_config
+
+    selected_environment = _posix_selected_env(monkeypatch)
+    for key, value in selected_environment.items():
+        monkeypatch.setenv(key, value)
+
+    trusted_digest = "sha256:" + "a" * 64
+    codex_digest = "sha256:" + "b" * 64
+    doc = copy.deepcopy(document)
+    doc["trusted_git"]["image"] = "agent-workflow-trusted-git:latest"
+    doc["agents"][0]["image"] = "ghcr.io/builacviet/agent-workflow-codex:v1.0.0"
+
+    yaml_path = tmp_path / "controller.yaml"
+    yaml_path.write_text(yaml.safe_dump(doc))
+
+    calls: list[str] = []
+
+    def fake_resolver(image: str) -> str:
+        calls.append(image)
+        return {
+            "agent-workflow-trusted-git:latest": trusted_digest,
+            "ghcr.io/builacviet/agent-workflow-codex:v1.0.0": codex_digest,
+        }[image]
+
+    resolved = read_controller_config(
+        yaml_path, mode="dispatch", image_resolver=fake_resolver
+    )
+    assert resolved.worker is not None
+    assert resolved.worker.trusted_git_image_id == trusted_digest
+    assert resolved.worker.agent_runtime_image_id == codex_digest
+    assert calls == [
+        "agent-workflow-trusted-git:latest",
+        "ghcr.io/builacviet/agent-workflow-codex:v1.0.0",
+    ]
+
+    # sha256 passthrough does not invoke resolver.
+    passthrough_calls: list[str] = []
+    yaml_path.write_text(yaml.safe_dump(document))
+    resolved_sha = read_controller_config(
+        yaml_path,
+        mode="dispatch",
+        image_resolver=lambda img: passthrough_calls.append(img) or "",
+    )
+    assert resolved_sha.worker is not None
+    assert resolved_sha.worker.trusted_git_image_id == document["trusted_git"]["image"]
+    assert resolved_sha.worker.agent_runtime_image_id == document["agents"][0]["image"]
+    assert passthrough_calls == []
+
+    # ci mode does not invoke resolver.
+    yaml_path.write_text(yaml.safe_dump(doc))
+    resolved_ci = read_controller_config(
+        yaml_path,
+        mode="ci",
+        image_resolver=lambda img: pytest.fail(f"unexpected inspect for {img}"),
+    )
+    assert resolved_ci.worker is None
+
+
+def test_image_tag_resolve_fail_closed_and_docker_inspect(
+    document, tmp_path, monkeypatch
+):
+    from agent_workflow.interfaces.cli.controller_config import read_controller_config
+
+    selected_environment = _posix_selected_env(monkeypatch)
+    for key, value in selected_environment.items():
+        monkeypatch.setenv(key, value)
+
+    doc = copy.deepcopy(document)
+    doc["trusted_git"]["image"] = "agent-workflow-trusted-git:latest"
+    doc["agents"][0]["image"] = "agent-workflow-codex:latest"
+    yaml_path = tmp_path / "controller.yaml"
+    yaml_path.write_text(yaml.safe_dump(doc))
+
+    # Missing/failed resolver -> ConfigurationError.
+    def missing_resolver(_image: str) -> str:
+        raise ValueError("not found")
+
+    with pytest.raises(ConfigurationError):
+        read_controller_config(
+            yaml_path, mode="dispatch", image_resolver=missing_resolver
+        )
+
+    # Malformed resolver output -> ConfigurationError.
+    with pytest.raises(ConfigurationError):
+        read_controller_config(
+            yaml_path, mode="dispatch", image_resolver=lambda _img: "not-a-digest"
+        )
+
+    # Two distinct tags resolving to the same digest -> ConfigurationError.
+    same_digest = "sha256:" + "c" * 64
+    with pytest.raises(ConfigurationError):
+        read_controller_config(
+            yaml_path, mode="dispatch", image_resolver=lambda _img: same_digest
+        )
+
+    # Default docker image inspect subprocess path.
+    trusted_digest = "sha256:" + "d" * 64
+    codex_digest = "sha256:" + "e" * 64
+
+    def fake_run(cmd, **_kwargs):
+        image = cmd[-1]
+        digest = (
+            trusted_digest
+            if image == "agent-workflow-trusted-git:latest"
+            else codex_digest
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{digest}\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    resolved = read_controller_config(yaml_path, mode="dispatch")
+    assert resolved.worker is not None
+    assert resolved.worker.trusted_git_image_id == trusted_digest
+    assert resolved.worker.agent_runtime_image_id == codex_digest
+
+    # Non-zero docker image inspect -> fail closed.
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(
+            cmd, 1, stdout="", stderr="No such image"
+        ),
+    )
+    with pytest.raises(ConfigurationError):
+        read_controller_config(yaml_path, mode="dispatch")
+
+
+@pytest.mark.parametrize(
+    "bad_image",
+    [
+        "latest",
+        "sha256:bad",
+        "sha256:" + "A" * 64,
+        ":latest",
+        "agent-workflow-codex:",
+        "bad image:latest",
+    ],
+)
+def test_invalid_image_references_rejected(document, bad_image):
+    doc = copy.deepcopy(document)
+    doc["agents"][0]["image"] = bad_image
+    with pytest.raises(ConfigurationError):
+        load(doc)
+
+
+def test_simplified_yaml_v2_dispatch_and_ci_defaults(tmp_path, monkeypatch):
+    from agent_workflow.interfaces.cli.controller_config import read_controller_config
+
+    selected_environment = _posix_selected_env(monkeypatch)
+    for key, value in selected_environment.items():
+        monkeypatch.setenv(key, value)
+
+    v2_yaml = """\
+version: 2
+sandbox_state_dir: /var/lib/agent-workflow/sandbox-fences
+system:
+  scratch: /srv/agent-workflow/scratch
+trusted_git:
+  image: agent-workflow-trusted-git:latest
+identities:
+  controller:
+    app_id: 1001
+    installation_id: 2001
+    app_slug: example-controller
+    bot_id: 3001
+    key_env: EXAMPLE_CONTROLLER_KEY_FILE
+  worker:
+    app_id: 1002
+    installation_id: 2002
+    app_slug: example-worker
+    bot_id: 3002
+    key_env: EXAMPLE_WORKER_KEY_FILE
+agent:
+  model: gpt-5.4
+  image: agent-workflow-codex:latest
+  auth_volume: agent-workflow-codex-auth-example
+dispatch:
+  worktrees_root: /srv/agent-workflow/worktrees
+"""
+    assert len(v2_yaml.strip().splitlines()) <= 30
+
+    cfg = AppConfig.from_yaml(v2_yaml, mode="dispatch")
+    assert cfg.version == 1
+    assert cfg.ci_gate_required is True
+    assert cfg.system is not None
+    assert cfg.system.repository == "builacviet/agent-workflow"
+    assert cfg.database is not None
+    assert cfg.database.env == "PG_RUNTIME_DSN"
+    assert cfg.dispatch is not None
+    assert cfg.dispatch.timeout_seconds == 1800
+    assert cfg.dispatch.gate_required is True
+    assert cfg.roles[0].role_instructions == "docs/conventions/engineering-standards.md"
+    assert cfg.roles[0].phase_instructions == "docs/tasks/TASK.md"
+
+    yaml_path = tmp_path / "v2.yaml"
+    yaml_path.write_text(v2_yaml)
+    resolved = read_controller_config(
+        yaml_path,
+        mode="dispatch",
+        image_resolver=lambda img: (
+            "sha256:" + "1" * 64 if "trusted-git" in img else "sha256:" + "2" * 64
+        ),
+    )
+    assert resolved.worker is not None
+    assert resolved.worker.model == "gpt-5.4"
+    assert resolved.worker.timeout_seconds == 1800
+    assert resolved.worker.codex_auth_volume == "agent-workflow-codex-auth-example"
+    assert resolved.worker.trusted_git_image_id == "sha256:" + "1" * 64
+    assert resolved.worker.agent_runtime_image_id == "sha256:" + "2" * 64
+
+    # Minimal v2 CI config.
+    v2_ci = """\
+version: 2
+system:
+  scratch: /srv/agent-workflow/scratch
+identities:
+  controller:
+    app_id: 1001
+    installation_id: 2001
+    app_slug: example-controller
+    bot_id: 3001
+    key_env: EXAMPLE_CONTROLLER_KEY_FILE
+"""
+    ci_cfg = AppConfig.from_yaml(v2_ci, mode="ci")
+    assert ci_cfg.ci_gate_required is True
+    with pytest.raises(ConfigurationError):
+        AppConfig.from_yaml(v2_ci, mode="dispatch")
+
+
+def test_simplified_yaml_v2_overrides_and_fail_closed():
+    # Explicit overrides preserved, including auth_env.
+    v2_override = {
+        "version": 2,
+        "sandbox_state_dir": "/var/lib/agent-workflow/sandbox-fences",
+        "system": {"scratch": "/srv/agent-workflow/scratch"},
+        "trusted_git": {"image": "agent-workflow-trusted-git:latest"},
+        "identities": {
+            "controller": {
+                "app_id": 1001,
+                "installation_id": 2001,
+                "app_slug": "example-controller",
+                "bot_id": 3001,
+                "key_env": "EXAMPLE_CONTROLLER_KEY_FILE",
+            },
+            "worker": {
+                "app_id": 1002,
+                "installation_id": 2002,
+                "app_slug": "example-worker",
+                "bot_id": 3002,
+                "key_env": "EXAMPLE_WORKER_KEY_FILE",
+            },
+        },
+        "agent": {
+            "runtime": "claude",
+            "provider": "anthropic",
+            "model": "claude-sonnet",
+            "image": "agent-workflow-claude:latest",
+            "auth_env": "ANTHROPIC_API_KEY",
+        },
+        "roles": [
+            {
+                "role_instructions": "docs/custom-role.md",
+                "phase_instructions": "docs/custom-phase.md",
+            }
+        ],
+        "dispatch": {
+            "gate_required": False,
+            "timeout_seconds": 600,
+            "worktrees_root": "/srv/worktrees",
+        },
+    }
+    cfg = load(v2_override)
+    assert cfg.ci_gate_required is False
+    assert cfg.dispatch is not None
+    assert cfg.dispatch.timeout_seconds == 600
+    assert cfg.roles[0].role_instructions == "docs/custom-role.md"
+    assert cfg.roles[0].phase_instructions == "docs/custom-phase.md"
+    assert cfg.credentials[2].env == "ANTHROPIC_API_KEY"
+    assert cfg.credentials[2].purpose == "claude-auth"
+
+    # Both agent and agents -> fail closed.
+    bad_both_agents = copy.deepcopy(v2_override)
+    bad_both_agents["agents"] = [copy.deepcopy(v2_override["agent"])]
+    with pytest.raises(ConfigurationError):
+        load(bad_both_agents)
+
+    # Both auth_volume and auth_env -> fail closed.
+    bad_auth = copy.deepcopy(v2_override)
+    bad_auth["agent"]["auth_volume"] = "agent-workflow-claude-auth-main"
+    with pytest.raises(ConfigurationError):
+        load(bad_auth)
+
+    # Inline secret in v2 -> fail closed.
+    bad_secret = copy.deepcopy(v2_override)
+    bad_secret["agent"]["model"] = "sk-proj-abcdefgh123456789"
+    with pytest.raises(ConfigurationError):
+        load(bad_secret)
