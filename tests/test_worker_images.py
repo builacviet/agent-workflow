@@ -864,3 +864,47 @@ def test_codex_plugin_and_docker_runtime_effort_support(host, tmp_path):
         )
     launch.assert_called_once()
     assert "WFC_PLUGIN_EFFORT=xhigh" in launch.call_args.args[0]
+
+
+def test_conftest_allows_only_tmp_path_on_linux_tmpfs(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import conftest as tests_conftest
+
+    from agent_workflow import sandbox_state_paths
+
+    fake_tmp = Path("/tmp/pytest-of-coder/test-0")
+    monkeypatch.setattr(sys, "platform", "linux")
+    fake_request = SimpleNamespace(
+        path=Path(__file__),
+        fixturenames=("tmp_path",),
+        getfixturevalue=lambda name: fake_tmp,
+    )
+    tests_conftest._allow_tmp_path_on_linux_tmpfs.__wrapped__(fake_request, monkeypatch)
+
+    mountinfo = f"1 1 0:1 / {fake_tmp.as_posix()} rw - tmpfs tmpfs rw\n"
+    assert (
+        sandbox_state_paths._linux_mount_type(fake_tmp / "fences", mountinfo) == "ext4"
+    )
+
+    outside = Path("/tmp/outside-tmp-path")
+    outside_mountinfo = "1 1 0:1 / /tmp rw - tmpfs tmpfs rw\n"
+    assert sandbox_state_paths._linux_mount_type(outside, outside_mountinfo) == "tmpfs"
+
+
+def test_conftest_skips_universal_sandbox_tests(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import conftest as tests_conftest
+
+    from agent_workflow import sandbox_state_paths
+
+    orig = sandbox_state_paths._linux_mount_type
+    monkeypatch.setattr(sys, "platform", "linux")
+    fake_request = SimpleNamespace(
+        path=Path("tests/test_universal_sandbox.py"),
+        fixturenames=("tmp_path",),
+        getfixturevalue=lambda name: tmp_path,
+    )
+    tests_conftest._allow_tmp_path_on_linux_tmpfs.__wrapped__(fake_request, monkeypatch)
+    assert sandbox_state_paths._linux_mount_type is orig
