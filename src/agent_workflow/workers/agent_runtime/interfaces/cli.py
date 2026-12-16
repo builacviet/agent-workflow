@@ -161,8 +161,8 @@ def _format_modified_python_files(
     if not changed:
         return
     for cmd in (
-        ["ruff", "check", "--fix", "--quiet", "--", *changed],
-        ["ruff", "format", "--quiet", "--", *changed],
+        ["ruff", "check", "--no-cache", "--fix", "--quiet", "--", *changed],
+        ["ruff", "format", "--no-cache", "--quiet", "--", *changed],
     ):
         try:
             subprocess.run(cmd, cwd=root, check=False, timeout=60)

@@ -47,8 +47,25 @@ def test_format_modified_python_files_runs_ruff_only_on_changed(
     cli._format_modified_python_files(tmp_path, before, after)
 
     assert [call.args[0] for call in run_mock.call_args_list] == [
-        ["ruff", "check", "--fix", "--quiet", "--", "modified.py", "sub/created.py"],
-        ["ruff", "format", "--quiet", "--", "modified.py", "sub/created.py"],
+        [
+            "ruff",
+            "check",
+            "--no-cache",
+            "--fix",
+            "--quiet",
+            "--",
+            "modified.py",
+            "sub/created.py",
+        ],
+        [
+            "ruff",
+            "format",
+            "--no-cache",
+            "--quiet",
+            "--",
+            "modified.py",
+            "sub/created.py",
+        ],
     ]
     assert all(call.kwargs["cwd"] == tmp_path for call in run_mock.call_args_list)
 
@@ -84,3 +101,19 @@ def test_main_code_runs_ruff_only_on_zero_exit(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(cli, "execute_main", lambda use_case: 0)
     assert cli.main() == 0
     format_mock.assert_called_once()
+
+
+def test_ruff_cache_ignored_in_repository_and_workspace(tmp_path: Path):
+    from agent_workflow.infrastructure.runtime import workspace
+    from agent_workflow.workers.trusted_git.infrastructure import repository
+
+    assert ".ruff_cache" in repository.GENERATED
+    assert ".ruff_cache" in workspace.GENERATED
+
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    digest_without_cache = workspace.source_digest(tmp_path)
+
+    ruff_cache = tmp_path / ".ruff_cache"
+    ruff_cache.mkdir()
+    (ruff_cache / "CACHEDIR.TAG").write_text("tag\n", encoding="utf-8")
+    assert workspace.source_digest(tmp_path) == digest_without_cache
