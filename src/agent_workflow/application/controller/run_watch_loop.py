@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -14,6 +15,39 @@ from dataclasses import dataclass
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
 
 _LOGGER = logging.getLogger("agent_workflow.application.controller.run_watch_loop")
+
+_MAX_ERROR_MESSAGE_LENGTH = 240
+_PEM_PATTERN = re.compile(
+    r"-----BEGIN [^-]+-----.*?(?:-----END [^-]+-----|$)",
+    re.IGNORECASE,
+)
+_DSN_CREDENTIAL_PATTERN = re.compile(
+    r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s:@]+):([^@\s]+)@"
+)
+_AUTH_SCHEME_PATTERN = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9\-._~+/]+=*")
+_TOKEN_PREFIX_PATTERN = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+|xox[baprs]-[A-Za-z0-9-]+|AIza[0-9A-Za-z_-]+)\b"
+)
+_KV_SECRET_PATTERN = re.compile(
+    r"(?i)\b(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)\s*([:=])\s*([^\s,;]+)"
+)
+
+
+def _sanitize_error_message(
+    exc: Exception, *, max_length: int = _MAX_ERROR_MESSAGE_LENGTH
+) -> str:
+    """Return a bounded, single-line, credential-redacted error message."""
+    single_line = " ".join(str(exc).split())
+    if not single_line:
+        return "(no message)"
+    sanitized = _PEM_PATTERN.sub("[REDACTED_PEM]", single_line)
+    sanitized = _DSN_CREDENTIAL_PATTERN.sub(r"\1[REDACTED]@", sanitized)
+    sanitized = _AUTH_SCHEME_PATTERN.sub(r"\1 [REDACTED]", sanitized)
+    sanitized = _TOKEN_PREFIX_PATTERN.sub("[REDACTED_TOKEN]", sanitized)
+    sanitized = _KV_SECRET_PATTERN.sub(r"\1\2[REDACTED]", sanitized)
+    if len(sanitized) > max_length:
+        return f"{sanitized[: max_length - 3]}..."
+    return sanitized
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,9 +201,13 @@ class RunControllerWatchUseCase:
             return bool(step())
         except Exception as exc:
             error_type = type(exc).__name__
+            sanitized_error = _sanitize_error_message(exc)
             errors.append(f"{step_name}: {error_type}")
             _LOGGER.warning(
-                "watch_tick_step_failed",
+                "watch_tick_step_failed step=%s error_type=%s error=%s",
+                step_name,
+                error_type,
+                sanitized_error,
                 extra={
                     "tick_number": tick_number,
                     "step": step_name,

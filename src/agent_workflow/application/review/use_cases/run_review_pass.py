@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast, get_args
 
@@ -119,8 +119,14 @@ def _parse_finding(raw: object) -> ReviewFinding:
     line = raw.get("line")
     if line is not None and (type(line) is not int or line < 1):
         raise InvalidApplicationRequestError("finding line must be a positive integer")
+    raw_finding_id = raw["finding_id"]
+    finding_id = (
+        raw_finding_id.strip()
+        if isinstance(raw_finding_id, str) and raw_finding_id.strip()
+        else "__PENDING_NORMALIZE__"
+    )
     return ReviewFinding(
-        finding_id=cast(str, raw["finding_id"]),
+        finding_id=finding_id,
         severity=cast(FindingSeverity, severity),
         acceptance_criterion=cast(str, raw["acceptance_criterion"]),
         file_path=cast(str, raw["file_path"]),
@@ -131,11 +137,45 @@ def _parse_finding(raw: object) -> ReviewFinding:
     )
 
 
+def _normalize_finding_ids(
+    findings: tuple[ReviewFinding, ...],
+    *,
+    task_id: str,
+    review_round: int,
+    prior_finding_ids: set[str],
+) -> tuple[ReviewFinding, ...]:
+    """Ensure every finding has a non-blank, unique finding_id."""
+    seen_ids = set(prior_finding_ids)
+    normalized: list[ReviewFinding] = []
+    for index, finding in enumerate(findings, start=1):
+        candidate = (
+            finding.finding_id.strip() if isinstance(finding.finding_id, str) else ""
+        )
+        if (
+            not candidate
+            or candidate == "__PENDING_NORMALIZE__"
+            or candidate in seen_ids
+        ):
+            suffix = 0
+            base = f"{task_id}-R{review_round}-{index}"
+            while True:
+                candidate = base if suffix == 0 else f"{base}-{suffix}"
+                if candidate not in seen_ids:
+                    break
+                suffix += 1
+        seen_ids.add(candidate)
+        if candidate != finding.finding_id:
+            finding = replace(finding, finding_id=candidate)
+        normalized.append(finding)
+    return tuple(normalized)
+
+
 def validate_verdict_payload(
     payload: object,
     *,
     review_round: int,
     prior_finding_ids: set[str],
+    task_id: str = "TASK",
 ) -> tuple[WorkflowStatus, str, tuple[ReviewFinding, ...], dict[str, Resolution]]:
     """Strictly validate reviewer output before persisting; fail closed on any anomaly."""
     if not isinstance(payload, ReviewVerdictPayload):
@@ -169,6 +209,13 @@ def validate_verdict_payload(
         ):
             raise InvalidApplicationRequestError("invalid prior resolution")
         resolutions[key] = cast(Resolution, value)
+
+    findings = _normalize_finding_ids(
+        findings,
+        task_id=task_id,
+        review_round=review_round,
+        prior_finding_ids=prior_finding_ids,
+    )
 
     verdict_allowed(
         review_round,
@@ -262,6 +309,7 @@ class RunReviewPassUseCase:
             payload,
             review_round=claim.review_round,
             prior_finding_ids=prior_finding_ids,
+            task_id=task_id,
         )
 
         submission = ReviewSubmission(

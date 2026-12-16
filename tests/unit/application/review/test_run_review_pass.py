@@ -721,3 +721,67 @@ def test_compose_review_execution_wires_optional_github_publisher_when_env_confi
     ) as use_case:
         assert isinstance(use_case._github_publisher, TrustedGitHubReviewPublisher)
         assert use_case._pr_number_reader is not None
+
+
+def test_validate_verdict_payload_normalizes_blank_and_colliding_finding_ids():
+    payload = ReviewVerdictPayload(
+        verdict="ESCALATED",
+        summary="Found issues.",
+        findings=[
+            {
+                "finding_id": "",
+                "severity": "high",
+                "acceptance_criterion": "AC-1",
+                "file_path": "src/a.py",
+                "description": "Blank id",
+                "suggested_correction": "Fix A",
+                "required_verification": "pytest tests/test_a.py",
+            },
+            {
+                "finding_id": "PRIOR-1",
+                "severity": "medium",
+                "acceptance_criterion": "AC-2",
+                "file_path": "src/b.py",
+                "description": "Collides with prior",
+                "suggested_correction": "Fix B",
+                "required_verification": "pytest tests/test_b.py",
+            },
+            {
+                "finding_id": "F-DUP",
+                "severity": "low",
+                "acceptance_criterion": "AC-3",
+                "file_path": "src/c.py",
+                "description": "First F-DUP",
+                "suggested_correction": "Fix C",
+                "required_verification": "pytest tests/test_c.py",
+            },
+            {
+                "finding_id": "F-DUP",
+                "severity": "low",
+                "acceptance_criterion": "AC-4",
+                "file_path": "src/d.py",
+                "description": "Duplicate F-DUP",
+                "suggested_correction": "Fix D",
+                "required_verification": "pytest tests/test_d.py",
+            },
+        ],
+        prior_resolutions={"PRIOR-1": "FIXED", "TASK-9-R2-2": "FIXED"},
+    )
+
+    verdict, _summary, findings, _resolutions = validate_verdict_payload(
+        payload,
+        review_round=2,
+        prior_finding_ids={"PRIOR-1", "TASK-9-R2-2"},
+        task_id="TASK-9",
+    )
+
+    assert verdict is WorkflowStatus.ESCALATED
+    assert [f.finding_id for f in findings] == [
+        "TASK-9-R2-1",
+        "TASK-9-R2-2-1",
+        "F-DUP",
+        "TASK-9-R2-4",
+    ]
+    assert findings[0].description == "Blank id"
+    assert findings[1].description == "Collides with prior"
+    assert findings[3].description == "Duplicate F-DUP"
