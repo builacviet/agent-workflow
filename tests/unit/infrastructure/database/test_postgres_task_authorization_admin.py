@@ -375,3 +375,42 @@ def test_composition_injects_same_scoped_session(monkeypatch):
         )
         assert use_case is use_case_type.return_value
     session_scope.__exit__.assert_called_once()
+
+
+def test_provision_task_spec_contract_and_defaults():
+    assert set(ProvisionTaskSpec.model_fields) == {
+        "task_id",
+        "title",
+        "description",
+        "acceptance_criteria",
+        "definition_of_done",
+        "repository",
+        "branch",
+        "base_sha",
+        "requested_effort",
+        "risk_level",
+        "require_verified_effort",
+        "context_paths",
+        "synthetic",
+    }
+    data = {
+        "task_id": "CONTRACT-1",
+        "title": "Contract check",
+        "description": "Synthetic spec",
+        "acceptance_criteria": ["preserve contract"],
+        "definition_of_done": "tests pass",
+        "repository": REPOSITORY,
+        "branch": "codex/contract-check",
+        "base_sha": "a" * 40,
+        "requested_effort": "medium",
+        "risk_level": "low",
+        "context_paths": ["docs/handoff.md"],
+    }
+    with pytest.raises(ValidationError):
+        ProvisionTaskSpec.model_validate({**data, "unapproved_extension": True})
+
+    command = ProvisionTaskSpec.model_validate(data).to_command()
+    assert command.spec.require_verified_effort is True
+    assert command.spec.synthetic is False
+    assert command.spec.acceptance_criteria == ("preserve contract",)
+    assert command.spec.context_paths == ("docs/handoff.md",)
