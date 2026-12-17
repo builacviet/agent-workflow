@@ -16,7 +16,7 @@ from agent_workflow.contracts.agent_runtime import (
     ExecuteAgentRequest,
     ExecuteAgentResponse,
 )
-from agent_workflow.workers.agent_runtime.infrastructure.executor_helpers import (
+from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     PLUGIN_MODEL_ENV,
     PLUGIN_RUNTIME_ENV,
     extract_verdict_json,
