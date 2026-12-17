@@ -21,6 +21,7 @@ from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     PLUGIN_EFFORT_ENV,
     PLUGIN_MODEL_ENV,
     SafeRuntimeExecutionError,
+    build_review_prompt,
     sanitize_stderr,
 )
 
@@ -168,23 +169,7 @@ class CodexCliExecutor:
             timeout = min(request.deadline - time.time(), runtime_limit)
             if timeout <= 0:
                 _fail("expired deadline")
-            review_prompt = (
-                f"{request.prompt}\n\n"
-                "Do NOT run any shell commands, file readers, or other tools; "
-                "all review evidence is already provided inline below.\n\n"
-                "Return ONLY a single valid JSON object matching ReviewVerdictPayload "
-                "with keys: verdict, summary, findings, prior_resolutions, "
-                "blocking_count, reviewed_head_sha. "
-                "verdict must be APPROVED, CHANGES_REQUESTED, or ESCALATED. "
-                "Each finding has finding_id, severity (low, medium, high, critical), "
-                "acceptance_criterion, file_path, optional positive integer line, "
-                "description, suggested_correction, and required_verification. "
-                "prior_resolutions maps prior finding IDs to FIXED, NOT_FIXED, "
-                "PARTIALLY_FIXED, or NOT_VERIFIED; use {} when there are none. "
-                "blocking_count must be a non-negative integer. "
-                "reviewed_head_sha must be the exact reviewed HEAD.\n\n"
-                f"Evidence bundle JSON:\n{json.dumps(bundle_data, sort_keys=True)}"
-            )
+            review_prompt = build_review_prompt(request.prompt, bundle_data)
             with TemporaryDirectory(prefix="codex-review-") as scratch:
                 scratch_path = Path(scratch)
                 env["HOME"] = scratch

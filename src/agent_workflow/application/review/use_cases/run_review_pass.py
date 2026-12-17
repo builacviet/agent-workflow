@@ -48,6 +48,7 @@ from agent_workflow.application.review.use_cases.write_contracts import (
     SubmitReviewInput,
 )
 from agent_workflow.application.runtime.dtos import RuntimeSpec
+from agent_workflow.application.runtime.prompts import load_and_format_instructions
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.review.policy import verdict_allowed
 from agent_workflow.domain.states import WorkflowStatus
@@ -244,9 +245,21 @@ class RunReviewPassUseCase:
         github_publisher: IGitHubReviewPublisher | None = None,
         pr_number_reader: IReviewPrNumberReader | None = None,
         owner_notifier: IOwnerNotifier | None = None,
+        reviewer_instruction_paths: tuple[str, str] | None = None,
+        repo_path: Path | None = None,
     ) -> None:
         if not isinstance(reviewer, str) or not reviewer.strip():
             raise InvalidApplicationRequestError("reviewer identity must be non-blank")
+        if reviewer_instruction_paths is not None and (
+            not isinstance(reviewer_instruction_paths, tuple)
+            or len(reviewer_instruction_paths) != 2
+            or not all(
+                isinstance(p, str) and p.strip() for p in reviewer_instruction_paths
+            )
+        ):
+            raise InvalidApplicationRequestError(
+                "reviewer_instruction_paths must be a 2-tuple of non-blank paths"
+            )
         self._list_queue = list_queue
         self._get_context = get_context
         self._claim_review = claim_review
@@ -258,6 +271,8 @@ class RunReviewPassUseCase:
         self._github_publisher = github_publisher
         self._pr_number_reader = pr_number_reader
         self._owner_notifier = owner_notifier
+        self._reviewer_instruction_paths = reviewer_instruction_paths
+        self._repo_path = repo_path
 
     def execute(self, request: RunReviewPassInput | None = None) -> RunReviewPassOutput:
         req = request if request is not None else RunReviewPassInput()
@@ -288,6 +303,18 @@ class RunReviewPassUseCase:
             review_round=claim.review_round,
         )
 
+        instructions: str | None = None
+        if self._reviewer_instruction_paths is not None:
+            if self._repo_path is None:
+                raise InvalidApplicationRequestError(
+                    "repo_path is required when reviewer_instruction_paths is configured"
+                )
+            instructions = load_and_format_instructions(
+                self._repo_path,
+                role_path=self._reviewer_instruction_paths[0],
+                phase_path=self._reviewer_instruction_paths[1],
+            )
+
         runtime_spec = self._resolve_runtime_spec(context)
         payload = self._executor.execute(
             ReviewExecutionRequest(
@@ -297,6 +324,7 @@ class RunReviewPassUseCase:
                 review_round=claim.review_round,
                 bundle_path=staged.bundle_path,
                 runtime_spec=runtime_spec,
+                instructions=instructions,
             )
         )
 

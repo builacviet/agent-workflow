@@ -221,6 +221,14 @@ def compose_review_execution(
             agents=app_config.agents,
             credentials=app_config.credentials,
         )
+        reviewer_instruction_paths = next(
+            (
+                (role.role_instructions, role.phase_instructions)
+                for role in app_config.roles
+                if role.id == "tl-reviewer" and role.phase == "review"
+            ),
+            None,
+        )
         github_publisher = _load_optional_github_publisher(environ)
         yield RunReviewPassUseCase(
             list_queue=list_queue,  # type: ignore[arg-type]
@@ -233,4 +241,6 @@ def compose_review_execution(
             github_publisher=github_publisher,
             pr_number_reader=ci_digest_reader,
             owner_notifier=owner_notifier,
+            reviewer_instruction_paths=reviewer_instruction_paths,
+            repo_path=checkout_path,
         )

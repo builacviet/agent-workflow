@@ -171,6 +171,7 @@ class ReviewExecutionRequest:
     review_round: int
     bundle_path: Path
     runtime_spec: RuntimeSpec
+    instructions: str | None = None
 
 
 @dataclass(frozen=True)
