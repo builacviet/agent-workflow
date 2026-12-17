@@ -67,6 +67,7 @@ from agent_workflow.infrastructure.database.repositories.ci_state_reader import 
 )
 from agent_workflow.infrastructure.database.repositories.ci_state_repository import (
     SqlAlchemyCiAcknowledgmentRepository,
+    SqlAlchemyCiStateRepository,
 )
 from agent_workflow.infrastructure.database.repositories.task_handoff import (
     PostgresHandoffRepository,
@@ -213,15 +214,15 @@ def test_ci_read_scope_rolls_back_without_commit(fail_during_read, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("persisted_pr", "persisted_head", "expected_error"),
+    ("persisted_pr", "persisted_head", "should_track", "expected_error"),
     [
-        (PR, HEAD, None),
-        (PR + 1, HEAD, "CI tracking PR differs"),
-        (PR, NEXT, "CI tracking HEAD differs"),
+        (PR, HEAD, False, None),
+        (PR + 1, HEAD, False, "CI tracking PR differs"),
+        (PR, NEXT, True, None),
     ],
 )
 def test_ci_tracking_use_case_load_decide_write_atomically(
-    persisted_pr, persisted_head, expected_error
+    persisted_pr, persisted_head, should_track, expected_error
 ):
     """A fake scope proves the decision belongs in Application, not Infra."""
     task = CiTrackingSnapshot(
@@ -238,12 +239,63 @@ def test_ci_tracking_use_case_load_decide_write_atomically(
         with pytest.raises(BusinessRuleError, match=expected_error):
             TrackCiTaskUseCase(provider).execute("sample", PR, HEAD)
         operation.track.assert_not_called()
+        uow.commit.assert_not_called()
+    elif should_track:
+        TrackCiTaskUseCase(provider).execute("sample", PR, HEAD)
+        operation.track.assert_called_once_with("sample", PR, HEAD)
+        uow.commit.assert_called_once_with()
     else:
         TrackCiTaskUseCase(provider).execute("sample", PR, HEAD)
         operation.track.assert_not_called()  # Replay: no new binding.
+        uow.commit.assert_not_called()
     operation.load_for_tracking.assert_called_once_with("sample")
     provider.assert_called_once_with()
-    uow.commit.assert_not_called()
+
+
+def test_ci_state_repository_track_inserts_or_rebinds_existing_binding():
+    task_row = SimpleNamespace(
+        task_id="sample",
+        status="READY_IN_REVIEW",
+        repository=REPO,
+        current_head_sha=NEXT,
+    )
+    existing_binding = SimpleNamespace(
+        task_id="sample",
+        pr_number=PR,
+        head_sha=HEAD,
+        verdict="SUCCESS",
+    )
+    session = MagicMock(spec=Session)
+    session.get.side_effect = [task_row, existing_binding]
+    repo = SqlAlchemyCiStateRepository(session)
+
+    snapshot = repo.load_for_tracking("sample")
+    assert snapshot.needs_binding(PR, NEXT) is True
+    repo.track("sample", PR, NEXT)
+
+    assert existing_binding.head_sha == NEXT
+    assert existing_binding.verdict == "BLOCKED"
+    session.add.assert_not_called()
+
+    missing_session = MagicMock(spec=Session)
+    missing_session.get.side_effect = [task_row, None]
+    missing_repo = SqlAlchemyCiStateRepository(missing_session)
+    assert missing_repo.load_for_tracking("sample").needs_binding(PR, NEXT) is True
+    missing_repo.track("sample", PR, NEXT)
+    missing_session.add.assert_called_once()
+    inserted = missing_session.add.call_args.args[0]
+    assert isinstance(inserted, CITask)
+    assert (
+        inserted.task_id,
+        inserted.pr_number,
+        inserted.head_sha,
+        inserted.verdict,
+    ) == (
+        "sample",
+        PR,
+        NEXT,
+        "BLOCKED",
+    )
 
 
 def test_ci_tracking_use_case_creates_missing_binding():
@@ -540,11 +592,16 @@ def test_authorized_binding_and_exact_identity(setup, mcp_provider_env):
         pytest.raises(BusinessRuleError, match="verified exact-HEAD CI is required"),
     ):
         claim_use_case.execute(ClaimReviewInput(task_id, NEXT, "lead"))
-    with pytest.raises(BusinessRuleError, match="HEAD differs"):
-        track(task_id, PR, NEXT)
+    with pytest.raises(BusinessRuleError, match="PR differs"):
+        track(task_id, PR + 1, NEXT)
+    # Round-2+ tracking on the same PR updates head_sha and resets verdict to BLOCKED.
+    track(task_id, PR, NEXT)
+    assert reader.tracked() == (CiTrackedTaskSnapshot(task_id, PR, NEXT, "BLOCKED", 0),)
+    assert not approved(task_id, NEXT)
     with pytest.raises(BusinessRuleError, match="mismatched"):
         record(valid)
     assert len(observations(factory, task_id)) == 1
+    assert observations(factory, task_id)[0]["head_sha"] == HEAD
 
 
 @pytest.mark.parametrize("ci_required", ["1", "0"], ids=["required", "disabled"])

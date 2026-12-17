@@ -74,12 +74,30 @@ def test_postgres_baseline_tables_and_version():
             and idx["column_names"] == ["body_digest"]
             for idx in inspector.get_indexes("webhook_inbox", schema="public")
         )
+        dispatch_indexes = {
+            idx["name"]: idx
+            for idx in inspector.get_indexes("agent_dispatches", schema="public")
+        }
+        assert dispatch_indexes["dispatch_replay_guard"]["unique"]
+        assert dispatch_indexes["dispatch_replay_guard"]["column_names"] == [
+            "task_id",
+            "round_number",
+            "input_sha",
+        ]
+        assert dispatch_indexes["agent_dispatch_identity"]["unique"]
+        assert dispatch_indexes["agent_dispatch_identity"]["column_names"] == [
+            "role",
+            "phase",
+            "subject_type",
+            "subject_id",
+            "subject_version",
+        ]
         with engine.connect() as conn:
             assert (
                 conn.execute(
                     sa.text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "pg02f_task_backlog"
+                == "pg02g_partial_dispatch_replay"
             )
     finally:
         engine.dispose()
@@ -557,6 +575,148 @@ def test_task_backlog_upgrade_preserves_legacy_and_enforces_constraints():
                     "VALUES ('draft-1', 'legacy-1')"
                 )
             )
+            transaction.rollback()
+    finally:
+        engine.dispose()
+
+
+def test_partial_dispatch_replay_model_and_migration_metadata():
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    from agent_workflow.infrastructure.database.models import AgentDispatch
+
+    config = Config()
+    config.set_main_option(
+        "script_location", str(Path(__file__).resolve().parents[1] / "alembic")
+    )
+    revision = ScriptDirectory.from_config(config).get_revision(
+        "pg02g_partial_dispatch_replay"
+    )
+    assert revision is not None
+    assert revision.down_revision == "pg02f_task_backlog"
+    assert callable(revision.module.upgrade)
+    assert callable(revision.module.downgrade)
+
+    indexes = {idx.name: idx for idx in AgentDispatch.__table__.indexes}
+    assert set(indexes) >= {"dispatch_replay_guard", "agent_dispatch_identity"}
+    assert indexes["dispatch_replay_guard"].unique is True
+    assert [col.name for col in indexes["dispatch_replay_guard"].columns] == [
+        "task_id",
+        "round_number",
+        "input_sha",
+    ]
+    assert (
+        str(indexes["dispatch_replay_guard"].dialect_options["postgresql"]["where"])
+        == "status <> 'ACKNOWLEDGED'"
+    )
+    assert indexes["agent_dispatch_identity"].unique is True
+    assert [col.name for col in indexes["agent_dispatch_identity"].columns] == [
+        "role",
+        "phase",
+        "subject_type",
+        "subject_id",
+        "subject_version",
+    ]
+    assert (
+        str(indexes["agent_dispatch_identity"].dialect_options["postgresql"]["where"])
+        == "status <> 'ACKNOWLEDGED'"
+    )
+
+
+def test_partial_dispatch_replay_upgrade_and_downgrade():
+    import uuid
+
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+
+    config = Config()
+    config.set_main_option(
+        "script_location", str(Path(__file__).resolve().parents[1] / "alembic")
+    )
+    revision = ScriptDirectory.from_config(config).get_revision(
+        "pg02g_partial_dispatch_replay"
+    )
+    assert revision.down_revision == "pg02f_task_backlog"
+
+    engine = _test_engine()
+    assert engine.url.database in {"workflow_test", "workflow_ci"}
+    schema = "pg02g_" + uuid.uuid4().hex
+    sha = "a" * 40
+    try:
+        with engine.connect() as conn, conn.begin() as transaction:
+            conn.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
+            conn.execute(sa.text(f'SET LOCAL search_path TO "{schema}"'))
+            conn.execute(
+                sa.text(
+                    "CREATE TABLE agent_dispatches ("
+                    "dispatch_id TEXT PRIMARY KEY, "
+                    "role TEXT NOT NULL, "
+                    "phase TEXT NOT NULL, "
+                    "subject_type TEXT NOT NULL, "
+                    "subject_id TEXT NOT NULL, "
+                    "subject_version TEXT NOT NULL, "
+                    "task_id TEXT, "
+                    "round_number INTEGER, "
+                    "input_sha TEXT, "
+                    "status TEXT NOT NULL, "
+                    "slot INTEGER, "
+                    "CONSTRAINT dispatch_replay_guard UNIQUE (task_id, round_number, input_sha), "
+                    "CONSTRAINT agent_dispatch_identity UNIQUE "
+                    "(role, phase, subject_type, subject_id, subject_version)"
+                    ")"
+                )
+            )
+            conn.execute(
+                sa.text(
+                    "INSERT INTO agent_dispatches VALUES "
+                    "('d1', 'dev', 'code', 'task', 'T1', '0:' || :sha, "
+                    "'T1', 0, :sha, 'ACKNOWLEDGED', NULL)"
+                ),
+                {"sha": sha},
+            )
+            with Operations.context(MigrationContext.configure(conn)):
+                revision.module.upgrade()
+
+            # Prior ACKNOWLEDGED row allows a fresh ACTIVE retry row.
+            conn.execute(
+                sa.text(
+                    "INSERT INTO agent_dispatches VALUES "
+                    "('d2', 'dev', 'code', 'task', 'T1', '0:' || :sha, "
+                    "'T1', 0, :sha, 'ACTIVE', 1)"
+                ),
+                {"sha": sha},
+            )
+
+            # Duplicate non-ACKNOWLEDGED rows remain strictly rejected.
+            for idx, status in enumerate(("ACTIVE", "BLOCKED", "DONE"), 3):
+                with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+                    conn.execute(
+                        sa.text(
+                            "INSERT INTO agent_dispatches VALUES "
+                            "(:did, 'dev', 'code', 'task', 'T1', '0:' || :sha, "
+                            "'T1', 0, :sha, :status, NULL)"
+                        ),
+                        {"did": f"d{idx}", "sha": sha, "status": status},
+                    )
+
+            # Clear duplicate acknowledged row and verify downgrade restores constraints.
+            conn.execute(
+                sa.text("DELETE FROM agent_dispatches WHERE dispatch_id = 'd2'")
+            )
+            with Operations.context(MigrationContext.configure(conn)):
+                revision.module.downgrade()
+            with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+                conn.execute(
+                    sa.text(
+                        "INSERT INTO agent_dispatches VALUES "
+                        "('d6', 'dev', 'code', 'task', 'T1', '0:' || :sha, "
+                        "'T1', 0, :sha, 'ACTIVE', 1)"
+                    ),
+                    {"sha": sha},
+                )
             transaction.rollback()
     finally:
         engine.dispose()

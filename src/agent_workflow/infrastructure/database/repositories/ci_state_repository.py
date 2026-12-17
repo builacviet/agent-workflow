@@ -34,6 +34,7 @@ class SqlAlchemyCiStateRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
         self._record_binding: CITask | None = None
+        self._tracking_binding: CITask | None = None
 
     def load_for_tracking(self, task_id: str) -> CiTrackingSnapshot:
         """Lock Task before binding; keep both locked until the Use Case exits."""
@@ -41,8 +42,10 @@ class SqlAlchemyCiStateRepository:
         task = session.get(Task, task_id, with_for_update=True)
         # Fail closed when authorization is absent; no ORM entity escapes.
         if task is None:
+            self._tracking_binding = None
             return CiTrackingSnapshot(None, None, None, None, None)
         binding = session.get(CITask, task_id, with_for_update=True)
+        self._tracking_binding = binding
         return CiTrackingSnapshot(
             task.status,
             task.repository,
@@ -53,6 +56,11 @@ class SqlAlchemyCiStateRepository:
 
     def track(self, task_id: str, pr_number: int, head_sha: str) -> None:
         """Persist a binding authorized by TrackCiTaskUseCase in this transaction."""
+        binding = self._tracking_binding
+        if binding is not None and binding.task_id == task_id:
+            binding.head_sha = head_sha
+            binding.verdict = CiVerdict.BLOCKED
+            return
         self._session.add(
             CITask(
                 task_id=task_id,

@@ -203,14 +203,24 @@ class PostgresDispatchLedger:
                         raise RuntimeAdmissionError(
                             "dispatch identity conflicts with task history"
                         )
-                exists = session.execute(
+                evidence_exists = sql_exists(
+                    select(AgentExecutionEvidence.dispatch_id).where(
+                        AgentExecutionEvidence.dispatch_id == AgentDispatch.dispatch_id
+                    )
+                )
+                blocking_replay = session.execute(
                     select(AgentDispatch.dispatch_id).where(
                         AgentDispatch.task_id == task.task_id,
                         AgentDispatch.round_number == round_number,
                         AgentDispatch.input_sha == sha,
+                        or_(
+                            AgentDispatch.status != DispatchStatus.ACKNOWLEDGED.value,
+                            AgentDispatch.result_sha.is_not(None),
+                            evidence_exists,
+                        ),
                     )
                 ).first()
-                if exists:
+                if blocking_replay:
                     continue
                 dispatch = AgentDispatch(
                     github_app_id=self.identity.app_id,
