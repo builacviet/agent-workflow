@@ -64,6 +64,23 @@ def _is_excluded_container_test(path: str) -> bool:
     return name == "test_universal_sandbox.py" or "sandbox_state_paths" in path
 
 
+def _is_safe_regular_file(source_dir: Path, source_root: Path, rel_path: str) -> bool:
+    parts = rel_path.split("/")
+    current = source_dir
+    for part in parts[:-1]:
+        current = current / part
+        if current.is_symlink() or not current.is_dir():
+            return False
+        if not current.resolve().is_relative_to(source_root):
+            return False
+    candidate = current / parts[-1]
+    return (
+        candidate.is_file()
+        and not candidate.is_symlink()
+        and candidate.resolve().is_relative_to(source_root)
+    )
+
+
 def _select_scoped_test_targets(
     source: object,
     write_paths: Sequence[str],
@@ -90,12 +107,7 @@ def _select_scoped_test_targets(
 
         if _is_valid_test_target_relpath(path):
             if source_dir is not None and source_root is not None:
-                candidate = source_dir.joinpath(*parts)
-                if (
-                    not candidate.is_file()
-                    or candidate.is_symlink()
-                    or not candidate.resolve().is_relative_to(source_root)
-                ):
+                if not _is_safe_regular_file(source_dir, source_root, path):
                     continue
             if not _is_excluded_container_test(path):
                 targets.add(path)
@@ -115,14 +127,19 @@ def _select_scoped_test_targets(
                     if not resolved.is_relative_to(source_root):
                         continue
                     rel = resolved.relative_to(source_root).as_posix()
-                    if _is_valid_test_target_relpath(
-                        rel
-                    ) and not _is_excluded_container_test(rel):
+                    if (
+                        _is_valid_test_target_relpath(rel)
+                        and not _is_excluded_container_test(rel)
+                        and _is_safe_regular_file(source_dir, source_root, rel)
+                    ):
                         targets.add(rel)
 
     if not targets:
         fallback = "tests/test_architecture_boundary.py"
-        if source_dir is None or (source_dir / fallback).is_file():
+        if source_dir is None or (
+            source_root is not None
+            and _is_safe_regular_file(source_dir, source_root, fallback)
+        ):
             targets.add(fallback)
 
     return tuple(sorted(targets)[:50])

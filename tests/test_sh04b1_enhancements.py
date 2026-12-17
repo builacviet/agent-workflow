@@ -26,20 +26,22 @@ from agent_workflow.workers.trusted_git.application.publish import PublishUseCas
 
 
 def test_controller_cli_env_file_does_not_overwrite_existing_env(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     env_file = tmp_path / "controller-host.env"
-    env_file.write_text(
-        "# comment\n"
-        "SH04B1_NEW_KEY=loaded-value\n"
-        'SH04B1_QUOTED="quoted-value"\n'
-        "SH04B1_EXISTING=from-file\n",
-        encoding="utf-8",
+    env_file.write_bytes(
+        b"\xef\xbb\xbf"
+        b"SH04B1_BOM_FIRST=bom-secret-value\n"
+        b"# comment\n"
+        b"SH04B1_NEW_KEY=loaded-value\n"
+        b'SH04B1_QUOTED="quoted-value"\n'
+        b"SH04B1_EXISTING=from-file\n"
     )
     config_path = tmp_path / "agent-workflow.yaml"
     config_path.write_text("version: 1\n", encoding="utf-8")
 
     monkeypatch.setenv("SH04B1_EXISTING", "already-set")
+    monkeypatch.delenv("SH04B1_BOM_FIRST", raising=False)
     monkeypatch.delenv("SH04B1_NEW_KEY", raising=False)
     monkeypatch.delenv("SH04B1_QUOTED", raising=False)
     monkeypatch.setattr(
@@ -47,11 +49,16 @@ def test_controller_cli_env_file_does_not_overwrite_existing_env(
         "read_controller_config",
         lambda path, mode: SimpleNamespace(path=path, mode=mode),
     )
-    captured: list[str] = []
+    captured: list[tuple[str, str]] = []
     monkeypatch.setattr(
         controller_cli.ci_controller,
         "run_ci_command",
-        lambda **_kwargs: captured.append(os.environ.get("SH04B1_NEW_KEY", "")),
+        lambda **_kwargs: captured.append(
+            (
+                os.environ.get("SH04B1_BOM_FIRST", ""),
+                os.environ.get("SH04B1_NEW_KEY", ""),
+            )
+        ),
     )
     monkeypatch.setattr(
         sys,
@@ -71,9 +78,12 @@ def test_controller_cli_env_file_does_not_overwrite_existing_env(
         log_scope=lambda: nullcontext(),
     )
 
-    assert captured == ["loaded-value"]
+    assert captured == [("bom-secret-value", "loaded-value")]
     assert os.environ["SH04B1_QUOTED"] == "quoted-value"
     assert os.environ["SH04B1_EXISTING"] == "already-set"
+    out = capsys.readouterr()
+    assert "bom-secret-value" not in out.out + out.err
+    assert "loaded-value" not in out.out + out.err
 
 
 def test_select_scoped_test_targets_expands_dir_excludes_sandbox_and_falls_back(
@@ -104,6 +114,37 @@ def test_select_scoped_test_targets_expands_dir_excludes_sandbox_and_falls_back(
         [],
     )
     assert fallback == ("tests/test_architecture_boundary.py",)
+
+
+def test_select_scoped_test_targets_rejects_unsafe_fallback_symlink_and_escaping_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "source"
+    tests_dir = source / "tests"
+    tests_dir.mkdir(parents=True)
+    fallback_file = tests_dir / "test_architecture_boundary.py"
+    fallback_file.touch()
+
+    original_is_symlink = Path.is_symlink
+    monkeypatch.setattr(
+        Path,
+        "is_symlink",
+        lambda self: True if self == fallback_file else original_is_symlink(self),
+    )
+    assert _select_scoped_test_targets(source, ["src/a.py"], [], []) == ()
+
+    monkeypatch.undo()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    original_resolve = Path.resolve
+    monkeypatch.setattr(
+        Path,
+        "resolve",
+        lambda self, *args, **kwargs: (
+            outside if self == tests_dir else original_resolve(self, *args, **kwargs)
+        ),
+    )
+    assert _select_scoped_test_targets(source, ["src/a.py"], [], []) == ()
 
 
 def test_publish_use_case_preserves_handoff_uses_title_and_deterministic_body() -> None:
@@ -192,3 +233,82 @@ def test_bundle_builder_verify_commit_exists_auto_fetches_missing_sha(
         ["fetch", "origin", "codex/sh-04b-1"],
         ["cat-file", "-e", f"{sha}^{{commit}}"],
     ]
+
+
+def test_publish_use_case_preserves_unchanged_handoff_and_handles_deletion() -> None:
+    staged_entries: list[Change] = []
+    published_calls: list[tuple[str, str, str]] = []
+
+    def publish(_selected, branch: str, title: str, body: str) -> PublicationReceipt:
+        published_calls.append((branch, title, body))
+        return PublicationReceipt(
+            100, "https://github.com/builacviet/agent-workflow/pull/100"
+        )
+
+    case = PublishUseCase(
+        client=SimpleNamespace(
+            select=lambda _b: SimpleNamespace(number=100), publish=publish
+        ),
+        workspace=SimpleNamespace(
+            collect=lambda _sha, _paths: (
+                Change("src/agent_workflow/a.py", b"x = 2\n", "100644"),
+            ),
+            read_source_file=lambda path: (
+                b"# SH-04B-1\n\nExisting Coder handoff.\n"
+                if path == ".handoff/SH-04B-1.md"
+                else None
+            ),
+            stage=lambda entries: staged_entries.extend(entries),
+            commit=lambda _task_id: "e" * 40,
+            push=lambda _branch: None,
+        ),
+        writable=lambda *_args: True,
+        verify=lambda *_args: None,
+    )
+    request = PublishRequest(
+        PublishContext(
+            repository="builacviet/agent-workflow",
+            branch="codex/sh-04b-1",
+            base_sha="a" * 40,
+            task_id="SH-04B-1",
+            context_paths=(),
+            current_head_sha="b" * 40,
+            status="CHANGES_REQUESTED",
+            completed_review_rounds=1,
+            title="Multi-Runtime DRY & Cleanup",
+        ),
+        input_sha="b" * 40,
+        write_paths=("src/agent_workflow/", ".handoff/SH-04B-1.md"),
+        handoff_path=".handoff/SH-04B-1.md",
+        test_summary="pytest -q: 12 passed",
+    )
+
+    case.execute(request)
+    handoff_entry = next(e for e in staged_entries if e.path == ".handoff/SH-04B-1.md")
+    text = handoff_entry.content.decode("utf-8")
+    assert "Existing Coder handoff." in text
+    assert "## Controller Verification" in text
+    assert "Existing Coder handoff." in published_calls[0][2]
+
+    staged_entries.clear()
+    published_calls.clear()
+    deletion_case = PublishUseCase(
+        client=SimpleNamespace(
+            select=lambda _b: SimpleNamespace(number=100), publish=publish
+        ),
+        workspace=SimpleNamespace(
+            collect=lambda _sha, _paths: (
+                Change(".handoff/SH-04B-1.md", None, "100644"),
+            ),
+            stage=lambda entries: staged_entries.extend(entries),
+            commit=lambda _task_id: "f" * 40,
+            push=lambda _branch: None,
+        ),
+        writable=lambda *_args: True,
+        verify=lambda *_args: None,
+    )
+    deletion_case.execute(request)
+    deleted_handoff = next(
+        e for e in staged_entries if e.path == ".handoff/SH-04B-1.md"
+    )
+    assert "Task: SH-04B-1" in deleted_handoff.content.decode("utf-8")

@@ -109,21 +109,22 @@ class PublishUseCase:
         existing_handoff = next(
             (entry for entry in entries if entry.path == handoff), None
         )
-        handoff_excerpt = ""
+        existing_content: bytes | None = None
         if existing_handoff is not None:
-            raw_handoff = existing_handoff.content.decode(
-                "utf-8", errors="replace"
-            ).strip()
+            existing_content = existing_handoff.content
+        else:
+            read_source_file = getattr(workspace, "read_source_file", None)
+            if callable(read_source_file):
+                existing_content = read_source_file(handoff)
+        handoff_excerpt = ""
+        if existing_content is not None:
+            raw_handoff = existing_content.decode("utf-8", errors="replace").strip()
             handoff_excerpt = raw_handoff[:_MAX_HANDOFF_EXCERPT_CHARS]
         entries = tuple(entry for entry in entries if entry.path != handoff) + (
             Change(
                 handoff,
                 _build_handoff_bytes(
-                    existing_content=(
-                        existing_handoff.content
-                        if existing_handoff is not None
-                        else None
-                    ),
+                    existing_content=existing_content,
                     task_id=context.task_id,
                     base_sha=context.base_sha,
                     branch=context.branch,

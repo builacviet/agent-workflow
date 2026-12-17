@@ -41,7 +41,7 @@ def _load_env_file(env_path: Path) -> None:
     """Load KEY=VALUE pairs from env_path into os.environ without overwriting existing vars."""
     if not env_path.is_file():
         raise ValueError("env-file does not exist")
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+    for raw_line in env_path.read_text(encoding="utf-8-sig").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
