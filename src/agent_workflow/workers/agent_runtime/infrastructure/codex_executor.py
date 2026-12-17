@@ -20,6 +20,7 @@ from agent_workflow.contracts.agent_runtime import (
 from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     PLUGIN_EFFORT_ENV,
     PLUGIN_MODEL_ENV,
+    SafeRuntimeExecutionError,
     sanitize_stderr,
 )
 
@@ -31,7 +32,7 @@ _ALLOWED_EFFORTS: frozenset[str | None] = frozenset(
 def _fail(reason: str) -> NoReturn:
     message = f"Codex execution failed: {reason}"
     print(message, file=sys.stderr, flush=True)
-    raise RuntimeExecutionError(message) from None
+    raise SafeRuntimeExecutionError(message) from None
 
 
 class CodexCliExecutor:

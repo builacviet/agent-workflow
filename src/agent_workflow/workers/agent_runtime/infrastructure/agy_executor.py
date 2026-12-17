@@ -21,6 +21,7 @@ from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     PLUGIN_EFFORT_ENV,
     PLUGIN_MODEL_ENV,
     PLUGIN_RUNTIME_ENV,
+    SafeRuntimeExecutionError,
     extract_verdict_json,
     sanitize_stderr,
 )
@@ -87,7 +88,7 @@ _REVIEW_VERDICT_SCHEMA: dict[str, object] = {
 def _fail(reason: str) -> NoReturn:
     message = f"Agy execution failed: {reason}"
     print(message, file=sys.stderr, flush=True)
-    raise RuntimeExecutionError(message) from None
+    raise SafeRuntimeExecutionError(message) from None
 
 
 def _validate_review_auth_dir(auth_dir: Path) -> None:

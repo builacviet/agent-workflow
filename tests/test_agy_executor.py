@@ -19,6 +19,10 @@ from agent_workflow.contracts.agent_runtime import (
     ExecuteAgentRequest,
     encode_request,
 )
+from agent_workflow.workers.agent_runtime.application.executor_helpers import (
+    SafeRuntimeExecutionError,
+)
+from agent_workflow.workers.agent_runtime.composition import dependencies
 from agent_workflow.workers.agent_runtime.infrastructure import agy_executor
 from agent_workflow.workers.agent_runtime.infrastructure.agy_executor import (
     PLUGIN_EFFORT_ENV,
@@ -516,20 +520,25 @@ def test_worker_cli_factory_map_dispatch_and_main_stderr(
 ) -> None:
     called: list[str] = []
 
-    monkeypatch.setattr(
-        worker_cli,
-        "create_codex_execute_agent",
+    monkeypatch.setitem(
+        dependencies.CODE_EXECUTOR_FACTORIES,
+        "codex",
         lambda: called.append("codex") or "codex_uc",
     )
-    monkeypatch.setattr(
-        worker_cli,
-        "create_gemini_execute_agent",
+    monkeypatch.setitem(
+        dependencies.CODE_EXECUTOR_FACTORIES,
+        "gemini",
         lambda: called.append("gemini") or "gemini_uc",
+    )
+    monkeypatch.setitem(
+        dependencies.CODE_EXECUTOR_FACTORIES,
+        "agy",
+        lambda: called.append("agy") or "agy_uc",
     )
     monkeypatch.setattr(
         worker_cli,
-        "create_agy_execute_agent",
-        lambda: called.append("agy") or "agy_uc",
+        "create_execute_agent",
+        lambda executor: f"uc:{executor}",
     )
     monkeypatch.setattr(
         worker_cli,
@@ -540,7 +549,7 @@ def test_worker_cli_factory_map_dispatch_and_main_stderr(
     monkeypatch.setattr(sys, "argv", ["cli", "code"])
     monkeypatch.setenv(PLUGIN_RUNTIME_ENV, "agy")
     assert worker_cli.main() == 0
-    assert called == ["agy", "exec:agy_uc"]
+    assert called == ["agy", "exec:uc:agy_uc"]
 
     called.clear()
     monkeypatch.setenv(PLUGIN_RUNTIME_ENV, "unknown-runtime")
@@ -560,9 +569,9 @@ def test_worker_cli_factory_map_dispatch_and_main_stderr(
             "reviewed_head_sha": "b" * 40,
         }
     )
-    monkeypatch.setattr(
-        worker_cli,
-        "create_agy_executor",
+    monkeypatch.setitem(
+        dependencies.REVIEW_EXECUTOR_FACTORIES,
+        "agy",
         lambda: SimpleNamespace(execute_review=lambda _req, _bp: verdict_payload),
     )
     stdout_buf = io.StringIO()
@@ -595,10 +604,10 @@ def test_worker_cli_factory_map_dispatch_and_main_stderr(
     )
     assert "unsupported review runtime" in stderr_unsupported.getvalue()
 
-    # main.py preserves sanitized Agy RuntimeExecutionError message on stderr
+    # main.py preserves SafeRuntimeExecutionError message on stderr
     class _FailingAgyUseCase:
         def execute(self, _req: ExecuteAgentRequest) -> object:
-            raise RuntimeExecutionError(
+            raise SafeRuntimeExecutionError(
                 "Agy execution failed: missing agy auth directory"
             )
 

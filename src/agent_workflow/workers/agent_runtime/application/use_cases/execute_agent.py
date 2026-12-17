@@ -15,6 +15,9 @@ from agent_workflow.contracts.agent_runtime import (
     ExecuteAgentRequest,
     ExecuteAgentResponse,
 )
+from agent_workflow.workers.agent_runtime.application.executor_helpers import (
+    SafeRuntimeExecutionError,
+)
 from agent_workflow.workers.agent_runtime.application.ports import IAgentExecutor
 
 
@@ -22,10 +25,10 @@ class ExecuteAgent:
     def __init__(
         self,
         executor: IAgentExecutor | None,
-        clock: Callable[[], float] = time.time,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self._executor = executor
-        self._clock = clock
+        self._clock = time.time if clock is None else clock
 
     def _check_deadline(self, deadline: float) -> None:
         now = self._clock()
@@ -45,6 +48,8 @@ class ExecuteAgent:
                 raise RuntimeExecutionError("agent executor not configured")
             response = self._executor.execute(request)
             self._check_deadline(request.deadline)
+        except SafeRuntimeExecutionError:
+            raise
         except Exception:
             raise RuntimeExecutionError("agent execution failed") from None
         try:

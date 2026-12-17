@@ -19,6 +19,10 @@ from agent_workflow.contracts.agent_runtime import (
     ExecuteAgentRequest,
     encode_request,
 )
+from agent_workflow.workers.agent_runtime.application.executor_helpers import (
+    SafeRuntimeExecutionError,
+)
+from agent_workflow.workers.agent_runtime.composition import dependencies
 from agent_workflow.workers.agent_runtime.infrastructure import gemini_executor
 from agent_workflow.workers.agent_runtime.infrastructure.gemini_executor import (
     PLUGIN_MODEL_ENV,
@@ -305,15 +309,20 @@ def test_worker_cli_code_and_review_dispatch_and_main_stderr(
 ) -> None:
     called: list[str] = []
 
-    monkeypatch.setattr(
-        worker_cli,
-        "create_gemini_execute_agent",
+    monkeypatch.setitem(
+        dependencies.CODE_EXECUTOR_FACTORIES,
+        "gemini",
         lambda: called.append("gemini") or "gemini_uc",
+    )
+    monkeypatch.setitem(
+        dependencies.CODE_EXECUTOR_FACTORIES,
+        "codex",
+        lambda: called.append("codex") or "codex_uc",
     )
     monkeypatch.setattr(
         worker_cli,
-        "create_codex_execute_agent",
-        lambda: called.append("codex") or "codex_uc",
+        "create_execute_agent",
+        lambda executor: f"uc:{executor}",
     )
     monkeypatch.setattr(
         worker_cli,
@@ -325,13 +334,13 @@ def test_worker_cli_code_and_review_dispatch_and_main_stderr(
     monkeypatch.setenv(PLUGIN_RUNTIME_ENV, "gemini")
     monkeypatch.setenv(PLUGIN_MODEL_ENV, "gemini-2.5-pro")
     assert worker_cli.main() == 0
-    assert called == ["gemini", "exec:gemini_uc"]
+    assert called == ["gemini", "exec:uc:gemini_uc"]
 
     called.clear()
     monkeypatch.delenv(PLUGIN_RUNTIME_ENV, raising=False)
     monkeypatch.delenv(PLUGIN_MODEL_ENV, raising=False)
     assert worker_cli.main() == 0
-    assert called == ["codex", "exec:codex_uc"]
+    assert called == ["codex", "exec:uc:codex_uc"]
 
     # review subcommand
     bundle = tmp_path / "bundle.json"
@@ -346,9 +355,9 @@ def test_worker_cli_code_and_review_dispatch_and_main_stderr(
             "reviewed_head_sha": "b" * 40,
         }
     )
-    monkeypatch.setattr(
-        worker_cli,
-        "create_gemini_executor",
+    monkeypatch.setitem(
+        dependencies.REVIEW_EXECUTOR_FACTORIES,
+        "gemini",
         lambda: SimpleNamespace(execute_review=lambda _req, _bp: verdict_payload),
     )
     stdin_buf = io.StringIO(encode_request(_request()))
@@ -361,10 +370,10 @@ def test_worker_cli_code_and_review_dispatch_and_main_stderr(
     assert json.loads(stdout_buf.getvalue())["verdict"] == "APPROVE"
     assert stderr_buf.getvalue() == ""
 
-    # main.py preserves sanitized RuntimeExecutionError message on stderr
+    # main.py preserves SafeRuntimeExecutionError message on stderr
     class _FailingUseCase:
         def execute(self, _req: ExecuteAgentRequest) -> object:
-            raise RuntimeExecutionError(
+            raise SafeRuntimeExecutionError(
                 "Gemini execution failed: missing GEMINI_API_KEY"
             )
 

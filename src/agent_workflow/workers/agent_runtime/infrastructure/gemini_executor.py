@@ -19,6 +19,7 @@ from agent_workflow.contracts.agent_runtime import (
 from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     PLUGIN_MODEL_ENV,
     PLUGIN_RUNTIME_ENV,
+    SafeRuntimeExecutionError,
     extract_verdict_json,
     sanitize_stderr,
 )
@@ -27,7 +28,7 @@ from agent_workflow.workers.agent_runtime.application.executor_helpers import (
 def _fail(reason: str) -> NoReturn:
     message = f"Gemini execution failed: {reason}"
     print(message, file=sys.stderr, flush=True)
-    raise RuntimeExecutionError(message) from None
+    raise SafeRuntimeExecutionError(message) from None
 
 
 def _extract_verdict_json(raw_stdout: object) -> str:
