@@ -587,7 +587,15 @@ def test_pg_once_runs_native_dev_stages(
     (upstream / "src" / "value.txt").write_bytes(b"before\n")
     (upstream / "tests").mkdir()
     (upstream / "tests/test_fixture.py").write_text("def test_fixture(): pass\n")
-    git(upstream, "add", "src", "tests")
+    (upstream / "docs" / "conventions").mkdir(parents=True)
+    (upstream / "docs" / "conventions" / "engineering-standards.md").write_text(
+        "fixture role\n", encoding="utf-8"
+    )
+    (upstream / "docs" / "tasks").mkdir(parents=True)
+    (upstream / "docs" / "tasks" / "TASK-001.md").write_text(
+        "fixture phase\n", encoding="utf-8"
+    )
+    git(upstream, "add", "src", "tests", "docs")
     git(
         upstream,
         "-c",
@@ -879,7 +887,10 @@ def test_pg_once_runs_native_dev_stages(
             )
 
             wire = decode_request(prompt)
-            assert json.loads(wire.prompt.split("\n", 1)[1]) == assignment
+            if not error:
+                assert "[Role Instructions]\nfixture role" in wire.prompt
+                assert "[Phase Instructions]\nfixture phase" in wire.prompt
+            assert json.loads(wire.prompt.splitlines()[-1]) == assignment
             assert wire.input_sha == base_sha
             assert wire.spec.model == config["model"]
             assert not any(

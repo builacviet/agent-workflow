@@ -1173,8 +1173,10 @@ dispatch:
     assert cfg.dispatch is not None
     assert cfg.dispatch.timeout_seconds == 1800
     assert cfg.dispatch.gate_required is True
-    assert cfg.roles[0].role_instructions == "docs/conventions/engineering-standards.md"
-    assert cfg.roles[0].phase_instructions == "docs/tasks/TASK.md"
+    assert cfg.roles[0].role_instructions == "docs/roles/worker-dev.md"
+    assert (
+        cfg.roles[0].phase_instructions == "docs/conventions/engineering-standards.md"
+    )
 
     yaml_path = tmp_path / "v2.yaml"
     yaml_path.write_text(v2_yaml)

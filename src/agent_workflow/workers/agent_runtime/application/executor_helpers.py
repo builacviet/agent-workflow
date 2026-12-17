@@ -5,7 +5,7 @@ Dependencies: Standard library and canonical application exceptions.
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import NoReturn
 
 from agent_workflow.application.exceptions import RuntimeExecutionError
@@ -35,6 +35,35 @@ _REQUIRED_VERDICT_KEYS = frozenset(
     {"verdict", "summary", "findings", "blocking_count", "reviewed_head_sha"}
 )
 _FENCED_JSON_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
+
+REVIEW_VERDICT_CONTRACT = (
+    "Do NOT run any shell commands, file readers, or other tools; "
+    "all review evidence is already provided inline below.\n\n"
+    "Return ONLY a single valid JSON object matching ReviewVerdictPayload "
+    "with keys: verdict, summary, findings, prior_resolutions, "
+    "blocking_count, reviewed_head_sha. "
+    "verdict must be APPROVED, CHANGES_REQUESTED, or ESCALATED. "
+    "Each finding has finding_id, severity (low, medium, high, critical), "
+    "acceptance_criterion, file_path, optional positive integer line, "
+    "description, suggested_correction, and required_verification. "
+    "prior_resolutions maps prior finding IDs to FIXED, NOT_FIXED, "
+    "PARTIALLY_FIXED, or NOT_VERIFIED; use {} when there are none. "
+    "blocking_count must be a non-negative integer. "
+    "reviewed_head_sha must be the exact reviewed HEAD."
+)
+
+
+def build_review_prompt(prompt: str, bundle_data: Mapping[str, object]) -> str:
+    """Assemble the canonical read-only review prompt with inline JSON evidence."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("review prompt must be a non-blank string")
+    if not isinstance(bundle_data, Mapping):
+        raise ValueError("bundle_data must be a mapping")
+    return (
+        f"{prompt.strip()}\n\n"
+        f"{REVIEW_VERDICT_CONTRACT}\n\n"
+        f"Evidence bundle JSON:\n{json.dumps(bundle_data, sort_keys=True)}"
+    )
 
 
 def _sanitize_text(raw: object, *, max_chars: int, keep_tail: bool) -> str:

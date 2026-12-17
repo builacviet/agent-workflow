@@ -24,6 +24,7 @@ from agent_workflow.application.review.bundle import (
     ReviewVerdictPayload,
 )
 from agent_workflow.application.runtime.dtos import RuntimeSpec
+from agent_workflow.application.runtime.prompts import REVIEW_PROMPT_HEADER
 from agent_workflow.contracts.agent_runtime import (
     WIRE_VERSION,
     AgentSpec,
@@ -259,6 +260,10 @@ class EphemeralDockerReviewExecutor:
         )
         cmd = [*docker_prefix, *cmd[1:]]
 
+        header = REVIEW_PROMPT_HEADER.format(bundle_path=CONTAINER_BUNDLE_PATH)
+        review_prompt = (
+            f"{header}\n\n{request.instructions}" if request.instructions else header
+        )
         wire_request = ExecuteAgentRequest(
             version=WIRE_VERSION,
             dispatch_id=_dispatch_id_for_attempt(request.attempt_id),
@@ -270,7 +275,7 @@ class EphemeralDockerReviewExecutor:
                 effort=request.runtime_spec.effort,
             ),
             role="tl-reviewer",
-            prompt=f"Review staged evidence bundle at {CONTAINER_BUNDLE_PATH} and emit JSON verdict.",
+            prompt=review_prompt,
             deadline=time.time() + self._timeout_seconds,
         )
         stdin_payload = encode_request(wire_request)

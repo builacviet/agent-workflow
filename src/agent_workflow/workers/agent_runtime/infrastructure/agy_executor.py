@@ -22,6 +22,7 @@ from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     PLUGIN_MODEL_ENV,
     PLUGIN_RUNTIME_ENV,
     SafeRuntimeExecutionError,
+    build_review_prompt,
     extract_verdict_json,
     sanitize_stderr,
 )
@@ -231,15 +232,7 @@ class AgyCliExecutor:
             if timeout <= 0:
                 _fail("expired deadline")
 
-            review_prompt = (
-                f"{request.prompt}\n\n"
-                "Do NOT run any shell commands, file readers, or other tools; "
-                "all review evidence is already provided inline below.\n\n"
-                "Return ONLY a single valid JSON object matching ReviewVerdictPayload "
-                "with keys: verdict, summary, findings, prior_resolutions, "
-                "blocking_count, reviewed_head_sha.\n\n"
-                f"Evidence bundle JSON:\n{json.dumps(bundle_data, sort_keys=True)}"
-            )
+            review_prompt = build_review_prompt(request.prompt, bundle_data)
             cmd = [
                 "agy",
                 "--print",

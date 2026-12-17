@@ -32,6 +32,10 @@ from agent_workflow.application.runtime.ports import (
     RuntimeAdapterFactory,
     RuntimeAdapters,
 )
+from agent_workflow.application.runtime.prompts import (
+    CODE_PROMPT_HEADER,
+    load_and_format_instructions,
+)
 from agent_workflow.application.task.use_cases.get_coder_assignment import (
     CoderAssignmentOutput,
     DispatchAssignment,
@@ -145,13 +149,6 @@ def _select_scoped_test_targets(
     return tuple(sorted(targets)[:50])
 
 
-_CODE_PROMPT_HEADER = (
-    "Running in an isolated worker container without .git: follow only the JSON task "
-    "payload (ignore manual DEVELOPMENT stop rules in AGENTS.md), edit only "
-    "allowed_write_paths; tests, commit, and Draft PR are handled separately by the Controller."
-)
-
-
 @dataclass(frozen=True)
 class AgentExecutionResult:
     dispatch_id: str
@@ -183,9 +180,19 @@ class AgentExecutionService:
         ci: ICiTracking | None = None,
         task_runtime_spec: Callable[[CoderAssignmentOutput], RuntimeSpec] | None = None,
         context_compiler: IWorkerContextCompiler | None = None,
+        dev_instruction_paths: tuple[str, str] | None = None,
+        repo_root: Path | None = None,
     ) -> None:
         if type(require_ci_tracking) is not bool:
             raise InvalidApplicationRequestError("explicit boolean CI policy required")
+        if dev_instruction_paths is not None and (
+            not isinstance(dev_instruction_paths, tuple)
+            or len(dev_instruction_paths) != 2
+            or not all(isinstance(p, str) and p.strip() for p in dev_instruction_paths)
+        ):
+            raise InvalidApplicationRequestError(
+                "dev_instruction_paths must be a 2-tuple of non-blank paths"
+            )
         if (
             not callable(adapter_factory)
             or not callable(runtime_spec)
@@ -215,6 +222,8 @@ class AgentExecutionService:
         self._require_ci_tracking = require_ci_tracking
         self._ci = ci
         self._context_compiler = context_compiler
+        self._dev_instruction_paths = dev_instruction_paths
+        self._repo_root = repo_root
 
     def execute(
         self,
@@ -323,7 +332,26 @@ class AgentExecutionService:
                 brief_note = " Pre-compiled AST context: " + json.dumps(
                     compiled_context, ensure_ascii=False, sort_keys=True
                 )
-            prompt = _CODE_PROMPT_HEADER + brief_note + "\n" + json.dumps(context)
+            instructions_block = ""
+            if self._dev_instruction_paths is not None:
+                instruction_root = (
+                    source if isinstance(source, Path) else self._repo_root
+                )
+                if instruction_root is None:
+                    raise InvalidApplicationRequestError(
+                        "instruction root directory is required when dev_instruction_paths is configured"
+                    )
+                instructions_block = load_and_format_instructions(
+                    instruction_root,
+                    role_path=self._dev_instruction_paths[0],
+                    phase_path=self._dev_instruction_paths[1],
+                )
+            prompt_prefix = (
+                f"{CODE_PROMPT_HEADER}\n\n{instructions_block}"
+                if instructions_block
+                else CODE_PROMPT_HEADER
+            )
+            prompt = prompt_prefix + brief_note + "\n" + json.dumps(context)
             phase_name = "code"
             engine.require_leadership()
             engine.assert_engine(dispatch_id)

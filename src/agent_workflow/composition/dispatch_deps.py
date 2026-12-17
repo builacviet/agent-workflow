@@ -232,6 +232,13 @@ def create_dispatch_use_case(
         context=create_get_review_context_use_case(factory)
     )
 
+    for role in app_config.roles:
+        if role.id == "dev" and role.phase == "code":
+            dev_instruction_paths = (role.role_instructions, role.phase_instructions)
+            break
+    else:
+        dev_instruction_paths = None
+
     agent_execution = AgentExecutionService(
         adapter_factory=partial(
             _create_runtime_adapters,
@@ -258,6 +265,7 @@ def create_dispatch_use_case(
             if context_compiler is not None
             else AstWorkerContextCompiler()
         ),
+        dev_instruction_paths=dev_instruction_paths,
     )
 
     return RunDispatchPassUseCase(

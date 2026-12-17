@@ -75,8 +75,12 @@ _V1_FIELDS = frozenset(
     }
 )
 _V2_FIELDS = _V1_FIELDS | {"agent"}
-_DEFAULT_ROLE_INSTRUCTIONS = "docs/conventions/engineering-standards.md"
-_DEFAULT_PHASE_INSTRUCTIONS = "docs/tasks/TASK.md"
+_DEFAULT_ROLE_INSTRUCTIONS = "docs/roles/worker-dev.md"
+_DEFAULT_PHASE_INSTRUCTIONS = "docs/conventions/engineering-standards.md"
+_DEFAULT_INSTRUCTIONS_BY_ROLE: dict[str, tuple[str, str]] = {
+    "dev": ("docs/roles/worker-dev.md", "docs/conventions/engineering-standards.md"),
+    "tl-reviewer": ("docs/roles/worker-reviewer.md", "docs/review-policy.md"),
+}
 
 
 def _named_items(raw: object) -> list[dict[str, object]]:
@@ -203,8 +207,13 @@ def _normalize_v2(data: dict[str, object]) -> dict[str, object]:
             role.setdefault("phase", "code")
             if "agent" not in role and "default_agent" not in role:
                 role["agent"] = first_agent
-            role.setdefault("role_instructions", _DEFAULT_ROLE_INSTRUCTIONS)
-            role.setdefault("phase_instructions", _DEFAULT_PHASE_INSTRUCTIONS)
+            role_id = role.get("id")
+            default_role_instr, default_phase_instr = _DEFAULT_INSTRUCTIONS_BY_ROLE.get(
+                role_id if isinstance(role_id, str) else "dev",
+                (_DEFAULT_ROLE_INSTRUCTIONS, _DEFAULT_PHASE_INSTRUCTIONS),
+            )
+            role.setdefault("role_instructions", default_role_instr)
+            role.setdefault("phase_instructions", default_phase_instr)
         out["roles"] = roles
     elif "dispatch" in out or agents:
         out["roles"] = [

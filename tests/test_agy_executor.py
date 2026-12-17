@@ -315,14 +315,12 @@ def test_agy_executor_review_uses_mounted_auth_and_validates_verdict(
     out_json = executor.execute_review(req, bundle)
     assert json.loads(out_json) == verdict_dict
 
-    expected_review_prompt = (
-        f"{req.prompt}\n\n"
-        "Do NOT run any shell commands, file readers, or other tools; "
-        "all review evidence is already provided inline below.\n\n"
-        "Return ONLY a single valid JSON object matching ReviewVerdictPayload "
-        "with keys: verdict, summary, findings, prior_resolutions, "
-        "blocking_count, reviewed_head_sha.\n\n"
-        f"Evidence bundle JSON:\n{json.dumps({'pr': 42, 'head_sha': 'b' * 40}, sort_keys=True)}"
+    from agent_workflow.workers.agent_runtime.application.executor_helpers import (
+        build_review_prompt,
+    )
+
+    expected_review_prompt = build_review_prompt(
+        req.prompt, {"pr": 42, "head_sha": "b" * 40}
     )
     cmd = captured["cmd"]
     assert isinstance(cmd, list)
