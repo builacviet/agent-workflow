@@ -28,6 +28,7 @@ def test_active_runtime_templates_have_documented_owners() -> None:
         "agent-workflow.yaml.example",
         "controller-postgres.env.example",
         "controller-mcp.env.example",
+        "controller-host.env.example",
         "controller-webhook.env.example",
         "ngrok.env.example",
     ):
@@ -252,11 +253,8 @@ def test_techlead_template_defaults() -> None:
         "TECHLEAD_GITHUB_APP_SLUG",
         "TECHLEAD_GITHUB_BOT_ID",
         "TECHLEAD_GITHUB_KEY_FILE",
-        "TECHLEAD_NOTION_BOT_ID",
-        "TECHLEAD_NOTION_TOKEN_FILE",
     }
     assert values["TECHLEAD_GITHUB_KEY_FILE"] == "/run/secrets/wf-teamlead.pem"
-    assert values["TECHLEAD_NOTION_TOKEN_FILE"] == "/run/secrets/notion-tl.token"
     for key, value in values.items():
         if key.startswith("TECHLEAD_") and not key.endswith("_FILE"):
             assert value == ""
@@ -359,16 +357,16 @@ def test_default_and_activated_compose(compose_fixture, tmp_path):
     activate_mounts(path, source)
     for value in (None, ""):
         if value is None:
-            env.pop("TECHLEAD_SECRETS_DIR", None)
+            env.pop("WFC_SECRETS_DIR", None)
         else:
-            env["TECHLEAD_SECRETS_DIR"] = value
+            env["WFC_SECRETS_DIR"] = value
         missing = compose_config(compose_fixture)
         assert missing.returncode != 0
-        assert "Set TECHLEAD_SECRETS_DIR" in missing.stderr
+        assert "Set WFC_SECRETS_DIR" in missing.stderr
     secret_dir = tmp_path / "disposable-secrets"
     secret_dir.mkdir()
     (secret_dir / "wf-teamlead.pem").write_text("placeholder", encoding="utf-8")
-    env["TECHLEAD_SECRETS_DIR"] = secret_dir.as_posix()
+    env["WFC_SECRETS_DIR"] = secret_dir.as_posix()
     enabled = compose_config(compose_fixture)
     assert enabled.returncode == 0, enabled.stderr
     actual = json.loads(enabled.stdout)
@@ -380,6 +378,10 @@ def test_default_and_activated_compose(compose_fixture, tmp_path):
     assert mount["read_only"] is True
     assert mount["bind"]["create_host_path"] is False
     actual["services"]["mcp"].pop("volumes", None)
+    webhook_mounts = actual["services"]["webhook"].pop("volumes", [])
+    assert len(webhook_mounts) == 1
+    assert Path(webhook_mounts[0]["source"]) == secret_dir / "controller-webhook-secret"
+    baseline["services"]["webhook"].pop("volumes", None)
     assert (
         actual == baseline
     )  # All other service, network and security fields unchanged.
@@ -395,7 +397,7 @@ def test_activated_mount_existing_files(compose_fixture, tmp_path):
     secret_dir = tmp_path / "disposable-secrets"
     secret_dir.mkdir()
     (secret_dir / "wf-teamlead.pem").write_text("placeholder", encoding="utf-8")
-    env["TECHLEAD_SECRETS_DIR"] = secret_dir.as_posix()
+    env["WFC_SECRETS_DIR"] = secret_dir.as_posix()
     result = compose_config(compose_fixture)
     assert result.returncode == 0, result.stderr
     mounts = [

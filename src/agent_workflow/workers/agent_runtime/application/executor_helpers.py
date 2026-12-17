@@ -1,0 +1,111 @@
+"""Layer: Infrastructure
+Responsibility: Shared worker executor helpers for stderr sanitization and review verdict JSON extraction.
+Dependencies: Standard library only.
+"""
+
+import json
+import re
+from collections.abc import Callable
+from typing import NoReturn
+
+PLUGIN_RUNTIME_ENV = "WFC_PLUGIN_RUNTIME"
+PLUGIN_MODEL_ENV = "WFC_PLUGIN_MODEL"
+PLUGIN_EFFORT_ENV = "WFC_PLUGIN_EFFORT"
+
+_MAX_STDERR_CHARS = 500
+_SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1[REDACTED]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{16,}\b"), "[REDACTED]"),
+    (re.compile(r"\bya29\.[0-9A-Za-z._-]+\b"), "[REDACTED]"),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b"), "[REDACTED]"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{8,}\b"), "[REDACTED]"),
+    (
+        re.compile(r"(?i)((?:api[_-]?key|token|secret|password)\s*[=:]\s*)[^\s,;\"']+"),
+        r"\1[REDACTED]",
+    ),
+)
+_REQUIRED_VERDICT_KEYS = frozenset(
+    {"verdict", "summary", "findings", "blocking_count", "reviewed_head_sha"}
+)
+_FENCED_JSON_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
+
+
+def sanitize_stderr(raw: object) -> str:
+    """Normalize whitespace, redact secret patterns, and bound stderr length."""
+    if isinstance(raw, bytes):
+        text = raw.decode("utf-8", errors="replace")
+    elif isinstance(raw, str):
+        text = raw
+    else:
+        return ""
+    cleaned = " ".join(text.split())
+    if not cleaned:
+        return ""
+    for pattern, replacement in _SECRET_REPLACEMENTS:
+        cleaned = pattern.sub(replacement, cleaned)
+    if len(cleaned) > _MAX_STDERR_CHARS:
+        cleaned = "..." + cleaned[-(_MAX_STDERR_CHARS - 3) :]
+    return cleaned
+
+
+def extract_verdict_json(
+    raw_stdout: object,
+    *,
+    fail_fn: Callable[[str], NoReturn],
+    envelope_keys: tuple[str, ...] = ("structured_output", "result", "response"),
+) -> str:
+    """Extract and validate a ReviewVerdictPayload JSON string from CLI stdout."""
+    if not isinstance(raw_stdout, str) or not raw_stdout.strip():
+        fail_fn("empty review output")
+    try:
+        parsed = json.loads(raw_stdout)
+    except (TypeError, ValueError):
+        fail_fn("non-JSON review output")
+    if not isinstance(parsed, dict):
+        fail_fn("review output must be a JSON object")
+
+    candidate: object = parsed
+    if "verdict" not in parsed:
+        for envelope_key in envelope_keys:
+            if envelope_key in parsed:
+                inner = parsed[envelope_key]
+                if isinstance(inner, str):
+                    text = inner.strip()
+                    fenced = _FENCED_JSON_RE.match(text)
+                    if fenced:
+                        text = fenced.group(1)
+                    try:
+                        candidate = json.loads(text)
+                    except (TypeError, ValueError):
+                        fail_fn(f"non-JSON review {envelope_key} envelope")
+                elif isinstance(inner, dict):
+                    candidate = inner
+                else:
+                    fail_fn(f"invalid review {envelope_key} envelope")
+                break
+
+    if not isinstance(candidate, dict):
+        fail_fn("review verdict must be a JSON object")
+    if not _REQUIRED_VERDICT_KEYS.issubset(candidate.keys()):
+        fail_fn("review verdict missing required fields")
+    verdict = candidate.get("verdict")
+    summary = candidate.get("summary")
+    findings = candidate.get("findings")
+    blocking_count = candidate.get("blocking_count")
+    reviewed_head_sha = candidate.get("reviewed_head_sha")
+    if (
+        not isinstance(verdict, str)
+        or not verdict.strip()
+        or not isinstance(summary, str)
+        or not isinstance(findings, list)
+        or (
+            "prior_resolutions" in candidate
+            and not isinstance(candidate["prior_resolutions"], dict)
+        )
+        or type(blocking_count) is not int
+        or blocking_count < 0
+        or not isinstance(reviewed_head_sha, str)
+        or not reviewed_head_sha.strip()
+    ):
+        fail_fn("review verdict has invalid field types")
+    return json.dumps(candidate, separators=(",", ":"), sort_keys=True)

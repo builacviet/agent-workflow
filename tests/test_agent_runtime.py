@@ -549,7 +549,7 @@ def test_workspace_prepare_stage_rejects_unsafe_or_unauthorized_handoff_path(
     assert not (tmp_path / ".runtime").exists()
 
 
-def test_no_targets_fail_before_test_and_publish():
+def test_no_targets_falls_back_to_architecture_boundary():
     calls = []
 
     class NoTargets(FakeRuntime):
@@ -561,9 +561,8 @@ def test_no_targets_fail_before_test_and_publish():
     runtime = make_service(
         NoTargets(calls), FakeDispatch(calls), require_ci_tracking=False
     )
-    with pytest.raises(RuntimeContractError, match="no scoped test targets"):
-        run(runtime)
-    assert "test" not in calls and "publish" not in calls
+    run(runtime)
+    assert "test" in calls and "publish" in calls
 
 
 def test_select_scoped_targets_rejects_unsafe_and_missing(tmp_path):

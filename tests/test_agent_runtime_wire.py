@@ -82,7 +82,7 @@ def test_controller_to_entrypoint_to_executor_to_registry(
     (auth / "auth.json").write_text("{}")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("CODEX_HOME", str(auth))
-    monkeypatch.setenv("WFC_CODEX_MODEL", request.spec.model)
+    monkeypatch.setenv("WFC_PLUGIN_MODEL", request.spec.model)
     monkeypatch.setenv("WFC_RUNTIME_SECONDS", "40")
     process = Mock(return_value=SimpleNamespace(returncode=0))
     monkeypatch.setattr(codex_executor.subprocess, "run", process)

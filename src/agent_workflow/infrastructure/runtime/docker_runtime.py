@@ -68,28 +68,19 @@ CODEX_HOME = "/home/coder/.codex"
 _IMAGE_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 
 
-def _codex_expected_plan(model: str, effort: str | None) -> RuntimePlan:
-    env_pairs: list[tuple[str, str]] = [("WFC_CODEX_MODEL", model)]
-    if effort is not None:
-        env_pairs.append(("WFC_PLUGIN_EFFORT", effort))
-    return RuntimePlan(("code",), tuple(env_pairs))
+def _build_expected_plan(
+    runtime: str, *, include_effort: bool = True
+) -> Callable[[str, str | None], RuntimePlan]:
+    def _expected_plan(model: str, effort: str | None) -> RuntimePlan:
+        env_pairs: list[tuple[str, str]] = [
+            ("WFC_PLUGIN_RUNTIME", runtime),
+            ("WFC_PLUGIN_MODEL", model),
+        ]
+        if include_effort and effort is not None:
+            env_pairs.append(("WFC_PLUGIN_EFFORT", effort))
+        return RuntimePlan(("code",), tuple(env_pairs))
 
-
-def _gemini_expected_plan(model: str, _effort: str | None) -> RuntimePlan:
-    return RuntimePlan(
-        ("code",),
-        (("WFC_PLUGIN_RUNTIME", "gemini"), ("WFC_PLUGIN_MODEL", model)),
-    )
-
-
-def _agy_expected_plan(model: str, effort: str | None) -> RuntimePlan:
-    env_pairs: list[tuple[str, str]] = [
-        ("WFC_PLUGIN_RUNTIME", "agy"),
-        ("WFC_PLUGIN_MODEL", model),
-    ]
-    if effort is not None:
-        env_pairs.append(("WFC_PLUGIN_EFFORT", effort))
-    return RuntimePlan(("code",), tuple(env_pairs))
+    return _expected_plan
 
 
 def _inspect_and_mount_auth_volume(
@@ -194,17 +185,17 @@ class _BuiltinRuntimePolicy:
 _BUILTIN_RUNTIMES: Mapping[str, _BuiltinRuntimePolicy] = {
     "codex": _BuiltinRuntimePolicy(
         display_name="Codex",
-        expected_plan=_codex_expected_plan,
+        expected_plan=_build_expected_plan("codex"),
         attach_auth=_attach_codex_auth,
     ),
     "gemini": _BuiltinRuntimePolicy(
         display_name="Gemini",
-        expected_plan=_gemini_expected_plan,
+        expected_plan=_build_expected_plan("gemini", include_effort=False),
         attach_auth=_attach_gemini_auth,
     ),
     "agy": _BuiltinRuntimePolicy(
         display_name="Agy",
-        expected_plan=_agy_expected_plan,
+        expected_plan=_build_expected_plan("agy"),
         attach_auth=_attach_agy_auth,
     ),
 }

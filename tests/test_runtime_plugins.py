@@ -91,7 +91,10 @@ def test_r01_codex_plugin_registration(registry, request_spec, monkeypatch):
         )
     plan = registry.plan(request_spec)
     assert plan.command == ("code",)
-    assert plan.env == (("WFC_CODEX_MODEL", "gpt-6-luna"),)
+    assert plan.env == (
+        ("WFC_PLUGIN_RUNTIME", "codex"),
+        ("WFC_PLUGIN_MODEL", "gpt-6-luna"),
+    )
     from agent_workflow.contracts.agent_runtime import (
         AgentSpec,
         ExecuteAgentResponse,
@@ -357,8 +360,8 @@ def test_reject_duplicate_and_unknown_interface_version():
         (("publish",), ()),
         (("code",), (("HOME", "/workspace"),)),
         (("code",), (("OPENAI_API_KEY", "synthetic"),)),
-        (("code",), (("WFC_CODEX_MODEL", "model\0extra"),)),
-        (("code",), (("WFC_CODEX_MODEL", "first"), ("WFC_CODEX_MODEL", "second"))),
+        (("code",), (("WFC_PLUGIN_MODEL", "model\0extra"),)),
+        (("code",), (("WFC_PLUGIN_MODEL", "first"), ("WFC_PLUGIN_MODEL", "second"))),
         (("code",), (("WFC_PLUGIN_TOKEN", "synthetic"),)),
     ],
 )
@@ -428,7 +431,8 @@ def test_codex_plugin_dynamic_allowed_models(request_spec):
         required_capabilities=custom_request.required_capabilities,
     )
     assert registry.plan(custom_request) == RuntimePlan(
-        ("code",), (("WFC_CODEX_MODEL", "gpt-7-preview"),)
+        ("code",),
+        (("WFC_PLUGIN_RUNTIME", "codex"), ("WFC_PLUGIN_MODEL", "gpt-7-preview")),
     )
 
     with pytest.raises(

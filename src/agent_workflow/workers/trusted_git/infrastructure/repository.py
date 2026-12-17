@@ -270,6 +270,19 @@ class GitWorkspace:
         source.chmod(0o777)
         snapshot(repo, input_sha, source)
 
+    def read_source_file(self, path: str) -> bytes | None:
+        source_root = self._root / "source"
+        if not safe_path(path):
+            raise RuntimeAdmissionError("unsafe source path")
+        target = source_root / path
+        if target.is_symlink() or not target.exists():
+            return None
+        if not target.is_file() or not target.resolve().is_relative_to(
+            source_root.resolve()
+        ):
+            raise RuntimeAdmissionError("unsafe source file")
+        return target.read_bytes()
+
     def collect(self, input_sha: str, paths: tuple[str, ...]) -> tuple[Change, ...]:
         baseline_dir = self._root / "baseline"
         baseline_dir.mkdir()

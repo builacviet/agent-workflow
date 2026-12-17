@@ -169,9 +169,25 @@ def _run_git(repo_path: Path, args: Sequence[str]) -> str:
     return completed.stdout
 
 
-def _verify_commit_exists(repo_path: Path, sha: str) -> None:
+def _verify_commit_exists(
+    repo_path: Path, sha: str, *, branch: str | None = None
+) -> None:
     validate_sha(sha)
-    _run_git(repo_path, ["cat-file", "-e", f"{sha}^{{commit}}"])
+    try:
+        _run_git(repo_path, ["cat-file", "-e", f"{sha}^{{commit}}"])
+    except ApplicationError:
+        fetch_target = (
+            branch.strip() if isinstance(branch, str) and branch.strip() else sha
+        )
+        try:
+            _run_git(repo_path, ["fetch", "origin", fetch_target])
+        except ApplicationError:
+            if fetch_target != sha:
+                try:
+                    _run_git(repo_path, ["fetch", "origin", sha])
+                except ApplicationError:
+                    pass
+        _run_git(repo_path, ["cat-file", "-e", f"{sha}^{{commit}}"])
 
 
 def _extract_task_metadata(
@@ -260,7 +276,7 @@ class LocalReviewBundleBuilder:
         attempt_dir, bundle_path = _validate_stage_path(self._scratch_root, attempt_id)
 
         _verify_commit_exists(self._repo_path, task.base_sha)
-        _verify_commit_exists(self._repo_path, head_sha)
+        _verify_commit_exists(self._repo_path, head_sha, branch=task.branch)
         if context.previous_reviewed_sha is not None:
             _verify_commit_exists(self._repo_path, context.previous_reviewed_sha)
 

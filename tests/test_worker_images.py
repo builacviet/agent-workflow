@@ -42,7 +42,7 @@ RUNTIME = "sha256:" + "2" * 64
 PINS = {"trusted_git_image_id": TRUSTED, "agent_runtime_image_id": RUNTIME}
 
 
-@pytest.mark.parametrize("worker", ["trusted-git", "agent-runtime"])
+@pytest.mark.parametrize("worker", ["trusted-git", "codex-runtime"])
 def test_copy_import_closure_is_independent(worker, tmp_path):
     """Import every packaged module using only the exact Docker COPY closure."""
     recipe = (ROOT / f"docker/{worker}.Dockerfile").read_text()
@@ -198,7 +198,10 @@ def host(tmp_path, monkeypatch):
 @pytest.mark.parametrize("mode", ["prepare", "publish", "code", "test", "probe"])
 def test_fixed_stage_routing_and_bounds(host, tmp_path, mode):
     runtime, claim, launch, local, commands = host
-    plan = RuntimePlan(("code",), (("WFC_CODEX_MODEL", "gpt-6-luna"),))
+    plan = RuntimePlan(
+        ("code",),
+        (("WFC_PLUGIN_RUNTIME", "codex"), ("WFC_PLUGIN_MODEL", "gpt-6-luna")),
+    )
     runtime._docker_bound(
         claim,
         tmp_path,
@@ -364,7 +367,10 @@ def test_builtin_manifest_pin_must_match_config_before_code(host, tmp_path, pin)
         claim.dispatch_id,
         claim.input_sha,
     )
-    plan = RuntimePlan(("code",), (("WFC_CODEX_MODEL", "gpt-6-luna"),))
+    plan = RuntimePlan(
+        ("code",),
+        (("WFC_PLUGIN_RUNTIME", "codex"), ("WFC_PLUGIN_MODEL", "gpt-6-luna")),
+    )
     with pytest.raises(RuntimeAdmissionError, match="differs from approved pin"):
         runtime.validate_image(pin)
     with pytest.raises(RuntimeContractError, match="differs from admission"):
@@ -384,7 +390,10 @@ def test_typed_code_deadline_can_exceed_1800_seconds(host, tmp_path, monkeypatch
         claim.dispatch_id,
         claim.input_sha,
     )
-    plan = RuntimePlan(("code",), (("WFC_CODEX_MODEL", "gpt-6-luna"),))
+    plan = RuntimePlan(
+        ("code",),
+        (("WFC_PLUGIN_RUNTIME", "codex"), ("WFC_PLUGIN_MODEL", "gpt-6-luna")),
+    )
     run = Mock(return_value=b"typed receipt")
     monkeypatch.setattr(runtime, "run_stage", run)
     output, image = runtime.run_code(claim, tmp_path, plan, request, "opaque", RUNTIME)
@@ -396,7 +405,7 @@ def test_typed_code_deadline_can_exceed_1800_seconds(host, tmp_path, monkeypatch
 
 @pytest.mark.parametrize(
     "command,env",
-    [(("shell",), ()), (("code",), (("WFC_CODEX_MODEL", "other"),)), (("code",), ())],
+    [(("shell",), ()), (("code",), (("WFC_PLUGIN_MODEL", "other"),)), (("code",), ())],
 )
 def test_builtin_plan_rejected_at_fixed_stage_boundary(host, tmp_path, command, env):
     runtime, claim, launch, _, commands = host
@@ -452,7 +461,10 @@ def test_code_requires_exact_existing_credential_metadata(
         return RUNTIME.encode()
 
     monkeypatch.setattr(sandbox, "docker_command", command)
-    plan = RuntimePlan(("code",), (("WFC_CODEX_MODEL", "gpt-6-luna"),))
+    plan = RuntimePlan(
+        ("code",),
+        (("WFC_PLUGIN_RUNTIME", "codex"), ("WFC_PLUGIN_MODEL", "gpt-6-luna")),
+    )
     valid = (
         fault is None or fault == "purpose" and name == "techlead-review-poc_codex_auth"
     )
@@ -481,7 +493,10 @@ def test_invalid_volume_name_rejected_before_inspect_or_launch(host, tmp_path, n
             tmp_path,
             "code",
             "",
-            RuntimePlan(("code",), (("WFC_CODEX_MODEL", "gpt-6-luna"),)),
+            RuntimePlan(
+                ("code",),
+                (("WFC_PLUGIN_RUNTIME", "codex"), ("WFC_PLUGIN_MODEL", "gpt-6-luna")),
+            ),
         )
     assert commands == []
     launch.assert_not_called()
@@ -825,18 +840,31 @@ def test_codex_plugin_and_docker_runtime_effort_support(host, tmp_path):
         claim.input_sha,
     )
     none_plan = default_plugin.plan(none_req)
-    assert none_plan == RuntimePlan(("code",), (("WFC_CODEX_MODEL", "gpt-6-luna"),))
-    assert docker_runtime._codex_expected_plan("gpt-6-luna", None) == none_plan
+    assert none_plan == RuntimePlan(
+        ("code",),
+        (("WFC_PLUGIN_RUNTIME", "codex"), ("WFC_PLUGIN_MODEL", "gpt-6-luna")),
+    )
+    assert (
+        docker_runtime._BUILTIN_RUNTIMES["codex"].expected_plan("gpt-6-luna", None)
+        == none_plan
+    )
 
     for effort in ("low", "medium", "high", "xhigh"):
         req = replace(none_req, spec=replace(none_req.spec, effort=effort))
         admitted_plan = registry.plan(req)
         assert admitted_plan == RuntimePlan(
             ("code",),
-            (("WFC_CODEX_MODEL", "gpt-6-luna"), ("WFC_PLUGIN_EFFORT", effort)),
+            (
+                ("WFC_PLUGIN_RUNTIME", "codex"),
+                ("WFC_PLUGIN_MODEL", "gpt-6-luna"),
+                ("WFC_PLUGIN_EFFORT", effort),
+            ),
         )
         assert (
-            docker_runtime._codex_expected_plan("gpt-6-luna", effort) == admitted_plan
+            docker_runtime._BUILTIN_RUNTIMES["codex"].expected_plan(
+                "gpt-6-luna", effort
+            )
+            == admitted_plan
         )
 
     bad_req = replace(none_req, spec=replace(none_req.spec, effort="invalid"))
@@ -922,7 +950,7 @@ def test_conftest_prepends_repo_src_to_pythonpath():
     assert env["PYTHONPATH"] == f"{expected_src}{os.pathsep}/opt/worker-src"
 
 
-@pytest.mark.parametrize("worker", ["agy-runtime", "agent-runtime", "gemini-runtime"])
+@pytest.mark.parametrize("worker", ["agy-runtime", "codex-runtime", "gemini-runtime"])
 def test_worker_dockerfiles_install_testenv_runtime_deps(worker):
     """Verify all three worker Dockerfiles install psycopg[binary], alembic, and PyJWT[crypto] in /opt/testenv."""
     recipe = (ROOT / f"docker/{worker}.Dockerfile").read_text(encoding="utf-8")

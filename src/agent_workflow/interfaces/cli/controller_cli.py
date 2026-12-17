@@ -6,6 +6,7 @@ Dependencies: Shared config reader, CI and Dispatch adapters, and injected provi
 from __future__ import annotations
 
 import argparse
+import os
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from enum import Enum, auto
@@ -34,6 +35,29 @@ class _ArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         # argparse's default message can echo arbitrary argument values.
         super().error("Provide a config path and exactly one supported mode.")
+
+
+def _load_env_file(env_path: Path) -> None:
+    """Load KEY=VALUE pairs from env_path into os.environ without overwriting existing vars."""
+    if not env_path.is_file():
+        raise ValueError("env-file does not exist")
+    for raw_line in env_path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if not key:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+            value = value[1:-1]
+        if key not in os.environ:
+            os.environ[key] = value
 
 
 def run_controller_cli(
@@ -96,7 +120,18 @@ def run_controller_cli(
         default=None,
         help="optional maximum watch ticks before stopping (only valid with --watch)",
     )
+    parser.add_argument(
+        "--env-file",
+        type=Path,
+        default=None,
+        help="optional KEY=VALUE env file loaded without overwriting existing env vars",
+    )
     args = parser.parse_args()
+    if args.env_file is not None:
+        try:
+            _load_env_file(args.env_file)
+        except (OSError, ValueError):
+            parser.error("Provide a readable --env-file path.")
     mode: _Mode = args.mode
     config_path: Path = args.config
     if mode is not _Mode.WATCH and (

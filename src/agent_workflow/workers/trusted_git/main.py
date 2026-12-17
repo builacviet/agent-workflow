@@ -73,6 +73,7 @@ def decode_publish(data: object) -> PublishRequest:
             context.get("current_head_sha", Missing.VALUE),
             context.get("status", Missing.VALUE),
             context.get("completed_review_rounds", Missing.VALUE),
+            context.get("title", Missing.VALUE),
         ),
         prepared.input_sha,
         _paths(data.get("write_paths")),
