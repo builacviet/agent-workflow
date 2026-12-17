@@ -183,9 +183,10 @@ def _verify_commit_exists(
             _run_git(repo_path, ["fetch", "origin", fetch_target])
         except ApplicationError:
             if fetch_target != sha:
-                _run_git(repo_path, ["fetch", "origin", sha])
-            else:
-                raise
+                try:
+                    _run_git(repo_path, ["fetch", "origin", sha])
+                except ApplicationError:
+                    pass
         _run_git(repo_path, ["cat-file", "-e", f"{sha}^{{commit}}"])
 
 
