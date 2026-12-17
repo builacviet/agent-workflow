@@ -321,12 +321,17 @@ def test_e2e_executor_to_main_safe_diagnostic_and_secret_redaction(
     secret_sk = "sk-1234567890abcdef"
     secret_aiza = "AIzaSyDummySecretKey123456"
     secret_ghp = "ghp_1234567890abcdef"
+    secret_quoted = 'password="quoted-canary"'
+    secret_json = '{"token":"json-canary"}'
     monkeypatch.setattr(
         codex_executor.subprocess,
         "run",
         lambda *_a, **_k: SimpleNamespace(
             returncode=1,
-            stderr=f"failed: {secret_bearer} {secret_sk} {secret_aiza} {secret_ghp}",
+            stderr=(
+                f"failed: {secret_bearer} {secret_sk} {secret_aiza} {secret_ghp} "
+                f"{secret_quoted} {secret_json}"
+            ),
         ),
     )
 
@@ -351,6 +356,8 @@ def test_e2e_executor_to_main_safe_diagnostic_and_secret_redaction(
         secret_sk,
         secret_aiza,
         secret_ghp,
+        "quoted-canary",
+        "json-canary",
         "secret_prompt_canary_999",
     ):
         assert canary not in err_text

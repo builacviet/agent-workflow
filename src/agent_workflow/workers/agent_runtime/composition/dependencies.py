@@ -78,6 +78,6 @@ def create_agy_executor() -> IReviewExecutor:
 def create_execute_agent(
     executor: IAgentExecutor | None = None,
     *,
-    clock: Callable[[], float] = time.time,
+    clock: Callable[[], float] | None = None,
 ) -> ExecuteAgent:
-    return ExecuteAgent(executor, clock)
+    return ExecuteAgent(executor, time.time if clock is None else clock)

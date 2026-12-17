@@ -25,10 +25,10 @@ class ExecuteAgent:
     def __init__(
         self,
         executor: IAgentExecutor | None,
-        clock: Callable[[], float] = time.time,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self._executor = executor
-        self._clock = clock
+        self._clock = time.time if clock is None else clock
 
     def _check_deadline(self, deadline: float) -> None:
         now = self._clock()

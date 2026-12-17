@@ -23,7 +23,11 @@ _SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b"), "[REDACTED]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{8,}\b"), "[REDACTED]"),
     (
-        re.compile(r"(?i)((?:api[_-]?key|token|secret|password)\s*[=:]\s*)[^\s,;\"']+"),
+        re.compile(
+            r"(?i)([\"']?(?:api[_-]?key|token|secret|password)[\"']?\s*[=:]\s*)"
+            r"(?!\[REDACTED\])"
+            r"(?:([\"'])(?:\\.|(?!\2).)*\2|[\"'][^\s,;]*|[^\s,;\"'\}\]]+)"
+        ),
         r"\1[REDACTED]",
     ),
 )
