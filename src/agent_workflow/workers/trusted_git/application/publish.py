@@ -10,6 +10,7 @@ from agent_workflow.application.exceptions import (
 from agent_workflow.domain.workflow_identity import REPOSITORY
 from agent_workflow.workers.trusted_git.application.contracts import (
     Change,
+    Missing,
     PublicationClient,
     PublicationWorkspace,
     PublishRequest,
@@ -17,6 +18,71 @@ from agent_workflow.workers.trusted_git.application.contracts import (
     VerifyOperation,
     WritableOperation,
 )
+
+_MAX_HANDOFF_EXCERPT_CHARS = 1500
+
+
+def _format_pr_title(task_id: str, raw_title: str | Missing) -> str:
+    if raw_title is Missing.VALUE:
+        return task_id
+    title = raw_title.strip()
+    if not title:
+        return task_id
+    if title.startswith(task_id):
+        return title
+    return f"{task_id}: {title}"
+
+
+def _build_handoff_bytes(
+    *,
+    existing_content: bytes | None,
+    task_id: str,
+    base_sha: str,
+    branch: str,
+    input_sha: str,
+    test_summary: str,
+) -> bytes:
+    if existing_content is not None:
+        existing_text = existing_content.decode("utf-8", errors="replace").rstrip()
+        if existing_text:
+            appended = (
+                f"{existing_text}\n\n---\n"
+                "## Controller Verification\n"
+                f"- Worker handoff SHA: {input_sha}\n"
+                f"- Branch: {branch}\n"
+                f"- Tests: {test_summary}\n"
+            )
+            return appended.encode("utf-8")
+    return (
+        f"Task: {task_id}\nBase: {base_sha}\n"
+        f"Branch: {branch}\nTests: {test_summary}\n"
+        "Head: resolve containing commit; awaiting Tech Lead review, no approval/merge.\n"
+    ).encode("utf-8")
+
+
+def _build_pr_body(
+    *,
+    task_id: str,
+    title: str | Missing,
+    base_sha: str,
+    branch: str,
+    head_sha: str,
+    test_summary: str,
+    handoff_excerpt: str,
+) -> str:
+    lines = [
+        f"Task: {task_id}",
+        f"Base: {base_sha}",
+        f"Branch: {branch}",
+        f"Worker handoff SHA: {head_sha}",
+        f"Tests: {test_summary}",
+    ]
+    if title is not Missing.VALUE and title.strip():
+        lines.insert(1, f"Title: {title.strip()}")
+    if handoff_excerpt:
+        lines.extend(["", "## Handoff Summary", handoff_excerpt])
+    lines.extend(["", "Awaiting Tech Lead; no merge authorization."])
+    return "\n".join(lines)
 
 
 class PublishUseCase:
@@ -40,14 +106,30 @@ class PublishUseCase:
         handoff = request.handoff_path
         if not self._writable(handoff, request.write_paths):
             raise RuntimeAdmissionError("unauthorized handoff path")
+        existing_handoff = next(
+            (entry for entry in entries if entry.path == handoff), None
+        )
+        handoff_excerpt = ""
+        if existing_handoff is not None:
+            raw_handoff = existing_handoff.content.decode(
+                "utf-8", errors="replace"
+            ).strip()
+            handoff_excerpt = raw_handoff[:_MAX_HANDOFF_EXCERPT_CHARS]
         entries = tuple(entry for entry in entries if entry.path != handoff) + (
             Change(
                 handoff,
-                (
-                    f"Task: {context.task_id}\nBase: {context.base_sha}\n"
-                    f"Branch: {context.branch}\nTests: {request.test_summary}\n"
-                    "Head: resolve containing commit; awaiting Tech Lead review, no approval/merge.\n"
-                ).encode(),
+                _build_handoff_bytes(
+                    existing_content=(
+                        existing_handoff.content
+                        if existing_handoff is not None
+                        else None
+                    ),
+                    task_id=context.task_id,
+                    base_sha=context.base_sha,
+                    branch=context.branch,
+                    input_sha=request.input_sha,
+                    test_summary=request.test_summary,
+                ),
                 "100644",
             ),
         )
@@ -70,8 +152,17 @@ class PublishUseCase:
             raise RuntimeContractError(
                 "PR selection changed; operator reconciliation required"
             )
-        body = f"Worker handoff SHA: {sha}\n{request.test_summary}\nAwaiting Tech Lead; no merge authorization."
-        receipt = client.publish(selected, context.branch, context.task_id, body)
+        pr_title = _format_pr_title(context.task_id, context.title)
+        body = _build_pr_body(
+            task_id=context.task_id,
+            title=context.title,
+            base_sha=context.base_sha,
+            branch=context.branch,
+            head_sha=sha,
+            test_summary=request.test_summary,
+            handoff_excerpt=handoff_excerpt,
+        )
+        receipt = client.publish(selected, context.branch, pr_title, body)
         return PublishResult(
             context.task_id,
             context.repository,

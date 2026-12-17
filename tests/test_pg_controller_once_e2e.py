@@ -871,7 +871,7 @@ def test_pg_once_runs_native_dev_stages(
                 f"type=bind,src={source},dst=/workspace",
                 f"type=volume,src={volume},dst=/home/coder/.codex",
             ]
-            assert f"WFC_CODEX_MODEL={config['model']}" in args
+            assert f"WFC_PLUGIN_MODEL={config['model']}" in args
             from agent_workflow.contracts.agent_runtime import (
                 ExecuteAgentResponse,
                 decode_request,

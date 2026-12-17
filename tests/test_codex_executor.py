@@ -31,7 +31,7 @@ def execution(tmp_path, monkeypatch):
     (auth / "auth.json").write_text("{}")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("CODEX_HOME", str(auth))
-    monkeypatch.setenv("WFC_CODEX_MODEL", "gpt-6-luna")
+    monkeypatch.setenv("WFC_PLUGIN_MODEL", "gpt-6-luna")
     monkeypatch.setenv("WFC_RUNTIME_SECONDS", "30")
     monkeypatch.setenv("CODEX_API_KEY", "synthetic-canary")
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic-canary")
@@ -127,7 +127,7 @@ def test_failures_no_fallback_or_retry(execution, monkeypatch, failure):
         if failure == "directory":
             (auth / "auth.json").mkdir()
     elif failure == "override":
-        monkeypatch.setenv("WFC_CODEX_MODEL", "other")
+        monkeypatch.setenv("WFC_PLUGIN_MODEL", "other")
     elif failure == "timeout":
         process.side_effect = subprocess.TimeoutExpired("secret-canary", 10)
     elif failure in {"nonzero", "boolean"}:
@@ -286,7 +286,7 @@ def test_review_factory_dispatch_and_structured_verdict(review, monkeypatch):
     request, process, bundle, verdict = review
     monkeypatch.setenv("WFC_REVIEW_BUNDLE", str(bundle))
     # Reviewer admission comes from the wire request, not the coding-only model env.
-    monkeypatch.delenv("WFC_CODEX_MODEL")
+    monkeypatch.delenv("WFC_PLUGIN_MODEL")
     output, errors = io.StringIO(), io.StringIO()
     assert (
         worker_cli._run_review(

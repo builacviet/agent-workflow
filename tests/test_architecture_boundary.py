@@ -249,7 +249,10 @@ def test_dispatch_pass_only_launches_phases_and_receives_result(
         if mode == "code":
             assert runtime_name == "codex"
             assert code_plan.command == ("code",)
-            assert code_plan.env == (("WFC_CODEX_MODEL", "gpt-6-luna"),)
+            assert code_plan.env == (
+                ("WFC_PLUGIN_RUNTIME", "codex"),
+                ("WFC_PLUGIN_MODEL", "gpt-6-luna"),
+            )
         calls.append(mode)
         if mode == failure:
             raise BusinessRuleError("phase failed")

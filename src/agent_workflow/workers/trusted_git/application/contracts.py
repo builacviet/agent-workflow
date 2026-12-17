@@ -60,6 +60,7 @@ class PublishContext(PrepareContext):
     current_head_sha: str | None | Missing = Missing.VALUE
     status: str | Missing = Missing.VALUE
     completed_review_rounds: int | Missing = Missing.VALUE
+    title: str | Missing = Missing.VALUE
 
     def validate(self) -> None:
         super().validate()
@@ -77,6 +78,8 @@ class PublishContext(PrepareContext):
             or self.completed_review_rounds < 0
         ):
             raise RuntimeContractError("missing corrective PR: invalid review rounds")
+        if self.title is not Missing.VALUE:
+            require_text(self.title)
 
 
 @dataclass(frozen=True)

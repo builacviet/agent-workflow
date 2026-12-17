@@ -17,6 +17,7 @@ Actual `.env`, `.yaml`, PEM, keys and tokens are local-only.
 | `controller-postgres.env.example` | `controller-postgres.env` | PostgreSQL 16 credentials (`POSTGRES_DB/USER/PASSWORD`) | `compose.yaml` |
 | `controller-mcp.env.example` | `controller-mcp.env` | MCP process auth (Auth0 CIMD multi-client default) and `PG_RUNTIME_DSN` | `compose.yaml` |
 | `controller-webhook.env.example` | `controller-webhook.env` | Ingress validation: Controller GitHub App installation ID and `PG_RUNTIME_DSN` | `compose.yaml` |
+| `controller-host.env.example` | `controller-host.env` | Host Controller CLI env (`PG_RUNTIME_DSN`, `*_KEY_FILE`, `TELEGRAM_*`) | `--env-file` |
 | `agent-workflow.yaml.example` | `agent-workflow.yaml` | Host Controller canonical nonsecret settings and credential references (no `seccomp_*`) | `--once` / `--ci-once` / `--ci-watch` / `--review-once` / `--watch` |
 | `ngrok.env.example` | `ngrok.env` | ngrok authtoken | `compose.yaml` (`--profile tunnel`) |
 
@@ -67,7 +68,7 @@ authorization remain mandatory.
 
 | Runtime / Worker | Dockerfile | Key runtime notes |
 | --- | --- | --- |
-| `codex` | `docker/agent-runtime.Dockerfile` | Codex CLI worker; OAuth volume; unified `WFC_PLUGIN_RUNTIME`/`WFC_PLUGIN_MODEL`/`WFC_PLUGIN_EFFORT` |
+| `codex` | `docker/codex-runtime.Dockerfile` | Codex CLI worker; OAuth volume; unified `WFC_PLUGIN_RUNTIME`/`WFC_PLUGIN_MODEL`/`WFC_PLUGIN_EFFORT` |
 | `gemini` | `docker/gemini-runtime.Dockerfile` | Gemini CLI worker; `GEMINI_API_KEY` + `--skip-trust` |
 | `agy` | `docker/agy-runtime.Dockerfile` | Antigravity CLI worker; `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, `SSH_TTY=1`, `--print`, OAuth volume |
 | `trusted-git` | `docker/trusted-git.Dockerfile` | Trusted Prepare/Publish with GitHub App creds (`_safe_snapshot_path()` read-only staging vs `safe_path()` publish guard) |

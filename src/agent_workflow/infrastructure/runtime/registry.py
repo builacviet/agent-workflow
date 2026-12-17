@@ -256,12 +256,7 @@ class RuntimeRegistry:
         if any(key not in manifest.approved_plan_env for key, _ in plan.env):
             raise RuntimeContractError("runtime environment is not explicitly approved")
         # Custom adapters may supply only explicitly approved nonsecret literals.
-        if type(plugin) is CodexCLIPlugin:
-            approved = {("WFC_CODEX_MODEL", request.spec.model)}
-            if request.spec.effort is not None:
-                approved.add(("WFC_PLUGIN_EFFORT", request.spec.effort))
-        else:
-            approved = manifest.approved_plan_values
+        approved = manifest.approved_plan_values
         if any(pair not in approved for pair in plan.env):
             raise RuntimeContractError(
                 "runtime environment value is not explicitly approved"

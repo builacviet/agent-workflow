@@ -268,7 +268,8 @@ def test_repository_compose_webhook_selects_postgres_only_image():
     assert "WFC_WEBHOOK_DB_PATH" not in service
     assert "/state" not in service
     assert "docker/mcp.Dockerfile" not in service
-    assert ".secret/controller-webhook-secret" in service
+    assert "WFC_SECRETS_DIR" in service
+    assert "controller-webhook-secret" in service
     for forbidden in (
         "GITHUB_TOKEN",
         "GITHUB_APP_PRIVATE_KEY",

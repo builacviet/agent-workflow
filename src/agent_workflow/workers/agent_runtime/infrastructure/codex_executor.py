@@ -5,7 +5,6 @@ Dependencies: Neutral wire DTOs, canonical errors and standard-library process/f
 
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -18,37 +17,15 @@ from agent_workflow.contracts.agent_runtime import (
     ExecuteAgentRequest,
     ExecuteAgentResponse,
 )
+from agent_workflow.workers.agent_runtime.infrastructure.executor_helpers import (
+    PLUGIN_EFFORT_ENV,
+    PLUGIN_MODEL_ENV,
+    sanitize_stderr,
+)
 
 _ALLOWED_EFFORTS: frozenset[str | None] = frozenset(
     (None, "low", "medium", "high", "xhigh")
 )
-_MAX_STDERR_CHARS = 500
-_SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1[REDACTED]"),
-    (re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b"), "[REDACTED]"),
-    (re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{8,}\b"), "[REDACTED]"),
-    (
-        re.compile(r"(?i)((?:api[_-]?key|token|secret|password)\s*[=:]\s*)[^\s,;\"']+"),
-        r"\1[REDACTED]",
-    ),
-)
-
-
-def _sanitize_stderr(raw: object) -> str:
-    if isinstance(raw, bytes):
-        text = raw.decode("utf-8", errors="replace")
-    elif isinstance(raw, str):
-        text = raw
-    else:
-        return ""
-    cleaned = " ".join(text.split())
-    if not cleaned:
-        return ""
-    for pattern, replacement in _SECRET_REPLACEMENTS:
-        cleaned = pattern.sub(replacement, cleaned)
-    if len(cleaned) > _MAX_STDERR_CHARS:
-        cleaned = "..." + cleaned[-(_MAX_STDERR_CHARS - 3) :]
-    return cleaned
 
 
 def _fail(reason: str) -> NoReturn:
@@ -58,7 +35,7 @@ def _fail(reason: str) -> NoReturn:
 
 
 class CodexCliExecutor:
-    # Declared package version from docker/agent-runtime.Dockerfile; never observed telemetry.
+    # Declared package version from docker/codex-runtime.Dockerfile; never observed telemetry.
     declared_runtime_version = "0.161.0"
 
     def execute(self, request: ExecuteAgentRequest) -> ExecuteAgentResponse:
@@ -72,9 +49,9 @@ class CodexCliExecutor:
         env = dict(os.environ)
         env.pop("CODEX_API_KEY", None)
         env.pop("OPENAI_API_KEY", None)
-        if env.get("WFC_CODEX_MODEL") != request.spec.model:
+        if env.get(PLUGIN_MODEL_ENV) != request.spec.model:
             raise RuntimeExecutionError("Codex model differs from admitted plan")
-        if env.get("WFC_PLUGIN_EFFORT") != request.spec.effort:
+        if env.get(PLUGIN_EFFORT_ENV) != request.spec.effort:
             raise RuntimeExecutionError("Codex effort differs from admitted plan")
         try:
             try:
@@ -122,7 +99,7 @@ class CodexCliExecutor:
             )
             returncode = result.returncode
             if type(returncode) is not int or returncode != 0:
-                snippet = _sanitize_stderr(getattr(result, "stderr", None))
+                snippet = sanitize_stderr(getattr(result, "stderr", None))
                 if type(returncode) is not int:
                     reason = f"invalid returncode ({type(returncode).__name__})"
                 else:
@@ -133,7 +110,7 @@ class CodexCliExecutor:
         except RuntimeExecutionError:
             raise
         except subprocess.TimeoutExpired as exc:
-            snippet = _sanitize_stderr(getattr(exc, "stderr", None))
+            snippet = sanitize_stderr(getattr(exc, "stderr", None))
             reason = f"timed out after {exc.timeout}s"
             if snippet:
                 reason = f"{reason} (stderr: {snippet})"
@@ -267,7 +244,7 @@ class CodexCliExecutor:
                 )
                 returncode = result.returncode
                 if type(returncode) is not int or returncode != 0:
-                    snippet = _sanitize_stderr(getattr(result, "stderr", None))
+                    snippet = sanitize_stderr(getattr(result, "stderr", None))
                     if type(returncode) is not int:
                         reason = f"invalid returncode ({type(returncode).__name__})"
                     else:
@@ -297,7 +274,7 @@ class CodexCliExecutor:
         except RuntimeExecutionError:
             raise
         except subprocess.TimeoutExpired as exc:
-            snippet = _sanitize_stderr(getattr(exc, "stderr", None))
+            snippet = sanitize_stderr(getattr(exc, "stderr", None))
             reason = f"timed out after {exc.timeout}s"
             if snippet:
                 reason = f"{reason} (stderr: {snippet})"

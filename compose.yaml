@@ -34,7 +34,7 @@ services:
     # Keep commented in Git; see docs/guides/mcp-techlead-integrations.md.
     # volumes:
     #   - type: bind
-    #     source: ${TECHLEAD_SECRETS_DIR:?Set TECHLEAD_SECRETS_DIR}/wf-teamlead.pem
+    #     source: ${WFC_SECRETS_DIR:?Set WFC_SECRETS_DIR}/wf-teamlead.pem
     #     target: /run/secrets/wf-teamlead.pem
     #     read_only: true
     #     bind:
@@ -61,7 +61,7 @@ services:
       WFC_WEBHOOK_PORT: "8081"
     volumes:
       - type: bind
-        source: ./.secret/controller-webhook-secret
+        source: ${WFC_SECRETS_DIR}/controller-webhook-secret
         target: /run/secret/controller-webhook-secret
         read_only: true
         bind:

@@ -5,7 +5,6 @@ Dependencies: Neutral wire DTOs, canonical errors and standard-library process/f
 
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -17,42 +16,12 @@ from agent_workflow.contracts.agent_runtime import (
     ExecuteAgentRequest,
     ExecuteAgentResponse,
 )
-
-PLUGIN_RUNTIME_ENV = "WFC_PLUGIN_RUNTIME"
-PLUGIN_MODEL_ENV = "WFC_PLUGIN_MODEL"
-_MAX_STDERR_CHARS = 500
-_SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1[REDACTED]"),
-    (re.compile(r"\bAIza[0-9A-Za-z_-]{16,}\b"), "[REDACTED]"),
-    (re.compile(r"\bya29\.[0-9A-Za-z._-]+\b"), "[REDACTED]"),
-    (re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b"), "[REDACTED]"),
-    (re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{8,}\b"), "[REDACTED]"),
-    (
-        re.compile(r"(?i)((?:api[_-]?key|token|secret|password)\s*[=:]\s*)[^\s,;\"']+"),
-        r"\1[REDACTED]",
-    ),
+from agent_workflow.workers.agent_runtime.infrastructure.executor_helpers import (
+    PLUGIN_MODEL_ENV,
+    PLUGIN_RUNTIME_ENV,
+    extract_verdict_json,
+    sanitize_stderr,
 )
-_REQUIRED_VERDICT_KEYS = frozenset(
-    {"verdict", "summary", "findings", "blocking_count", "reviewed_head_sha"}
-)
-_FENCED_JSON_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
-
-
-def _sanitize_stderr(raw: object) -> str:
-    if isinstance(raw, bytes):
-        text = raw.decode("utf-8", errors="replace")
-    elif isinstance(raw, str):
-        text = raw
-    else:
-        return ""
-    cleaned = " ".join(text.split())
-    if not cleaned:
-        return ""
-    for pattern, replacement in _SECRET_REPLACEMENTS:
-        cleaned = pattern.sub(replacement, cleaned)
-    if len(cleaned) > _MAX_STDERR_CHARS:
-        cleaned = "..." + cleaned[-(_MAX_STDERR_CHARS - 3) :]
-    return cleaned
 
 
 def _fail(reason: str) -> NoReturn:
@@ -62,53 +31,7 @@ def _fail(reason: str) -> NoReturn:
 
 
 def _extract_verdict_json(raw_stdout: object) -> str:
-    if not isinstance(raw_stdout, str) or not raw_stdout.strip():
-        _fail("empty review output")
-    try:
-        parsed = json.loads(raw_stdout)
-    except (TypeError, ValueError):
-        _fail("non-JSON review output")
-    if not isinstance(parsed, dict):
-        _fail("review output must be a JSON object")
-
-    candidate: object = parsed
-    if "response" in parsed and "verdict" not in parsed:
-        inner = parsed["response"]
-        if isinstance(inner, str):
-            text = inner.strip()
-            fenced = _FENCED_JSON_RE.match(text)
-            if fenced:
-                text = fenced.group(1)
-            try:
-                candidate = json.loads(text)
-            except (TypeError, ValueError):
-                _fail("non-JSON review response envelope")
-        elif isinstance(inner, dict):
-            candidate = inner
-        else:
-            _fail("invalid review response envelope")
-
-    if not isinstance(candidate, dict):
-        _fail("review verdict must be a JSON object")
-    if not _REQUIRED_VERDICT_KEYS.issubset(candidate.keys()):
-        _fail("review verdict missing required fields")
-    verdict = candidate.get("verdict")
-    summary = candidate.get("summary")
-    findings = candidate.get("findings")
-    blocking_count = candidate.get("blocking_count")
-    reviewed_head_sha = candidate.get("reviewed_head_sha")
-    if (
-        not isinstance(verdict, str)
-        or not verdict.strip()
-        or not isinstance(summary, str)
-        or not isinstance(findings, list)
-        or type(blocking_count) is not int
-        or blocking_count < 0
-        or not isinstance(reviewed_head_sha, str)
-        or not reviewed_head_sha.strip()
-    ):
-        _fail("review verdict has invalid field types")
-    return json.dumps(candidate, separators=(",", ":"), sort_keys=True)
+    return extract_verdict_json(raw_stdout, fail_fn=_fail, envelope_keys=("response",))
 
 
 class GeminiCliExecutor:
@@ -162,7 +85,7 @@ class GeminiCliExecutor:
             )
             returncode = result.returncode
             if type(returncode) is not int or returncode != 0:
-                snippet = _sanitize_stderr(getattr(result, "stderr", None))
+                snippet = sanitize_stderr(getattr(result, "stderr", None))
                 if type(returncode) is not int:
                     reason = f"invalid returncode ({type(returncode).__name__})"
                 else:
@@ -173,7 +96,7 @@ class GeminiCliExecutor:
         except RuntimeExecutionError:
             raise
         except subprocess.TimeoutExpired as exc:
-            snippet = _sanitize_stderr(getattr(exc, "stderr", None))
+            snippet = sanitize_stderr(getattr(exc, "stderr", None))
             reason = f"timed out after {exc.timeout}s"
             if snippet:
                 reason = f"{reason} (stderr: {snippet})"
@@ -261,7 +184,7 @@ class GeminiCliExecutor:
             )
             returncode = result.returncode
             if type(returncode) is not int or returncode != 0:
-                snippet = _sanitize_stderr(getattr(result, "stderr", None))
+                snippet = sanitize_stderr(getattr(result, "stderr", None))
                 if type(returncode) is not int:
                     reason = f"invalid returncode ({type(returncode).__name__})"
                 else:
@@ -273,7 +196,7 @@ class GeminiCliExecutor:
         except RuntimeExecutionError:
             raise
         except subprocess.TimeoutExpired as exc:
-            snippet = _sanitize_stderr(getattr(exc, "stderr", None))
+            snippet = sanitize_stderr(getattr(exc, "stderr", None))
             reason = f"timed out after {exc.timeout}s"
             if snippet:
                 reason = f"{reason} (stderr: {snippet})"

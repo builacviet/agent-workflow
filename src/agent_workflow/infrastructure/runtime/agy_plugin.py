@@ -1,31 +1,27 @@
 """Layer: Infrastructure
 Responsibility: Plan admitted Antigravity CLI requests and validate typed worker receipts.
-Dependencies: Application runtime DTOs and shared wire codec.
+Dependencies: Application runtime DTOs and shared plugin helpers.
 """
 
 from collections.abc import Iterable
 from dataclasses import replace
 
-from agent_workflow.application.exceptions import (
-    RuntimeAdmissionError,
-    RuntimeContractError,
-)
 from agent_workflow.application.runtime.dtos import (
     RuntimeManifest,
     RuntimePlan,
     RuntimeRequest,
     WorkerResult,
 )
-from agent_workflow.contracts.agent_runtime import (
-    MAX_RESPONSE_CHARS,
-    AgentSpec,
-    decode_response,
+from agent_workflow.infrastructure.runtime.plugin_helpers import (
+    PLUGIN_EFFORT_ENV,
+    PLUGIN_MODEL_ENV,
+    PLUGIN_RUNTIME_ENV,
+    build_approved_plan_values,
+    normalize_allowed_models,
+    validate_worker_receipt,
 )
 
 AGY_CLI_VERSION = "1.5.28"
-PLUGIN_RUNTIME_ENV = "WFC_PLUGIN_RUNTIME"
-PLUGIN_MODEL_ENV = "WFC_PLUGIN_MODEL"
-PLUGIN_EFFORT_ENV = "WFC_PLUGIN_EFFORT"
 AGY_SUPPORTED_MODELS = (
     "gemini-4-hydrogen",
     "gemini-4-neon",
@@ -38,27 +34,6 @@ AGY_SUPPORTED_MODELS = (
     "gemini-3.8-flash-low",
 )
 AGY_SUPPORTED_EFFORTS: tuple[str | None, ...] = (None, "low", "medium", "high")
-
-
-def _normalize_allowed_models(allowed_models: Iterable[str]) -> tuple[str, ...]:
-    if isinstance(allowed_models, (str, bytes)) or not isinstance(
-        allowed_models, Iterable
-    ):
-        raise RuntimeAdmissionError("invalid allowed_models for Agy runtime")
-    models: list[str] = []
-    seen: set[str] = set()
-    for item in allowed_models:
-        if not isinstance(item, str):
-            raise RuntimeAdmissionError("invalid allowed_models for Agy runtime")
-        stripped = item.strip()
-        if not stripped:
-            raise RuntimeAdmissionError("invalid allowed_models for Agy runtime")
-        if stripped not in seen:
-            seen.add(stripped)
-            models.append(stripped)
-    if not models:
-        raise RuntimeAdmissionError("allowed_models for Agy runtime must be non-empty")
-    return tuple(models)
 
 
 class AgyCLIPlugin:
@@ -77,14 +52,8 @@ class AgyCLIPlugin:
         approved_plan_env=frozenset(
             {PLUGIN_RUNTIME_ENV, PLUGIN_MODEL_ENV, PLUGIN_EFFORT_ENV}
         ),
-        approved_plan_values=frozenset(
-            {(PLUGIN_RUNTIME_ENV, "agy")}
-            | {(PLUGIN_MODEL_ENV, model) for model in AGY_SUPPORTED_MODELS}
-            | {
-                (PLUGIN_EFFORT_ENV, effort)
-                for effort in AGY_SUPPORTED_EFFORTS
-                if effort is not None
-            }
+        approved_plan_values=build_approved_plan_values(
+            "agy", AGY_SUPPORTED_MODELS, AGY_SUPPORTED_EFFORTS
         ),
     )
 
@@ -99,20 +68,14 @@ class AgyCLIPlugin:
                 type(self).manifest, approved_image_id=approved_image_id
             )
             return
-        models = _normalize_allowed_models(allowed_models)
+        models = normalize_allowed_models(allowed_models, "Agy")
         supported_combinations = frozenset(
             ("google", model, effort)
             for model in models
             for effort in AGY_SUPPORTED_EFFORTS
         )
-        approved_plan_values = frozenset(
-            {(PLUGIN_RUNTIME_ENV, "agy")}
-            | {(PLUGIN_MODEL_ENV, model) for model in models}
-            | {
-                (PLUGIN_EFFORT_ENV, effort)
-                for effort in AGY_SUPPORTED_EFFORTS
-                if effort is not None
-            }
+        approved_plan_values = build_approved_plan_values(
+            "agy", models, AGY_SUPPORTED_EFFORTS
         )
         self.manifest = replace(
             type(self).manifest,
@@ -131,24 +94,9 @@ class AgyCLIPlugin:
         return RuntimePlan(("code",), tuple(env_pairs))
 
     def result(self, request: RuntimeRequest, output: bytes) -> WorkerResult:
-        try:
-            if not isinstance(output, bytes) or len(output) > MAX_RESPONSE_CHARS * 4:
-                raise ValueError("invalid receipt size")
-            receipt = decode_response(output.decode("utf-8"))
-            if (
-                receipt.dispatch_id != request.dispatch_id
-                or receipt.input_sha != request.input_sha
-                or receipt.spec
-                != AgentSpec(
-                    request.spec.runtime,
-                    request.spec.provider,
-                    request.spec.model,
-                    request.spec.effort,
-                )
-                or receipt.declared_runtime_version
-                != self.manifest.declared_runtime_version
-            ):
-                raise ValueError("receipt differs from admission")
-        except (ValueError, TypeError, RecursionError):
-            raise RuntimeContractError("invalid Agy receipt") from None
-        return WorkerResult(request, receipt.declared_runtime_version)
+        return validate_worker_receipt(
+            request,
+            output,
+            self.manifest.declared_runtime_version,
+            "Agy",
+        )

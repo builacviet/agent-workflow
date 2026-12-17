@@ -156,7 +156,7 @@ def test_entry_uses_file_login_without_api_key(tmp_path, monkeypatch, logged_in)
         (auth / "auth.json").write_text("{}")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("CODEX_HOME", str(auth))
-    monkeypatch.setenv("WFC_CODEX_MODEL", "fixture")
+    monkeypatch.setenv("WFC_PLUGIN_MODEL", "fixture")
     monkeypatch.setattr(
         sys,
         "stdin",

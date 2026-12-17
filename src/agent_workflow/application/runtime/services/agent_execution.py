@@ -44,38 +44,87 @@ from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.task.handoff import HandoffRequest
 
 
+def _is_valid_test_target_relpath(path: str) -> bool:
+    parts = path.split("/")
+    name = parts[-1]
+    return (
+        len(parts) >= 2
+        and parts[0] == "tests"
+        and not any(part in {"", ".", ".."} for part in parts)
+        and name.endswith(".py")
+        and (name.startswith("test_") or name.endswith("_test.py"))
+        and not any(c in path for c in "\\:*?[")
+        and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in path)
+        and not path.startswith("-")
+    )
+
+
+def _is_excluded_container_test(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return name == "test_universal_sandbox.py" or "sandbox_state_paths" in path
+
+
 def _select_scoped_test_targets(
     source: object,
     write_paths: Sequence[str],
     context_paths: Sequence[str],
     mapped_test_paths: Sequence[str],
 ) -> tuple[str, ...]:
-    targets = set()
-    for path in (*write_paths, *context_paths, *mapped_test_paths):
-        if not isinstance(path, str):
+    targets: set[str] = set()
+    source_dir = source if isinstance(source, Path) and source.is_dir() else None
+    source_root = source_dir.resolve() if source_dir is not None else None
+
+    for raw_path in (*write_paths, *context_paths, *mapped_test_paths):
+        if not isinstance(raw_path, str):
             continue
-        parts = path.split("/")
-        name = parts[-1]
-        if (
-            len(parts) < 2
-            or parts[0] != "tests"
-            or any(part in {"", ".", ".."} for part in parts)
-            or not name.endswith(".py")
-            or not (name.startswith("test_") or name.endswith("_test.py"))
-            or any(c in path for c in "\\:*?[")
-            or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in path)
-            or path.startswith("-")
+        path = raw_path.rstrip("/")
+        if not path or path.startswith("-"):
+            continue
+        if any(c in path for c in "\\:*?[") or any(
+            ord(c) < 32 or 127 <= ord(c) <= 159 for c in path
         ):
             continue
-        if isinstance(source, Path) and source.is_dir():
-            candidate = source.joinpath(*parts)
+        parts = path.split("/")
+        if parts[0] != "tests" or any(part in {"", ".", ".."} for part in parts):
+            continue
+
+        if _is_valid_test_target_relpath(path):
+            if source_dir is not None and source_root is not None:
+                candidate = source_dir.joinpath(*parts)
+                if (
+                    not candidate.is_file()
+                    or candidate.is_symlink()
+                    or not candidate.resolve().is_relative_to(source_root)
+                ):
+                    continue
+            if not _is_excluded_container_test(path):
+                targets.add(path)
+            continue
+
+        if source_dir is not None and source_root is not None:
+            candidate_dir = source_dir.joinpath(*parts)
             if (
-                not candidate.is_file()
-                or candidate.is_symlink()
-                or not candidate.resolve().is_relative_to(source.resolve())
+                candidate_dir.is_dir()
+                and not candidate_dir.is_symlink()
+                and candidate_dir.resolve().is_relative_to(source_root)
             ):
-                continue
-        targets.add(path)
+                for file_path in candidate_dir.rglob("*.py"):
+                    if file_path.is_symlink() or not file_path.is_file():
+                        continue
+                    resolved = file_path.resolve()
+                    if not resolved.is_relative_to(source_root):
+                        continue
+                    rel = resolved.relative_to(source_root).as_posix()
+                    if _is_valid_test_target_relpath(
+                        rel
+                    ) and not _is_excluded_container_test(rel):
+                        targets.add(rel)
+
+    if not targets:
+        fallback = "tests/test_architecture_boundary.py"
+        if source_dir is None or (source_dir / fallback).is_file():
+            targets.add(fallback)
+
     return tuple(sorted(targets)[:50])
 
 

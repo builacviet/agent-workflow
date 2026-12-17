@@ -74,6 +74,12 @@ Use [dispatch/resume templates](../templates/coder-assignment.md). Keep prompts 
 - Ensure Coder can use native coding tools inside assigned checkout, not remote dispatch tools. Distinguish sandbox restriction from native reviewer denial; request only supported, already-authorized narrow approvals. Respect denials, never widen permissions or substitute credentials. Existing narrowly approved identity/read diagnostic exceptions on the trusted Owner workstation must be recorded in the task; no blanket escalation. Unavailable or contradictory authority/environment stops the affected action.
 - Verify applicable prerequisites are in task/mandatory instructions; add only missing approved guardrails to prompt, including mandatory Commander native-approval sentence. No extra gate or database field.
 
+### Task creation checklist (PostgreSQL Task DB)
+
+- Define observable `acceptance_criteria`, `definition_of_done`, exact `repository`, `branch`, `base_sha`, `risk_level`, `requested_effort`, and `depends_on`.
+- Keep `allowed_write_paths` minimal and explicit; include `.handoff/<TASK_ID>.md` and relevant `tests/` targets (note: Protected paths require explicit Owner approval before authorization).
+- Select valid `phase_assignments` (`dev.code` / `tl.review`) matching an active runtime (`codex`, `gemini`, `agy`) and allowed model/effort.
+
 ## 4. Scope and risk governance
 
 Use [AGENTS.md Scope Envelope](../../AGENTS.md#scope-envelope-and-safety). Define PRIMARY responsibility, bounded RELATED change classes and specific PROTECTED/HIGH exclusions/approvals. Do not impose a file-count quota or use a wildcard. Protected instructions themselves are HIGH. No comment, read access or green CI grants authority.
@@ -90,10 +96,10 @@ Owner-defined routing profiles, not model capability guarantees or permission le
 
 | Profile | Typical task |
 | --- | --- |
-| Luna / Low | Docs, mechanical rename/typing/test updates with established pattern; avoid semantic/security changes. |
-| Terra / Medium | Small reproducible bugs, bounded behavior-preserving refactors, focused tests, local UI/Composition. |
-| Sol / Medium or High | Features, Application/adapter coordination, DB or complex debugging; High for scoped sensitive changes. |
-| Astra / High or Extra High | Unresolved architecture/security/concurrency risks, difficult races or root-cause analysis; prefer focused design before bounded implementation. |
+| `gemini-2.5-flash-lite` / `gemini-3.8-flash-low` | Docs, mechanical rename/typing/test updates with established pattern; avoid semantic/security changes. |
+| `gemini-2.5-flash` / `gemini-4-argon-medium` / `gpt-5.6-terra` | Small reproducible bugs, bounded behavior-preserving refactors, focused tests, local UI/Composition. |
+| `gemini-2.5-pro` / `gemini-4-hydrogen` / `gpt-6-sol` (Medium or High) | Features, Application/adapter coordination, DB or complex debugging; High for scoped sensitive changes. |
+| `gemini-4-carbon` / `gpt-6-astra` (High or Extra High) | Unresolved architecture/security/concurrency risks, difficult races or root-cause analysis; prefer focused design before bounded implementation. |
 
 Task Risk LOW/MEDIUM/HIGH is independent of model/effort. Classify protected approvals first; split separable low-risk cleanup when useful. Escalate when evidence warrants, not solely due to connector failure. Record risk, selected profile/effort, concise rationale and escalation trigger in existing Execution/Constraints and launch settings. No new dispatcher, review gate or field. Never weaken verification for cost.
 
