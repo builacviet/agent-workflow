@@ -30,7 +30,7 @@ class CiTrackingSnapshot:
         if self.pr_number != pr_number:
             raise BusinessRuleError("CI tracking PR differs from persisted binding")
         if self.binding_head_sha != head_sha:
-            raise BusinessRuleError("CI tracking HEAD differs from persisted binding")
+            return True
         return False
 
 

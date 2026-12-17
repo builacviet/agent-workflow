@@ -191,9 +191,27 @@ def test_concurrent_claim_block_restart_and_replay(setup, monkeypatch):
     with pytest.raises(BusinessRuleError):
         restarted.finish(claim.dispatch_id, HEAD)
     restarted.acknowledge(claim.dispatch_id)
-    assert restarted.claim({task_id}, 60) is None
     with pytest.raises(BusinessRuleError):
         restarted.acknowledge(claim.dispatch_id)
+    # Unpublished acknowledged dispatch allows a clean retry with a fresh dispatch_id.
+    retry_claim = restarted.claim({task_id}, 60)
+    assert retry_claim is not None
+    assert retry_claim.dispatch_id != claim.dispatch_id
+    assert retry_claim.task_id == task_id
+    assert retry_claim.input_sha == claim.input_sha
+    assert retry_claim.round_number == claim.round_number
+    with factory.transaction() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT dispatch_id, status, slot FROM agent_dispatches "
+                "WHERE task_id = :task_id ORDER BY status"
+            ),
+            {"task_id": task_id},
+        ).all()
+    assert rows == [
+        (claim.dispatch_id, "ACKNOWLEDGED", None),
+        (retry_claim.dispatch_id, "ACTIVE", 1),
+    ]
 
 
 def test_ambiguous_claim_reserves_slot_across_new_controller_owner(setup):
@@ -235,6 +253,25 @@ def test_ambiguous_claim_reserves_slot_across_new_controller_owner(setup):
     assert commits[0].closed
     assert ledger.is_pre_launch(claim.dispatch_id)
     assert not next_owner_attempt()
+    # Once evidence is recorded, acknowledging still blocks replay.
+    with factory.transaction() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO agent_execution_evidence "
+                "(dispatch_id, evidence_kind, trusted_writer, task_id, input_sha, "
+                "runtime_name, declared_runtime_version, observed_image_id, "
+                "inference_telemetry, tested_digest, published_head_sha, recorded_at) "
+                "VALUES (:dispatch_id, 'dev_runtime', 'host', :task_id, :input_sha, "
+                "'codex', '1.0', NULL, 'UNVERIFIED', :digest, :head, 1000.0)"
+            ),
+            {
+                "dispatch_id": claim.dispatch_id,
+                "task_id": task_id,
+                "input_sha": claim.input_sha,
+                "digest": "d" * 64,
+                "head": HEAD,
+            },
+        )
     ledger.acknowledge(claim.dispatch_id)
     assert not ledger.is_pre_launch(claim.dispatch_id)
     assert not next_owner_attempt()

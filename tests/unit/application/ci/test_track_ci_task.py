@@ -55,10 +55,6 @@ def test_track_uses_locked_snapshot_and_single_scope():
             CiTrackingSnapshot("READY_IN_REVIEW", REPOSITORY, HEAD, 22, HEAD),
             "PR differs",
         ),
-        (
-            CiTrackingSnapshot("READY_IN_REVIEW", REPOSITORY, HEAD, 21, OTHER),
-            "HEAD differs",
-        ),
     ],
 )
 def test_rejected_tracking_does_not_write(snapshot, reason):
@@ -70,6 +66,20 @@ def test_rejected_tracking_does_not_write(snapshot, reason):
     operation.track.assert_not_called()
     uow.commit.assert_not_called()
     assert scope.__exit__.call_count == 1
+
+
+def test_track_rebinds_new_head_on_same_pr():
+    operation = Mock(spec=ICiBusinessWriteRepository)
+    operation.load_for_tracking.return_value = CiTrackingSnapshot(
+        "READY_IN_REVIEW", REPOSITORY, HEAD, 21, OTHER
+    )
+    provider, uow, scope = scope_with(operation)
+    TrackCiTaskUseCase(provider).execute("task-1", 21, HEAD)
+    operation.load_for_tracking.assert_called_once_with("task-1")
+    operation.track.assert_called_once_with("task-1", 21, HEAD)
+    uow.commit.assert_called_once_with()
+    uow.__exit__.assert_called_once()
+    scope.__exit__.assert_called_once()
 
 
 def test_ci_repository_does_not_depend_on_application_use_case_module():

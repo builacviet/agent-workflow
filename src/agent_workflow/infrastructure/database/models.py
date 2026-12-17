@@ -211,16 +211,23 @@ class AgentDispatch(Base):
     __tablename__ = "agent_dispatches"
     __table_args__ = (
         UniqueConstraint("slot", name="only_one_global_dispatch_slot"),
-        UniqueConstraint(
-            "task_id", "round_number", "input_sha", name="dispatch_replay_guard"
+        Index(
+            "dispatch_replay_guard",
+            "task_id",
+            "round_number",
+            "input_sha",
+            unique=True,
+            postgresql_where=text("status <> 'ACKNOWLEDGED'"),
         ),
-        UniqueConstraint(
+        Index(
+            "agent_dispatch_identity",
             "role",
             "phase",
             "subject_type",
             "subject_id",
             "subject_version",
-            name="agent_dispatch_identity",
+            unique=True,
+            postgresql_where=text("status <> 'ACKNOWLEDGED'"),
         ),
         CheckConstraint(
             "(github_app_id IS NULL AND github_installation_id IS NULL AND github_app_slug IS NULL AND github_bot_id IS NULL) OR "
