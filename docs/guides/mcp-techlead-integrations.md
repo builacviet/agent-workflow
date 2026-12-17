@@ -113,8 +113,9 @@ Provider references: [GitHub App tokens](https://docs.github.com/en/apps/creatin
 
 ## Owner local activation
 
-The checked-in `compose.yaml` leaves both Tech Lead mounts commented. Default
-startup and CI therefore need neither `TECHLEAD_SECRETS_DIR` nor TL secrets.
+The checked-in `compose.yaml` leaves the Tech Lead MCP mount commented. Default
+startup and CI therefore need neither `WFC_SECRETS_DIR` for TL secrets nor TL mounts,
+while `webhook` uses `${WFC_SECRETS_DIR}/controller-webhook-secret`.
 Compose v5.6.0 cannot conditionally omit individual mounts; activation is an
 intentional local edit in this same file, not an overlay or another service.
 
@@ -125,16 +126,16 @@ After merge and separate deployment authorization, the Owner:
    `D:\WORK\secrets\agent-workflow\notion-tl.token`.
    Never print their contents, copy them into an image, or commit them.
 2. Sets the interpolation input in the host PowerShell session:
-   `$env:TECHLEAD_SECRETS_DIR = 'D:/WORK/secrets/agent-workflow'`.
+   `$env:WFC_SECRETS_DIR = 'D:/WORK/secrets/agent-workflow'`.
    An ignored root `.env` may instead contain
-   `TECHLEAD_SECRETS_DIR=D:/WORK/secrets/agent-workflow`.
+   `WFC_SECRETS_DIR=D:/WORK/secrets/agent-workflow`.
    The service `env_file` does not supply Compose interpolation variables.
-   Before enabling either mount or running Docker, require both leaf checks:
+   Before enabling the mount or running Docker, require leaf checks:
 
    ```powershell
-   foreach ($name in @('wf-teamlead.pem', 'notion-tl.token')) {
-       if (-not (Test-Path -LiteralPath (Join-Path $env:TECHLEAD_SECRETS_DIR $name) -PathType Leaf)) {
-           throw "Required Tech Lead secret file is missing or is not a file: $name"
+   foreach ($name in @('wf-teamlead.pem', 'controller-webhook-secret')) {
+       if (-not (Test-Path -LiteralPath (Join-Path $env:WFC_SECRETS_DIR $name) -PathType Leaf)) {
+           throw "Required secret file is missing or is not a file: $name"
        }
    }
    ```
