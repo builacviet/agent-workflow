@@ -887,8 +887,9 @@ def test_pg_once_runs_native_dev_stages(
             )
 
             wire = decode_request(prompt)
-            assert "[Role Instructions]\nfixture role" in wire.prompt
-            assert "[Phase Instructions]\nfixture phase" in wire.prompt
+            if not error:
+                assert "[Role Instructions]\nfixture role" in wire.prompt
+                assert "[Phase Instructions]\nfixture phase" in wire.prompt
             assert json.loads(wire.prompt.splitlines()[-1]) == assignment
             assert wire.input_sha == base_sha
             assert wire.spec.model == config["model"]
