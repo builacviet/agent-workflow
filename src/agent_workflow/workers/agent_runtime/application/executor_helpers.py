@@ -1,6 +1,6 @@
-"""Layer: Infrastructure
-Responsibility: Shared worker executor helpers for stderr sanitization and review verdict JSON extraction.
-Dependencies: Standard library only.
+"""Layer: Application
+Responsibility: Shared worker executor helpers for stderr sanitization, safe diagnostics and review verdict JSON extraction.
+Dependencies: Standard library and canonical application exceptions.
 """
 
 import json
@@ -8,11 +8,14 @@ import re
 from collections.abc import Callable
 from typing import NoReturn
 
+from agent_workflow.application.exceptions import RuntimeExecutionError
+
 PLUGIN_RUNTIME_ENV = "WFC_PLUGIN_RUNTIME"
 PLUGIN_MODEL_ENV = "WFC_PLUGIN_MODEL"
 PLUGIN_EFFORT_ENV = "WFC_PLUGIN_EFFORT"
 
 _MAX_STDERR_CHARS = 500
+_MAX_DIAGNOSTIC_CHARS = 590
 _SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1[REDACTED]"),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{16,}\b"), "[REDACTED]"),
@@ -30,8 +33,8 @@ _REQUIRED_VERDICT_KEYS = frozenset(
 _FENCED_JSON_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
 
 
-def sanitize_stderr(raw: object) -> str:
-    """Normalize whitespace, redact secret patterns, and bound stderr length."""
+def _sanitize_text(raw: object, *, max_chars: int, keep_tail: bool) -> str:
+    """Normalize whitespace, redact secret patterns, and bound text length."""
     if isinstance(raw, bytes):
         text = raw.decode("utf-8", errors="replace")
     elif isinstance(raw, str):
@@ -43,9 +46,31 @@ def sanitize_stderr(raw: object) -> str:
         return ""
     for pattern, replacement in _SECRET_REPLACEMENTS:
         cleaned = pattern.sub(replacement, cleaned)
-    if len(cleaned) > _MAX_STDERR_CHARS:
-        cleaned = "..." + cleaned[-(_MAX_STDERR_CHARS - 3) :]
+    if len(cleaned) > max_chars:
+        if keep_tail:
+            cleaned = "..." + cleaned[-(max_chars - 3) :]
+        else:
+            cleaned = cleaned[: max_chars - 3] + "..."
     return cleaned
+
+
+def sanitize_stderr(raw: object) -> str:
+    """Normalize whitespace, redact secret patterns, and bound stderr length."""
+    return _sanitize_text(raw, max_chars=_MAX_STDERR_CHARS, keep_tail=True)
+
+
+def sanitize_diagnostic(raw: object) -> str:
+    """Normalize whitespace, redact secret patterns, and bound safe diagnostics."""
+    return _sanitize_text(raw, max_chars=_MAX_DIAGNOSTIC_CHARS, keep_tail=False)
+
+
+class SafeRuntimeExecutionError(RuntimeExecutionError):
+    """RuntimeExecutionError carrying an explicitly sanitized, bounded diagnostic."""
+
+    def __init__(self, message: str) -> None:
+        sanitized = sanitize_diagnostic(message)
+        self.safe_message = sanitized
+        super().__init__(sanitized or "agent runtime failed")
 
 
 def extract_verdict_json(

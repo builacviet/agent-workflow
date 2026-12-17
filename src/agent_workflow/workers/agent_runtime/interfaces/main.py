@@ -8,6 +8,10 @@ from contextlib import redirect_stderr, redirect_stdout
 from typing import TextIO
 
 from agent_workflow.application.exceptions import RuntimeExecutionError
+from agent_workflow.workers.agent_runtime.application.executor_helpers import (
+    SafeRuntimeExecutionError,
+    sanitize_diagnostic,
+)
 from agent_workflow.workers.agent_runtime.application.use_cases.execute_agent import (
     ExecuteAgent,
 )
@@ -49,18 +53,12 @@ def main(
             response = app.execute(request)
             payload = encode_response(response)
         output.write(payload + "\n")
-    except RuntimeExecutionError as exc:
-        message = str(exc)
-        if message.startswith(
-            (
-                "Agy execution failed: ",
-                "Gemini execution failed: ",
-                "Codex execution failed: ",
-            )
-        ):
-            errors.write(f"{message}\n")
-        else:
-            errors.write("agent runtime failed\n")
+    except SafeRuntimeExecutionError as exc:
+        diagnostic = sanitize_diagnostic(exc.safe_message)
+        errors.write(f"{diagnostic or 'agent runtime failed'}\n")
+        return 1
+    except RuntimeExecutionError:
+        errors.write("agent runtime failed\n")
         return 1
     except Exception:
         errors.write("agent runtime failed\n")
