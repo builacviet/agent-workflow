@@ -71,7 +71,10 @@ _EXCLUDED_CONTAINER_TEST_PREFIXES: tuple[str, ...] = ("tests/e2e/",)
 _EXCLUDED_CONTAINER_TEST_NAMES: frozenset[str] = frozenset(
     {"test_universal_sandbox.py"}
 )
-_EXCLUDED_CONTAINER_TEST_SUBSTRINGS: tuple[str, ...] = ("sandbox_state_paths",)
+_EXCLUDED_CONTAINER_TEST_SUBSTRINGS: tuple[str, ...] = (
+    "sandbox_state_paths",
+    "_e2e.py",
+)
 
 
 def _is_excluded_container_test(path: str) -> bool:
