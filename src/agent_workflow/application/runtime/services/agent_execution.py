@@ -63,9 +63,24 @@ def _is_valid_test_target_relpath(path: str) -> bool:
     )
 
 
+# Tests excluded from the credential-free, network-disabled local `--test` container
+# (covered by hosted `pull_request` CI on ext4 / with Docker):
+# - `tests/e2e/`: requires Docker/host fixtures unavailable inside `--network=none` container
+# - `test_universal_sandbox.py`, `*sandbox_state_paths*`: `/tmp` is `tmpfs` inside container
+_EXCLUDED_CONTAINER_TEST_PREFIXES: tuple[str, ...] = ("tests/e2e/",)
+_EXCLUDED_CONTAINER_TEST_NAMES: frozenset[str] = frozenset(
+    {"test_universal_sandbox.py"}
+)
+_EXCLUDED_CONTAINER_TEST_SUBSTRINGS: tuple[str, ...] = ("sandbox_state_paths",)
+
+
 def _is_excluded_container_test(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
-    return name == "test_universal_sandbox.py" or "sandbox_state_paths" in path
+    return (
+        path.startswith(_EXCLUDED_CONTAINER_TEST_PREFIXES)
+        or name in _EXCLUDED_CONTAINER_TEST_NAMES
+        or any(sub in path for sub in _EXCLUDED_CONTAINER_TEST_SUBSTRINGS)
+    )
 
 
 def _is_safe_regular_file(source_dir: Path, source_root: Path, rel_path: str) -> bool:

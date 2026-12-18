@@ -91,9 +91,11 @@ def test_select_scoped_test_targets_expands_dir_excludes_sandbox_and_falls_back(
 ) -> None:
     tests_dir = tmp_path / "tests"
     (tests_dir / "unit").mkdir(parents=True)
+    (tests_dir / "e2e" / "worker_runtime").mkdir(parents=True)
     (tests_dir / "test_architecture_boundary.py").touch()
     (tests_dir / "test_universal_sandbox.py").touch()
     (tests_dir / "test_sandbox_state_paths.py").touch()
+    (tests_dir / "e2e" / "worker_runtime" / "test_offline_harness.py").touch()
     (tests_dir / "unit" / "test_feature.py").touch()
 
     resolved = _select_scoped_test_targets(
