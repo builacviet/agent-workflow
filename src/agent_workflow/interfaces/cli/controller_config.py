@@ -65,12 +65,17 @@ def read_controller_config(
     ).resolve_controller(mode=mode)
     if mode != "dispatch" or resolved.worker is None:
         return resolved
-    trusted_id = resolve_docker_image_id(
-        resolved.worker.trusted_git_image_id, resolver=image_resolver
-    )
-    agent_id = resolve_docker_image_id(
-        resolved.worker.agent_runtime_image_id, resolver=image_resolver
-    )
+    resolved_cache: dict[str, str] = {}
+
+    def _resolve_cached(image: str) -> str:
+        if image not in resolved_cache:
+            resolved_cache[image] = resolve_docker_image_id(
+                image, resolver=image_resolver
+            )
+        return resolved_cache[image]
+
+    trusted_id = _resolve_cached(resolved.worker.trusted_git_image_id)
+    agent_id = _resolve_cached(resolved.worker.agent_runtime_image_id)
     if trusted_id == agent_id:
         raise ConfigurationError("invalid Controller selected-mode configuration")
     worker = resolved.worker.model_copy(
@@ -79,4 +84,9 @@ def read_controller_config(
             "agent_runtime_image_id": agent_id,
         }
     )
-    return replace(resolved, worker=worker)
+    resolved_agents = tuple(
+        agent.model_copy(update={"image": _resolve_cached(agent.image)})
+        for agent in resolved.app_config.agents
+    )
+    app_config = resolved.app_config.model_copy(update={"agents": resolved_agents})
+    return replace(resolved, app_config=app_config, worker=worker)
