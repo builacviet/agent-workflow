@@ -82,6 +82,14 @@ _RUNTIME_AUTH_VALIDATORS: Mapping[str, Callable[[WorkerSettings], str]] = {
 }
 
 
+def _is_allowed_runtime_template(path: PurePosixPath) -> bool:
+    return (
+        len(path.parts) == 2
+        and path.parts[0].casefold() == ".runtime"
+        and (path.parts[1] == "README.md" or path.parts[1].endswith(".example"))
+    )
+
+
 def safe_path(value: str) -> str:
     path = PurePosixPath(value)
     if (
@@ -90,12 +98,15 @@ def safe_path(value: str) -> str:
         or "\\" in value
         or ":" in value
         or any(part in {"", ".", ".."} for part in value.split("/"))
-        or any(
-            part.casefold() in {name.casefold() for name in DENIED}
-            or part.casefold().startswith(".env")
-            or part.endswith((" ", "."))
-            or part.split(".")[0].casefold() in WINDOWS_DEVICES
-            for part in path.parts
+        or (
+            not _is_allowed_runtime_template(path)
+            and any(
+                part.casefold() in {name.casefold() for name in DENIED}
+                or part.casefold().startswith(".env")
+                or part.endswith((" ", "."))
+                or part.split(".")[0].casefold() in WINDOWS_DEVICES
+                for part in path.parts
+            )
         )
         or path.suffix.lower() in {".pem", ".key"}
     ):
