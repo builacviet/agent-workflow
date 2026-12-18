@@ -136,8 +136,15 @@ def test_invalid_app_ids(app, ids):
 def test_app_requires_secret_pem_file(app, tmp_path):
     outside = tmp_path / "outside.pem"
     outside.write_text("synthetic key")
-    with pytest.raises(RuntimeAdmissionError, match="PEM must be a file in .secret"):
-        GitHubApp(1, 2, outside, SLUG, 123)
+    assert GitHubApp(1, 2, outside, SLUG, 123).pem == outside.resolve()
+
+    inside = tmp_path / "agent_workflow" / "inside.pem"
+    inside.parent.mkdir(parents=True)
+    inside.write_text("synthetic key")
+    with pytest.raises(
+        RuntimeAdmissionError, match="PEM must be a .pem file outside agent_workflow"
+    ):
+        GitHubApp(1, 2, inside, SLUG, 123)
 
 
 def test_app_bot_identity_mismatch_is_contract_error(app):

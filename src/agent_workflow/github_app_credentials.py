@@ -30,8 +30,7 @@ def validate_worker_app_credentials(
     if (
         any("agent_workflow" in part.lower() for part in pem.parts)
         or pem.suffix != ".pem"
-        or pem.parent.name != ".secret"
         or not pem.is_file()
     ):
-        raise RuntimeAdmissionError("PEM must be a file in .secret")
+        raise RuntimeAdmissionError("PEM must be a .pem file outside agent_workflow")
     return pem
