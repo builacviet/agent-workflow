@@ -116,7 +116,7 @@ def test_unsafe_yaml_rejected(text):
         (("identities", 1, "bot_id"), 3001),
         (("identities", 1, "app_slug"), "example-controller"),
         (("identities", 1, "credential"), "controller-key"),
-        (("credentials", 1, "env"), "EXAMPLE_CONTROLLER_KEY_FILE"),
+        (("credentials", 1, "env"), "WFC_CONTROLLER_KEY_FILE"),
         (("credentials", 0, "env"), "secret-value"),
         (("credentials", 0, "value"), "inline-secret"),
         (("credentials", 2, "volume"), "techlead-review-poc_codex_auth"),
@@ -285,10 +285,10 @@ def test_agents_bind_distinct_worker_identities(document):
     identity = copy.deepcopy(document["identities"][1])
     identity.update(
         id="worker-two",
-        app_id=1003,
-        installation_id=2003,
+        app_id=1004,
+        installation_id=2004,
         app_slug="example-worker-two",
-        bot_id=3003,
+        bot_id=3004,
         credential="worker-two-key",
     )
     document["identities"].append(identity)
@@ -311,7 +311,7 @@ def test_agents_bind_distinct_worker_identities(document):
     document["dispatch"]["worker_identity"] = "worker-two"
     config = load(document)
     assert config.agents[1].identity_ref == config.dispatch.worker_identity
-    assert config.identities[2].credential == "worker-two-key"
+    assert config.identities[-1].credential == "worker-two-key"
 
 
 @pytest.mark.parametrize("reference", ["missing", "controller", "", None])
@@ -558,8 +558,8 @@ def selected_environment(document, tmp_path):
     worker.write_text("synthetic unused worker key")
     return {
         "PG_RUNTIME_DSN": "postgresql+psycopg://user:synthetic@127.0.0.1/config_test",
-        "EXAMPLE_CONTROLLER_KEY_FILE": controller.as_posix(),
-        "EXAMPLE_WORKER_KEY_FILE": worker.as_posix(),
+        "WFC_CONTROLLER_KEY_FILE": controller.as_posix(),
+        "WFC_CODER_KEY_FILE": worker.as_posix(),
     }
 
 
@@ -599,7 +599,7 @@ def test_selected_resolution_is_typed_and_redacts_secrets(
     "field",
     [
         "PG_RUNTIME_DSN",
-        "EXAMPLE_CONTROLLER_KEY_FILE",
+        "WFC_CONTROLLER_KEY_FILE",
         "WFC_CI_GATE_REQUIRED",
         "WFC_SANDBOX_STATE_DIR",
     ],
@@ -624,7 +624,7 @@ def test_missing_or_conflicting_sources_fail_redacted(
 
 @pytest.mark.parametrize(
     "field",
-    ["PG_RUNTIME_DSN", "EXAMPLE_CONTROLLER_KEY_FILE", "EXAMPLE_WORKER_KEY_FILE"],
+    ["PG_RUNTIME_DSN", "WFC_CONTROLLER_KEY_FILE", "WFC_CODER_KEY_FILE"],
 )
 @pytest.mark.parametrize(
     "value",
@@ -651,7 +651,7 @@ def test_ci_resolution_never_accesses_worker_inputs_or_physical_admission(
 
     class SelectedOnly(dict):
         def __getitem__(self, key):
-            assert key in {"PG_RUNTIME_DSN", "EXAMPLE_CONTROLLER_KEY_FILE"}
+            assert key in {"PG_RUNTIME_DSN", "WFC_CONTROLLER_KEY_FILE"}
             return super().__getitem__(key)
 
     config = load(document, "ci")
@@ -664,7 +664,7 @@ def test_ci_resolution_never_accesses_worker_inputs_or_physical_admission(
     monkeypatch.setattr(
         "agent_workflow.app_config.validate_sandbox_state_dir", forbidden
     )
-    selected_environment.pop("EXAMPLE_WORKER_KEY_FILE")
+    selected_environment.pop("WFC_CODER_KEY_FILE")
     assert (
         resolve_controller_settings(
             config, mode="ci", environ=SelectedOnly(selected_environment)
@@ -700,7 +700,7 @@ def test_real_cli_rejects_before_resource_effects(
     for field in (
         "WFC_CI_GATE_REQUIRED",
         "WFC_SANDBOX_STATE_DIR",
-        "EXAMPLE_WORKER_KEY_FILE",
+        "WFC_CODER_KEY_FILE",
     ):
         monkeypatch.delenv(field, raising=False)
     for key, value in selected_environment.items():
@@ -716,12 +716,12 @@ def test_real_cli_rejects_before_resource_effects(
     elif failure == "missing-file":
         path.unlink()
     elif failure == "missing-key":
-        monkeypatch.delenv("EXAMPLE_CONTROLLER_KEY_FILE")
+        monkeypatch.delenv("WFC_CONTROLLER_KEY_FILE")
     elif failure == "missing-worker-key":
-        monkeypatch.delenv("EXAMPLE_WORKER_KEY_FILE")
+        monkeypatch.delenv("WFC_CODER_KEY_FILE")
         # CI does not require Worker secrets; force only the Dispatch case here.
         if mode != "--once":
-            monkeypatch.delenv("EXAMPLE_CONTROLLER_KEY_FILE")
+            monkeypatch.delenv("WFC_CONTROLLER_KEY_FILE")
     elif failure == "conflict":
         monkeypatch.setenv("WFC_CI_GATE_REQUIRED", "1")
     monkeypatch.setattr(sys, "argv", ["controller", str(path), mode])
@@ -748,8 +748,8 @@ def _posix_selected_env(monkeypatch):
     monkeypatch.setattr(Path, "is_file", lambda self: str(self).endswith(".pem"))
     return {
         "PG_RUNTIME_DSN": "postgresql+psycopg://user:synthetic@127.0.0.1/config_test",
-        "EXAMPLE_CONTROLLER_KEY_FILE": "/run/secrets/controller.pem",
-        "EXAMPLE_WORKER_KEY_FILE": "/run/secrets/worker.pem",
+        "WFC_CONTROLLER_KEY_FILE": "/run/secrets/controller.pem",
+        "WFC_CODER_KEY_FILE": "/run/secrets/worker.pem",
     }
 
 
@@ -1147,13 +1147,13 @@ identities:
     installation_id: 2001
     app_slug: example-controller
     bot_id: 3001
-    key_env: EXAMPLE_CONTROLLER_KEY_FILE
+    key_env: WFC_CONTROLLER_KEY_FILE
   worker:
     app_id: 1002
     installation_id: 2002
     app_slug: example-worker
     bot_id: 3002
-    key_env: EXAMPLE_WORKER_KEY_FILE
+    key_env: WFC_CODER_KEY_FILE
 agent:
   model: gpt-5.4
   image: agent-workflow-codex:latest
@@ -1281,3 +1281,98 @@ def test_simplified_yaml_v2_overrides_and_fail_closed():
     bad_secret["agent"]["model"] = "sk-proj-abcdefgh123456789"
     with pytest.raises(ConfigurationError):
         load(bad_secret)
+
+
+def test_identities_techlead_yaml_v1_and_v2_resolution(document, tmp_path):
+    # v1 example includes identities.techlead with access: review.
+    cfg_v1 = load(document)
+    techlead_identity = next(i for i in cfg_v1.identities if i.id == "techlead")
+    assert techlead_identity.access == "review"
+    assert techlead_identity.app_id == 1003
+    assert techlead_identity.installation_id == 2003
+    assert techlead_identity.app_slug == "example-techlead"
+    assert techlead_identity.bot_id == 3003
+
+    # Unset or blank WFC_TECHLEAD_KEY_FILE disables opt-in techlead_github resolution.
+    assert cfg_v1.resolve_techlead_github({}) is None
+    assert cfg_v1.resolve_techlead_github({"WFC_TECHLEAD_KEY_FILE": ""}) is None
+
+    pem_file = tmp_path / "techlead.pem"
+    pem_file.write_text("dummy", encoding="utf-8")
+    resolved_v1 = cfg_v1.resolve_techlead_github(
+        {"WFC_TECHLEAD_KEY_FILE": str(pem_file)}
+    )
+    assert resolved_v1 is not None
+    assert resolved_v1.app_id == 1003
+    assert resolved_v1.installation_id == 2003
+    assert resolved_v1.app_slug == "example-techlead"
+    assert resolved_v1.bot_id == 3003
+    assert resolved_v1.key_file == pem_file
+
+    # Invalid key path fails closed.
+    with pytest.raises(
+        ValueError, match="Tech Lead GitHub connection disabled or invalid"
+    ):
+        cfg_v1.resolve_techlead_github({"WFC_TECHLEAD_KEY_FILE": "relative.pem"})
+
+    # v2 YAML with identities.techlead and key_env defaults access to review.
+    v2_yaml = """\
+version: 2
+sandbox_state_dir: /var/lib/agent-workflow/sandbox-fences
+system:
+  scratch: /srv/agent-workflow/scratch
+trusted_git:
+  image: agent-workflow-trusted-git:latest
+identities:
+  controller:
+    app_id: 1001
+    installation_id: 2001
+    app_slug: example-controller
+    bot_id: 3001
+    key_env: WFC_CONTROLLER_KEY_FILE
+  worker:
+    app_id: 1002
+    installation_id: 2002
+    app_slug: example-worker
+    bot_id: 3002
+    key_env: WFC_CODER_KEY_FILE
+  techlead:
+    app_id: 1003
+    installation_id: 2003
+    app_slug: example-techlead
+    bot_id: 3003
+    key_env: WFC_TECHLEAD_KEY_FILE
+agent:
+  model: gpt-5.4
+  image: agent-workflow-codex:latest
+  auth_volume: agent-workflow-codex-auth-example
+dispatch:
+  worktrees_root: /srv/agent-workflow/worktrees
+"""
+    cfg_v2 = AppConfig.from_yaml(v2_yaml, mode="dispatch")
+    resolved_v2 = cfg_v2.resolve_techlead_github(
+        {"WFC_TECHLEAD_KEY_FILE": str(pem_file)}
+    )
+    assert resolved_v2 == resolved_v1
+
+    # Backward compatibility: omitting identities.techlead still succeeds.
+    without_tl = copy.deepcopy(document)
+    without_tl["identities"] = [
+        item for item in without_tl["identities"] if item["id"] != "techlead"
+    ]
+    without_tl["credentials"] = [
+        item for item in without_tl["credentials"] if item["id"] != "techlead-key"
+    ]
+    cfg_no_tl = load(without_tl)
+    assert (
+        cfg_no_tl.resolve_techlead_github({"WFC_TECHLEAD_KEY_FILE": str(pem_file)})
+        is None
+    )
+
+    # Invalid access on techlead identity fails closed.
+    bad_access = copy.deepcopy(document)
+    for item in bad_access["identities"]:
+        if item["id"] == "techlead":
+            item["access"] = "worker"
+    with pytest.raises(ConfigurationError):
+        load(bad_access)

@@ -201,6 +201,52 @@ class AppConfig(BaseModel):
             )
         return config
 
+    def resolve_techlead_github(
+        self,
+        environ: Mapping[str, str] | None = None,
+    ) -> TechLeadGitHubConfig | None:
+        """Resolve opt-in Tech Lead GitHub App settings from identities.techlead."""
+        identity = next(
+            (item for item in self.identities if item.id == "techlead"), None
+        )
+        if identity is None:
+            return None
+        source = os.environ if environ is None else environ
+        credential = next(
+            (item for item in self.credentials if item.id == identity.credential), None
+        )
+        if (
+            identity.access != "review"
+            or credential is None
+            or credential.kind != "github-app"
+            or credential.env is None
+        ):
+            raise ValueError("Tech Lead GitHub connection disabled or invalid")
+        raw_key_file = source.get(credential.env, "")
+        if not raw_key_file:
+            return None
+        try:
+            if (
+                not re.fullmatch(
+                    r"[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?", identity.app_slug
+                )
+                or identity.app_slug == "builacviet-wfc-coder"
+                or str(identity.installation_id)
+                == source.get("WFC_CONTROLLER_INSTALLATION_ID")
+            ):
+                raise ValueError
+            return TechLeadGitHubConfig(
+                app_id=identity.app_id,
+                installation_id=identity.installation_id,
+                app_slug=identity.app_slug,
+                bot_id=identity.bot_id,
+                key_file=_secret_file(raw_key_file),
+            )
+        except ValueError:
+            raise ValueError(
+                "Tech Lead GitHub connection disabled or invalid"
+            ) from None
+
     @staticmethod
     def techlead_github(
         environ: Mapping[str, str] | None = None,

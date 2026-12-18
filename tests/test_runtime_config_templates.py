@@ -64,6 +64,34 @@ def test_controller_yaml_example_matches_guide_and_retires_json():
     assert "agent-workflow.yaml" in inventory
 
 
+def test_controller_host_env_and_docs_match_unified_naming() -> None:
+    host_env = (RUNTIME / "controller-host.env.example").read_text(encoding="utf-8")
+    for key in (
+        "PG_RUNTIME_DSN=",
+        "WFC_CONTROLLER_KEY_FILE=",
+        "WFC_CODER_KEY_FILE=",
+        "WFC_TECHLEAD_KEY_FILE=",
+        "TELEGRAM_BOT_TOKEN=",
+        "TELEGRAM_CHAT_ID=",
+    ):
+        assert key in host_env
+
+    readme = (RUNTIME / "README.md").read_text(encoding="utf-8")
+    guide = (ROOT / "docs/guides/controller-configuration.md").read_text(
+        encoding="utf-8"
+    )
+    for doc in (readme, guide):
+        for token in (
+            "WFC_CONTROLLER_KEY_FILE",
+            "WFC_CODER_KEY_FILE",
+            "WFC_TECHLEAD_KEY_FILE",
+            "WFC_SECRETS_DIR",
+            "--watch",
+            "read-only",
+        ):
+            assert token in doc
+
+
 def test_nginx_dynamic_service_dns_preserves_routes() -> None:
     config = (ROOT / "nginx/controller-router.conf").read_text(encoding="utf-8")
     assert "resolver 127.0.0.11" in config
