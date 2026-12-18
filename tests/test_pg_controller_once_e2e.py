@@ -136,9 +136,9 @@ def test_pg_once_cli_routes_without_sqlite(config, tmp_path, monkeypatch, capsys
     path.write_text(yaml_document(config))
     monkeypatch.delenv("WFC_SANDBOX_STATE_DIR", raising=False)
     monkeypatch.setenv(
-        "EXAMPLE_CONTROLLER_KEY_FILE", config["controller_github_app"]["pem"]
+        "WFC_CONTROLLER_KEY_FILE", config["controller_github_app"]["pem"]
     )
-    monkeypatch.setenv("EXAMPLE_WORKER_KEY_FILE", config["pem"])
+    monkeypatch.setenv("WFC_CODER_KEY_FILE", config["pem"])
     monkeypatch.setenv("PG_RUNTIME_DSN", DSN)
     monkeypatch.setattr(sys, "argv", ["controller", str(path), "--once"])
     monkeypatch.setattr(sqlite3, "connect", forbidden)
@@ -953,9 +953,9 @@ def test_pg_once_runs_native_dev_stages(
         monkeypatch.delenv("WFC_SANDBOX_STATE_DIR", raising=False)
         monkeypatch.delenv("WFC_CI_GATE_REQUIRED", raising=False)
         monkeypatch.setenv(
-            "EXAMPLE_CONTROLLER_KEY_FILE", config["controller_github_app"]["pem"]
+            "WFC_CONTROLLER_KEY_FILE", config["controller_github_app"]["pem"]
         )
-        monkeypatch.setenv("EXAMPLE_WORKER_KEY_FILE", config["pem"])
+        monkeypatch.setenv("WFC_CODER_KEY_FILE", config["pem"])
         monkeypatch.setenv("PG_RUNTIME_DSN", DSN)
         monkeypatch.setattr(sys, "argv", ["controller", str(config_file), "--once"])
         runpy.run_module(PG_CONTROLLER, run_name="__main__")

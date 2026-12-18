@@ -28,7 +28,7 @@ def ci_document(tmp_path, monkeypatch):
     data = yaml.safe_load(guide.split("```yaml\n", 1)[1].split("```", 1)[0])
     pem = tmp_path / "controller.pem"
     pem.write_text("synthetic unused key")
-    monkeypatch.setenv("EXAMPLE_CONTROLLER_KEY_FILE", str(pem))
+    monkeypatch.setenv("WFC_CONTROLLER_KEY_FILE", str(pem))
     monkeypatch.delenv("WFC_SANDBOX_STATE_DIR", raising=False)
     monkeypatch.delenv("WFC_CI_GATE_REQUIRED", raising=False)
     return yaml.safe_dump(data)

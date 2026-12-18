@@ -134,7 +134,7 @@ class IdentitySettings(Settings):
     app_slug: str
     bot_id: int
     credential: Name
-    access: Literal["read-only", "worker"]
+    access: Literal["read-only", "worker", "review"]
 
     @model_validator(mode="after")
     def identity(self) -> Self:
@@ -393,6 +393,12 @@ def validate_references(
         or credential_map[worker.credential].kind != "github-app"
     ):
         raise ValueError("separate Worker identity required")
+    if (techlead := identity_map.get("techlead")) is not None:
+        if (
+            techlead.access != "review"
+            or credential_map[techlead.credential].kind != "github-app"
+        ):
+            raise ValueError("review Tech Lead identity required")
     for declared_role in roles:
         if declared_role.resolved_agent not in agent_map:
             raise ValueError("unknown role agent reference")

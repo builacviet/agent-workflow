@@ -135,6 +135,8 @@ def _normalize_v2(data: dict[str, object]) -> dict[str, object]:
             identity.setdefault("access", "read-only")
         elif ident_id == "worker":
             identity.setdefault("access", "worker")
+        elif ident_id == "techlead":
+            identity.setdefault("access", "review")
         if "key_env" in identity:
             if "credential" in identity or not isinstance(ident_id, str):
                 raise ValueError

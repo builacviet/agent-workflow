@@ -7,6 +7,8 @@ Select exactly one mode; CI and Dispatch resolve their references independently:
 python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --ci-once
 python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --ci-watch
 python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --once
+python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --review-once
+python -m agent_workflow.interfaces.cli.controller .runtime/agent-workflow.yaml --watch
 ```
 
 Copy the tracked `.runtime/agent-workflow.yaml.example` and review its placeholders
@@ -89,17 +91,27 @@ identities:
     bot_id: 3002
     credential: worker-key
     access: worker
+  - id: techlead
+    app_id: 1003
+    installation_id: 2003
+    app_slug: example-techlead
+    bot_id: 3003
+    credential: techlead-key
+    access: review
 credentials:
   - id: controller-key
     kind: github-app
-    env: EXAMPLE_CONTROLLER_KEY_FILE
+    env: WFC_CONTROLLER_KEY_FILE
   - id: worker-key
     kind: github-app
-    env: EXAMPLE_WORKER_KEY_FILE
+    env: WFC_CODER_KEY_FILE
   - id: agent-auth
     kind: agent-auth
     volume: agent-workflow-codex-auth-example
     purpose: codex-auth
+  - id: techlead-key
+    kind: github-app
+    env: WFC_TECHLEAD_KEY_FILE
 agents:
   - id: coder
     identity_ref: worker
@@ -179,3 +191,19 @@ review policy remains authoritative: `CI_REPAIR_HANDOFF` always requires
 successful exact-HEAD CI even when the configuration flag is false. Dispatch
 composition still mandates CI tracking (`require_ci_tracking=True`) regardless
 of this flag. Configuration cannot disable either rule. The YAML cutover preserves these rules and existing runtime admission.
+
+## Host (`--watch`) vs Compose (`mcp`/`webhook`/`postgres`) vs `WFC_SECRETS_DIR`
+
+| Surface | Config source | Purpose | Key / secret ownership |
+| --- | --- | --- | --- |
+| **Host (`--watch`, `--once`, `--review-once`)** | `.runtime/agent-workflow.yaml` + `--env-file .runtime/controller-host.env` | Run CI polling, coder dispatch, and autonomous TL review passes on the host | `PG_RUNTIME_DSN`, `WFC_CONTROLLER_KEY_FILE`, `WFC_CODER_KEY_FILE`, `WFC_TECHLEAD_KEY_FILE`, optional `TELEGRAM_*` |
+| **Compose (`mcp`, `webhook`, `postgres`)** | `compose.yaml` + `.runtime/controller-{postgres,mcp,webhook}.env` | Always-on PostgreSQL 16 DB, Auth0-protected MCP server, and GitHub webhook ingress | `POSTGRES_*`, `WFC_AUTH0_*`, `WFC_CONTROLLER_INSTALLATION_ID`, optional `TECHLEAD_GITHUB_*` for MCP |
+| **`WFC_SECRETS_DIR`** | Host shell / `.env` outside repository | Single host directory holding PEM files and `controller-webhook-secret` | Mounted read-only into Compose (`/run/secrets/*`) or referenced by `WFC_*_KEY_FILE` on host |
+
+### GitHub App bot roles
+
+| Identity (`identities.<id>`) | `access` | Key env var | Role & permissions |
+| --- | --- | --- | --- |
+| `controller` | `read-only` | `WFC_CONTROLLER_KEY_FILE` | Read-only CI/PR state inspection; never pushes or writes reviews |
+| `worker` (Coder) | `worker` | `WFC_CODER_KEY_FILE` | Pushes task branches and opens Draft PRs via `trusted-git` |
+| `techlead` | `review` | `WFC_TECHLEAD_KEY_FILE` | Publishes native GitHub PR reviews (`APPROVE`, `REQUEST_CHANGES`, `COMMENT`) during `--review-once` / `--watch` (opt-in; omit or leave `WFC_TECHLEAD_KEY_FILE` blank to disable) |

@@ -83,9 +83,18 @@ _TECHLEAD_GITHUB_ENV_KEYS = (
 
 def _load_optional_github_publisher(
     environ: Mapping[str, str] | None = None,
+    *,
+    app_config: AppConfig | None = None,
 ) -> TrustedGitHubReviewPublisher | None:
-    """Opt-in host-side GitHub review publisher when Tech Lead App env vars are set."""
+    """Opt-in host-side GitHub review publisher from identities.techlead or env vars."""
     source = os.environ if environ is None else environ
+    if app_config is not None and any(
+        item.id == "techlead" for item in app_config.identities
+    ):
+        techlead_cfg = app_config.resolve_techlead_github(source)
+        if techlead_cfg is None:
+            return None
+        return TrustedGitHubReviewPublisher(techlead_cfg)
     if not any(source.get(key) for key in _TECHLEAD_GITHUB_ENV_KEYS):
         return None
     return TrustedGitHubReviewPublisher(AppConfig.techlead_github(source))
@@ -229,7 +238,9 @@ def compose_review_execution(
             ),
             None,
         )
-        github_publisher = _load_optional_github_publisher(environ)
+        github_publisher = _load_optional_github_publisher(
+            environ, app_config=app_config
+        )
         yield RunReviewPassUseCase(
             list_queue=list_queue,  # type: ignore[arg-type]
             get_context=get_context,

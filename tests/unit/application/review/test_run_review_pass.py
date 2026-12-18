@@ -723,6 +723,100 @@ def test_compose_review_execution_wires_optional_github_publisher_when_env_confi
         assert use_case._pr_number_reader is not None
 
 
+def test_load_optional_github_publisher_prefers_identities_techlead_and_falls_back(
+    tmp_path: Path,
+):
+    from agent_workflow.composition import review_deps
+    from agent_workflow.infrastructure.config.controller_settings import (
+        CredentialSettings,
+        IdentitySettings,
+        SystemSettings,
+    )
+    from agent_workflow.infrastructure.review.github_publisher import (
+        TrustedGitHubReviewPublisher,
+    )
+
+    pem_file = tmp_path / "wf-teamlead.pem"
+    pem_file.write_text("dummy", encoding="utf-8")
+
+    cfg_with_tl = AppConfig(
+        pg_runtime_dsn="postgresql+psycopg://user:pass@127.0.0.1/workflow_ci",
+        system=SystemSettings(
+            repository="builacviet/agent-workflow",
+            scratch="/tmp/review-scratch",
+        ),
+        identities=(
+            IdentitySettings(
+                id="techlead",
+                app_id=1003,
+                installation_id=2003,
+                app_slug="example-techlead",
+                bot_id=3003,
+                credential="techlead-key",
+                access="review",
+            ),
+        ),
+        credentials=(
+            CredentialSettings(
+                id="techlead-key",
+                kind="github-app",
+                env="WFC_TECHLEAD_KEY_FILE",
+            ),
+        ),
+    )
+
+    # Configured via identities.techlead + WFC_TECHLEAD_KEY_FILE.
+    publisher = review_deps._load_optional_github_publisher(
+        {"WFC_TECHLEAD_KEY_FILE": str(pem_file)},
+        app_config=cfg_with_tl,
+    )
+    assert isinstance(publisher, TrustedGitHubReviewPublisher)
+    assert publisher._config.app_id == 1003
+    assert publisher._config.bot_id == 3003
+    assert publisher._config.key_file == pem_file
+
+    # Opt-in disabled when WFC_TECHLEAD_KEY_FILE is unset/blank.
+    assert (
+        review_deps._load_optional_github_publisher({}, app_config=cfg_with_tl) is None
+    )
+    assert (
+        review_deps._load_optional_github_publisher(
+            {"WFC_TECHLEAD_KEY_FILE": ""}, app_config=cfg_with_tl
+        )
+        is None
+    )
+
+    # Fail closed on invalid key path.
+    with pytest.raises(
+        ValueError, match="Tech Lead GitHub connection disabled or invalid"
+    ):
+        review_deps._load_optional_github_publisher(
+            {"WFC_TECHLEAD_KEY_FILE": "relative.pem"},
+            app_config=cfg_with_tl,
+        )
+
+    # Fallback to legacy TECHLEAD_GITHUB_* when identities.techlead is absent.
+    cfg_without_tl = AppConfig(
+        pg_runtime_dsn="postgresql+psycopg://user:pass@127.0.0.1/workflow_ci",
+        system=SystemSettings(
+            repository="builacviet/agent-workflow",
+            scratch="/tmp/review-scratch",
+        ),
+    )
+    fallback_publisher = review_deps._load_optional_github_publisher(
+        {
+            "TECHLEAD_GITHUB_APP_ID": "101",
+            "TECHLEAD_GITHUB_INSTALLATION_ID": "202",
+            "TECHLEAD_GITHUB_APP_SLUG": "builacviet-wfc-teamlead",
+            "TECHLEAD_GITHUB_BOT_ID": "303",
+            "TECHLEAD_GITHUB_KEY_FILE": str(pem_file),
+        },
+        app_config=cfg_without_tl,
+    )
+    assert isinstance(fallback_publisher, TrustedGitHubReviewPublisher)
+    assert fallback_publisher._config.app_id == 101
+
+
 def test_validate_verdict_payload_normalizes_blank_and_colliding_finding_ids():
     payload = ReviewVerdictPayload(
         verdict="ESCALATED",
