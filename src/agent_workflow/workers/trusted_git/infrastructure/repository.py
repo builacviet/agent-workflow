@@ -97,13 +97,24 @@ def _safe_snapshot_path(value: str) -> str:
     return value
 
 
+def _is_allowed_runtime_template(path: PurePosixPath) -> bool:
+    return (
+        len(path.parts) == 2
+        and path.parts[0].casefold() == ".runtime"
+        and (path.parts[1] == "README.md" or path.parts[1].endswith(".example"))
+    )
+
+
 def safe_path(value: str) -> str:
     _safe_snapshot_path(value)
     path = PurePosixPath(value)
     denied = {name.casefold() for name in DENIED}
-    if any(
-        part.casefold() in denied or part.casefold().startswith(".env")
-        for part in path.parts
+    if (
+        not _is_allowed_runtime_template(path)
+        and any(
+            part.casefold() in denied or part.casefold().startswith(".env")
+            for part in path.parts
+        )
     ) or path.suffix.lower() in {".pem", ".key"}:
         raise RuntimeAdmissionError("unsafe coder path")
     return value

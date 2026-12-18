@@ -106,8 +106,8 @@ def test_export_rejects_hardlinks(tmp_path):
     [
         "../outside.py",
         ".git/config",
-        ".runtime/README.md",
-        ".runtime/mcp.env.example",
+        ".runtime/controller-mcp.env",
+        ".runtime/agent-workflow.yaml",
         ".secret/key.pem",
         ".env",
         ".env.example",
@@ -127,8 +127,8 @@ def test_unsafe_paths_are_rejected_as_runtime_admission_errors(path):
 @pytest.mark.parametrize(
     "path",
     [
-        ".runtime/README.md",
-        ".runtime/mcp.env.example",
+        ".runtime/controller-mcp.env",
+        ".runtime/agent-workflow.yaml",
         ".secret/token.txt",
         ".env.example",
         "AGENTS.md",
