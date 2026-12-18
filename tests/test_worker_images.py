@@ -507,7 +507,6 @@ def coder_catalog():
     agents = tuple(
         AgentSettings(
             id=name,
-            identity_ref="fixture-app",
             runtime="codex",
             provider="openai",
             model="gpt-6-luna",
@@ -757,7 +756,6 @@ def test_validate_image_allows_enabled_builtin_agent_pins_and_fails_closed(
         ),
         AgentSettings.model_construct(
             id="invalid-digest",
-            identity_ref="fixture-app",
             runtime="agy",
             provider="google",
             model="gpt-6-luna",

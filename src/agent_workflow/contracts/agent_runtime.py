@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, fields
 from typing import Self
 
 WIRE_VERSION = 1
-ALLOWED_AGENT_ROLES = frozenset(("dev", "tl-reviewer"))
+ALLOWED_AGENT_ROLES = frozenset(("dev", "reviewer"))
 
 
 def _identifier(value: object) -> bool:

@@ -260,7 +260,7 @@ def test_unexpected_oserror_logs_type_without_secret_details(execution, capsys):
 @pytest.fixture
 def review(execution, tmp_path):
     request, process, _, _ = execution
-    request = replace(request, role="tl-reviewer")
+    request = replace(request, role="reviewer")
     bundle = tmp_path / "bundle.json"
     bundle.write_text(json.dumps({"task": {"current_head_sha": request.input_sha}}))
     verdict = {

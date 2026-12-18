@@ -56,7 +56,6 @@ def _agent(
 ) -> AgentSettings:
     return AgentSettings(
         id=agent_id,
-        identity_ref="reviewer-id",
         runtime=runtime,
         provider=provider,
         model=model,
@@ -71,7 +70,7 @@ def _agent(
 
 def _reviewer_role(agent_id: str = "claude-reviewer") -> RoleSettings:
     return RoleSettings(
-        id="tl-reviewer",
+        id="reviewer",
         phase="review",
         default_agent=agent_id,
         role_instructions="docs/roles/team-lead.md",
@@ -81,7 +80,7 @@ def _reviewer_role(agent_id: str = "claude-reviewer") -> RoleSettings:
 
 def test_execute_agent_request_accepts_dev_and_tl_reviewer_only():
     spec = AgentSpec("claude", "anthropic", "claude-sonnet-4-6", "high")
-    for role in ("dev", "tl-reviewer"):
+    for role in ("dev", "reviewer"):
         req = ExecuteAgentRequest(
             version=WIRE_VERSION,
             dispatch_id="a" * 32,
@@ -124,12 +123,12 @@ def test_resolve_phase_runtime_spec_uses_task_override_or_role_default():
     )
     roles = (_reviewer_role("claude-reviewer"),)
 
-    # Explicit phase_assignments["tl-reviewer.review"] override
+    # Explicit phase_assignments["reviewer.review"] override
     spec_override = resolve_phase_runtime_spec(
         spec_json=json.dumps(
             {
                 "phase_assignments": {
-                    "tl-reviewer.review": {
+                    "reviewer.review": {
                         "agent": "claude-reviewer",
                         "provider": "vertex",
                         "model": "claude-opus-4-6",
@@ -140,7 +139,7 @@ def test_resolve_phase_runtime_spec_uses_task_override_or_role_default():
         ),
         agents=(claude, gemini),
         roles=roles,
-        phase_key="tl-reviewer.review",
+        phase_key="reviewer.review",
     )
     assert spec_override == RuntimeSpec(
         runtime="claude",
@@ -155,7 +154,7 @@ def test_resolve_phase_runtime_spec_uses_task_override_or_role_default():
         spec_json=json.dumps({"title": "No overrides"}),
         agents=(claude, gemini),
         roles=roles,
-        phase_key="tl-reviewer.review",
+        phase_key="reviewer.review",
     )
     assert spec_default == RuntimeSpec(
         runtime="claude",
@@ -174,19 +173,15 @@ def test_resolve_phase_runtime_spec_distinguishes_agents_with_identical_runtime(
         spec_json="{}",
         agents=agents,
         roles=roles,
-        phase_key="tl-reviewer.review",
+        phase_key="reviewer.review",
     )
     assigned = resolve_phase_runtime_spec(
         spec_json=json.dumps(
-            {
-                "phase_assignments": {
-                    "tl-reviewer.review": {"agent": "assigned-reviewer"}
-                }
-            }
+            {"phase_assignments": {"reviewer.review": {"agent": "assigned-reviewer"}}}
         ),
         agents=agents,
         roles=roles,
-        phase_key="tl-reviewer.review",
+        phase_key="reviewer.review",
     )
 
     assert (default.agent_id, assigned.agent_id) == (
@@ -209,21 +204,21 @@ def test_resolve_phase_runtime_spec_fails_closed_on_disabled_or_disallowed():
             spec_json=json.dumps(
                 {
                     "phase_assignments": {
-                        "tl-reviewer.review": {"agent": "disabled-reviewer"}
+                        "reviewer.review": {"agent": "disabled-reviewer"}
                     }
                 }
             ),
             agents=(disabled,),
-            phase_key="tl-reviewer.review",
+            phase_key="reviewer.review",
         )
 
     with pytest.raises(RuntimeAdmissionError, match="unknown agent"):
         resolve_phase_runtime_spec(
             spec_json=json.dumps(
-                {"phase_assignments": {"tl-reviewer.review": {"agent": "missing"}}}
+                {"phase_assignments": {"reviewer.review": {"agent": "missing"}}}
             ),
             agents=(restricted,),
-            phase_key="tl-reviewer.review",
+            phase_key="reviewer.review",
         )
 
     with pytest.raises(RuntimeAdmissionError, match="allowed_models"):
@@ -231,7 +226,7 @@ def test_resolve_phase_runtime_spec_fails_closed_on_disabled_or_disallowed():
             spec_json=json.dumps(
                 {
                     "phase_assignments": {
-                        "tl-reviewer.review": {
+                        "reviewer.review": {
                             "agent": "restricted-reviewer",
                             "model": "unapproved-model",
                         }
@@ -239,7 +234,7 @@ def test_resolve_phase_runtime_spec_fails_closed_on_disabled_or_disallowed():
                 }
             ),
             agents=(restricted,),
-            phase_key="tl-reviewer.review",
+            phase_key="reviewer.review",
         )
 
     with pytest.raises(RuntimeAdmissionError, match="allowed_providers"):
@@ -247,7 +242,7 @@ def test_resolve_phase_runtime_spec_fails_closed_on_disabled_or_disallowed():
             spec_json=json.dumps(
                 {
                     "phase_assignments": {
-                        "tl-reviewer.review": {
+                        "reviewer.review": {
                             "agent": "restricted-reviewer",
                             "provider": "openai",
                         }
@@ -255,7 +250,7 @@ def test_resolve_phase_runtime_spec_fails_closed_on_disabled_or_disallowed():
                 }
             ),
             agents=(restricted,),
-            phase_key="tl-reviewer.review",
+            phase_key="reviewer.review",
         )
 
     with pytest.raises(RuntimeAdmissionError, match="no agent configured"):
@@ -263,7 +258,7 @@ def test_resolve_phase_runtime_spec_fails_closed_on_disabled_or_disallowed():
             spec_json=json.dumps({}),
             agents=(restricted,),
             roles=(),
-            phase_key="tl-reviewer.review",
+            phase_key="reviewer.review",
         )
 
 
@@ -369,7 +364,7 @@ def test_ephemeral_docker_reviewer_mounts_ro_uses_rm_and_no_github_or_db_creds(
     assert "CONTROLLER_KEY_FILE" not in runner_env
 
     wire_req = decode_request(captured["stdin"])
-    assert wire_req.role == "tl-reviewer"
+    assert wire_req.role == "reviewer"
     assert wire_req.input_sha == "c" * 40
 
 
@@ -489,7 +484,7 @@ def test_oauth_reviewer_admits_only_selected_existing_volume(
         if runtime == "codex":
             assert "CODEX_HOME=/home/coder/.codex" in cmd
         wire_request = decode_request(kwargs["input"])
-        assert wire_request.role == "tl-reviewer"
+        assert wire_request.role == "reviewer"
         return subprocess.CompletedProcess(
             cmd,
             0,

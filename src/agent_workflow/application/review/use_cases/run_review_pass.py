@@ -241,7 +241,7 @@ class RunReviewPassUseCase:
         bundle_builder: IReviewBundleBuilder,
         executor: IReviewExecutor,
         resolve_runtime_spec: Callable[[GetReviewContextOutput], RuntimeSpec],
-        reviewer: str = "tl-reviewer",
+        reviewer: str = "reviewer",
         github_publisher: IGitHubReviewPublisher | None = None,
         pr_number_reader: IReviewPrNumberReader | None = None,
         owner_notifier: IOwnerNotifier | None = None,

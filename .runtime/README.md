@@ -40,7 +40,7 @@ Worker request/result JSON contracts are unchanged.
 Supply `PG_RUNTIME_DSN` and the selected GitHub App key-file environment
 references explicitly. The canonical host key-file variables are
 `WFC_CONTROLLER_KEY_FILE`, `WFC_CODER_KEY_FILE`, and (opt-in for `--review-once`
-/ `--watch`) `WFC_TECHLEAD_KEY_FILE`; values must be absolute existing PEM paths.
+/ `--watch`) `WFC_REVIEWER_KEY_FILE`; values must be absolute existing PEM paths.
 Never put DSNs, keys or tokens into YAML. There is no implicit `.env` loading.
 Unset `WFC_CI_GATE_REQUIRED` and `WFC_SANDBOX_STATE_DIR` for YAML Controller
 commands; legacy environment overrides are rejected. Other
@@ -69,7 +69,7 @@ authorization remain mandatory.
 
 | Surface | Config / env files | Owns | Secret / key references |
 | --- | --- | --- | --- |
-| **Host (`--watch`)** | `.runtime/agent-workflow.yaml` + `.runtime/controller-host.env` | Host Controller CLI (`--ci-once`, `--ci-watch`, `--once`, `--review-once`, `--watch`) | `PG_RUNTIME_DSN`, `WFC_CONTROLLER_KEY_FILE`, `WFC_CODER_KEY_FILE`, `WFC_TECHLEAD_KEY_FILE`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` |
+| **Host (`--watch`)** | `.runtime/agent-workflow.yaml` + `.runtime/controller-host.env` | Host Controller CLI (`--ci-once`, `--ci-watch`, `--once`, `--review-once`, `--watch`) | `PG_RUNTIME_DSN`, `WFC_CONTROLLER_KEY_FILE`, `WFC_CODER_KEY_FILE`, `WFC_REVIEWER_KEY_FILE`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` |
 | **Compose (`mcp`/`webhook`/`postgres`)** | `compose.yaml` + `.runtime/controller-postgres.env`, `controller-mcp.env`, `controller-webhook.env` | Containerized PostgreSQL 16, Auth0 MCP server, and GitHub webhook ingress | `POSTGRES_*`, `WFC_AUTH0_*`, `WFC_CONTROLLER_INSTALLATION_ID`, optional `TECHLEAD_GITHUB_*` (for MCP) |
 | **`WFC_SECRETS_DIR`** | Host directory outside repo (e.g. `D:\WORK\secrets\agent-workflow`) | Physical storage for all GitHub App `.pem` files and `controller-webhook-secret` | Referenced by `WFC_*_KEY_FILE` on host and bind-mounted read-only into Compose |
 
@@ -79,7 +79,7 @@ authorization remain mandatory.
 | --- | --- | --- | --- |
 | `controller` | `read-only` | `WFC_CONTROLLER_KEY_FILE` | Read-only PR/CI inspection; never pushes or publishes reviews |
 | `worker` (Coder) | `worker` | `WFC_CODER_KEY_FILE` | Pushes task branches and creates Draft PRs via `trusted-git` |
-| `techlead` | `review` | `WFC_TECHLEAD_KEY_FILE` | Publishes native GitHub PR reviews during `--review-once` / `--watch` (falls back to `TECHLEAD_GITHUB_*` when `identities.techlead` is absent) |
+| `reviewer` | `review` | `WFC_REVIEWER_KEY_FILE` | Publishes native GitHub PR reviews during `--review-once` / `--watch` (falls back to `TECHLEAD_GITHUB_*` when `identities.reviewer` is absent) |
 
 ### Current Worker Dockerfiles
 
@@ -94,8 +94,7 @@ authorization remain mandatory.
 
 Configure the Worker identity with operator-approved `app_id`,
 `installation_id`, `app_slug` (without `[bot]`) and positive integer `bot_id`
-(the GitHub bot user ID, not the App or installation ID). The selected agent's
-`identity_ref` must equal `dispatch.worker_identity`. Keep the referenced Worker
+(the GitHub bot user ID, not the App or installation ID). Keep the referenced Worker
 PEM physically separate from the Controller PEM. Trusted Git continues to
 verify App, installation and bot before Prepare and Publish, and Draft PR
 creator attribution. Missing, invalid or mismatched references fail closed.

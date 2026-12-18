@@ -281,7 +281,7 @@ def test_oversized_or_deep_document_rejected(text):
         AppConfig.from_yaml(text, mode="ci")
 
 
-def test_agents_bind_distinct_worker_identities(document):
+def test_dispatch_selects_worker_identity_without_agent_identity_ref(document):
     identity = copy.deepcopy(document["identities"][1])
     identity.update(
         id="worker-two",
@@ -300,39 +300,30 @@ def test_agents_bind_distinct_worker_identities(document):
         }
     )
     agent = copy.deepcopy(document["agents"][0])
-    agent.update(id="coder-two", identity_ref="worker-two")
+    agent.update(id="coder-two")
     document["agents"].append(agent)
-    assert load(document).agents[0].identity_ref == "worker"
     document["roles"][0]["agent"] = "coder-two"
-    with pytest.raises(ConfigurationError):
-        load(
-            document
-        )  # An independent global Worker selection cannot override the agent.
     document["dispatch"]["worker_identity"] = "worker-two"
     config = load(document)
-    assert config.agents[1].identity_ref == config.dispatch.worker_identity
+    assert config.dispatch.worker_identity == "worker-two"
     assert config.identities[-1].credential == "worker-two-key"
 
 
-@pytest.mark.parametrize("reference", ["missing", "controller", "", None])
-def test_selected_agent_identity_must_be_worker_reference(document, reference):
+@pytest.mark.parametrize("reference", ["worker", "missing", "", None])
+def test_agent_identity_ref_is_rejected(document, reference):
     document["agents"][0]["identity_ref"] = reference
     with pytest.raises(ConfigurationError):
         load(document)
 
 
-def test_agent_identity_missing_and_wrong_credential_kind(document):
-    del document["agents"][0]["identity_ref"]
-    with pytest.raises(ConfigurationError):
-        load(document)
-    document["agents"][0]["identity_ref"] = "worker"
+def test_worker_identity_wrong_credential_kind(document):
     document["identities"][1]["credential"] = "agent-auth"
     with pytest.raises(ConfigurationError):
         load(document)
 
 
-def test_ci_does_not_resolve_agent_identity(document):
-    document["agents"][0]["identity_ref"] = "undefined"
+def test_ci_does_not_resolve_worker_identity(document):
+    document["dispatch"]["worker_identity"] = "undefined"
     assert load(document, "ci").ci is not None
     with pytest.raises(ConfigurationError):
         load(document)
@@ -343,13 +334,13 @@ def test_one_role_two_phases_preserves_distinct_instruction_references(document)
     phase.update(phase="test", phase_instructions="docs/review-policy.md")
     document["roles"].append(phase)
     config = load(document)
-    first, second = config.roles
+    first, second = (role for role in config.roles if role.id == "dev")
     assert first.id == second.id == "dev"
     assert first.phase == "code" and second.phase == "test"
     assert first.role_instructions == second.role_instructions
     assert first.phase_instructions != second.phase_instructions
     assert config.dispatch.phase == "code"  # Definitions do not enable another phase.
-    document["roles"][1]["role_instructions"] = "docs/my-wfc.md"
+    document["roles"][-1]["role_instructions"] = "docs/my-wfc.md"
     with pytest.raises(ConfigurationError):
         load(document)
 
@@ -513,7 +504,6 @@ def test_selected_mode_gate_precedence_preserves_shared_repair_policy(
 def test_selected_agent_identity_chain_is_validated(document, failure):
     if failure == "read-only":
         document["dispatch"]["worker_identity"] = "controller"
-        document["agents"][0]["identity_ref"] = "controller"
     else:
         document["identities"][1]["credential"] = "missing-key"
     with pytest.raises(ConfigurationError):
@@ -1283,29 +1273,29 @@ def test_simplified_yaml_v2_overrides_and_fail_closed():
         load(bad_secret)
 
 
-def test_identities_techlead_yaml_v1_and_v2_resolution(document, tmp_path):
-    # v1 example includes identities.techlead with access: review.
+def test_identities_reviewer_yaml_v1_and_v2_resolution(document, tmp_path):
+    # v1 example includes identities.reviewer with access: review.
     cfg_v1 = load(document)
-    techlead_identity = next(i for i in cfg_v1.identities if i.id == "techlead")
-    assert techlead_identity.access == "review"
-    assert techlead_identity.app_id == 1003
-    assert techlead_identity.installation_id == 2003
-    assert techlead_identity.app_slug == "example-techlead"
-    assert techlead_identity.bot_id == 3003
+    reviewer_identity = next(i for i in cfg_v1.identities if i.id == "reviewer")
+    assert reviewer_identity.access == "review"
+    assert reviewer_identity.app_id == 1003
+    assert reviewer_identity.installation_id == 2003
+    assert reviewer_identity.app_slug == "example-reviewer"
+    assert reviewer_identity.bot_id == 3003
 
-    # Unset or blank WFC_TECHLEAD_KEY_FILE disables opt-in techlead_github resolution.
+    # Unset or blank WFC_REVIEWER_KEY_FILE disables opt-in techlead_github resolution.
     assert cfg_v1.resolve_techlead_github({}) is None
-    assert cfg_v1.resolve_techlead_github({"WFC_TECHLEAD_KEY_FILE": ""}) is None
+    assert cfg_v1.resolve_techlead_github({"WFC_REVIEWER_KEY_FILE": ""}) is None
 
-    pem_file = tmp_path / "techlead.pem"
+    pem_file = tmp_path / "reviewer.pem"
     pem_file.write_text("dummy", encoding="utf-8")
     resolved_v1 = cfg_v1.resolve_techlead_github(
-        {"WFC_TECHLEAD_KEY_FILE": str(pem_file)}
+        {"WFC_REVIEWER_KEY_FILE": str(pem_file)}
     )
     assert resolved_v1 is not None
     assert resolved_v1.app_id == 1003
     assert resolved_v1.installation_id == 2003
-    assert resolved_v1.app_slug == "example-techlead"
+    assert resolved_v1.app_slug == "example-reviewer"
     assert resolved_v1.bot_id == 3003
     assert resolved_v1.key_file == pem_file
 
@@ -1313,9 +1303,9 @@ def test_identities_techlead_yaml_v1_and_v2_resolution(document, tmp_path):
     with pytest.raises(
         ValueError, match="Tech Lead GitHub connection disabled or invalid"
     ):
-        cfg_v1.resolve_techlead_github({"WFC_TECHLEAD_KEY_FILE": "relative.pem"})
+        cfg_v1.resolve_techlead_github({"WFC_REVIEWER_KEY_FILE": "relative.pem"})
 
-    # v2 YAML with identities.techlead and key_env defaults access to review.
+    # v2 YAML with identities.reviewer and key_env defaults access to review.
     v2_yaml = """\
 version: 2
 sandbox_state_dir: /var/lib/agent-workflow/sandbox-fences
@@ -1336,12 +1326,12 @@ identities:
     app_slug: example-worker
     bot_id: 3002
     key_env: WFC_CODER_KEY_FILE
-  techlead:
+  reviewer:
     app_id: 1003
     installation_id: 2003
-    app_slug: example-techlead
+    app_slug: example-reviewer
     bot_id: 3003
-    key_env: WFC_TECHLEAD_KEY_FILE
+    key_env: WFC_REVIEWER_KEY_FILE
 agent:
   model: gpt-5.4
   image: agent-workflow-codex:latest
@@ -1351,28 +1341,28 @@ dispatch:
 """
     cfg_v2 = AppConfig.from_yaml(v2_yaml, mode="dispatch")
     resolved_v2 = cfg_v2.resolve_techlead_github(
-        {"WFC_TECHLEAD_KEY_FILE": str(pem_file)}
+        {"WFC_REVIEWER_KEY_FILE": str(pem_file)}
     )
     assert resolved_v2 == resolved_v1
 
-    # Backward compatibility: omitting identities.techlead still succeeds.
-    without_tl = copy.deepcopy(document)
-    without_tl["identities"] = [
-        item for item in without_tl["identities"] if item["id"] != "techlead"
+    # Backward compatibility: omitting identities.reviewer still succeeds.
+    without_rev = copy.deepcopy(document)
+    without_rev["identities"] = [
+        item for item in without_rev["identities"] if item["id"] != "reviewer"
     ]
-    without_tl["credentials"] = [
-        item for item in without_tl["credentials"] if item["id"] != "techlead-key"
+    without_rev["credentials"] = [
+        item for item in without_rev["credentials"] if item["id"] != "reviewer-key"
     ]
-    cfg_no_tl = load(without_tl)
+    cfg_no_rev = load(without_rev)
     assert (
-        cfg_no_tl.resolve_techlead_github({"WFC_TECHLEAD_KEY_FILE": str(pem_file)})
+        cfg_no_rev.resolve_techlead_github({"WFC_REVIEWER_KEY_FILE": str(pem_file)})
         is None
     )
 
-    # Invalid access on techlead identity fails closed.
+    # Invalid access on reviewer identity fails closed.
     bad_access = copy.deepcopy(document)
     for item in bad_access["identities"]:
-        if item["id"] == "techlead":
+        if item["id"] == "reviewer":
             item["access"] = "worker"
     with pytest.raises(ConfigurationError):
         load(bad_access)

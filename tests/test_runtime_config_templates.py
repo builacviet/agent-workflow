@@ -57,7 +57,20 @@ def test_controller_yaml_example_matches_guide_and_retires_json():
     documented = guide.split("```yaml\n", 1)[1].split("```", 1)[0]
     assert yaml.safe_load(text) == yaml.safe_load(documented)
     for mode in ("ci", "dispatch"):
-        assert AppConfig.from_yaml(text, mode=mode).version == 1
+        cfg = AppConfig.from_yaml(text, mode=mode)
+        assert cfg.version == 1
+    dispatch_cfg = AppConfig.from_yaml(text, mode="dispatch")
+    assert [i.id for i in dispatch_cfg.identities] == [
+        "controller",
+        "worker",
+        "reviewer",
+    ]
+    assert [(r.id, r.phase) for r in dispatch_cfg.roles] == [
+        ("dev", "code"),
+        ("reviewer", "review"),
+    ]
+    assert "identity_ref" not in text
+    assert "TASK-001" not in text
     assert not (RUNTIME / "controller.json.example").exists()
     assert not (RUNTIME / "controller-ci.json.example").exists()
     inventory = (RUNTIME / "README.md").read_text(encoding="utf-8")
@@ -70,7 +83,7 @@ def test_controller_host_env_and_docs_match_unified_naming() -> None:
         "PG_RUNTIME_DSN=",
         "WFC_CONTROLLER_KEY_FILE=",
         "WFC_CODER_KEY_FILE=",
-        "WFC_TECHLEAD_KEY_FILE=",
+        "WFC_REVIEWER_KEY_FILE=",
         "TELEGRAM_BOT_TOKEN=",
         "TELEGRAM_CHAT_ID=",
     ):
@@ -84,7 +97,7 @@ def test_controller_host_env_and_docs_match_unified_naming() -> None:
         for token in (
             "WFC_CONTROLLER_KEY_FILE",
             "WFC_CODER_KEY_FILE",
-            "WFC_TECHLEAD_KEY_FILE",
+            "WFC_REVIEWER_KEY_FILE",
             "WFC_SECRETS_DIR",
             "--watch",
             "read-only",
