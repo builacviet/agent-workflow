@@ -234,7 +234,6 @@ def test_shared_worker_identity_returns_strict_resolved_path(config, slug):
 @pytest.mark.parametrize(
     "case",
     [
-        "wrong-parent",
         "wrong-suffix",
         "upper-suffix",
         "directory",
@@ -280,7 +279,7 @@ def test_shared_worker_credentials_preserve_path_predicates_and_resolution_error
     with pytest.raises(error) as result:
         validate_worker_app_credentials(1, 2, Path(path), "fixture-app", 123)
     if error is RuntimeAdmissionError:
-        assert str(result.value) == "PEM must be a file in .secret"
+        assert str(result.value) == "PEM must be a .pem file outside agent_workflow"
 
 
 def test_shared_worker_credentials_validate_resolved_target_of_relative_alias(
