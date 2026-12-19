@@ -61,4 +61,4 @@ Codex automatic Worktree mode can choose an app-configured location. Check its a
 
 - Use disposable test configuration and state. Never copy an active database or credentials from the primary checkout.
 - Commit on the task branch, push it with `git push -u origin $branch`, and verify that the remote branch points to the tested `git rev-parse HEAD` SHA. Open a Draft PR when requested and verify its head against the pushed SHA. Only the Owner decides whether to merge.
-- Use the [handoff template](../templates/handoff.md) and [review policy](../review-policy.md). Record the absolute worktree path, branch, base SHA, head SHA, actual test results, and PR URL when available.
+- Use the [handoff template](../templates/handoff.md) and [review policy](../tech-lead-review-policy.md). Record the absolute worktree path, branch, base SHA, head SHA, actual test results, and PR URL when available.

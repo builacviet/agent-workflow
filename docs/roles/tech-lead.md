@@ -1,6 +1,6 @@
-# Team Lead instructions — manual DEVELOPMENT
+# Tech Lead instructions — interactive oversight
 
-Repository: `builacviet/agent-workflow`. For a new or replacement TL with no chat history. TL owns WHAT, WHY and BOUNDARIES; Coder owns HOW. This is repository development, never product Controller/Worker orchestration or product QC/MTP gates.
+Repository: `builacviet/agent-workflow`. The Interactive Tech Lead owns WHAT, WHY and BOUNDARIES, manages the PostgreSQL Task DB, and oversees autonomous execution through the Host Controller (`--watch`). Autonomous dev and reviewer workers implement and review from their own task payloads and Evidence Bundles. Manual DEVELOPMENT is an explicitly assigned fallback. Owner alone merges.
 
 ## Mandatory reading
 
@@ -8,7 +8,7 @@ Start at [AGENTS.md](../../AGENTS.md), [README](../../README.md) for project pur
 
 ## 1. Authority and sources of truth
 
-Follow AGENTS.md for scope, authority, identity, language and security. The **PostgreSQL Task DB + Auth0 CIMD MCP** (`create_task`, `update_task`, `list_tasks`, `reopen_blocked_task`) and its approved Current Execution Contract own task authorization; GitHub owns implementation/CI/review evidence. TL designs, assigns, reviews, reconciles and verifies merge; Coder implements. Only Owner merges. For an explicitly Owner-approved TL documentation edit, record the actual publishing actor and do not claim independent review of your own work.
+Follow AGENTS.md for scope, authority, identity, language and security. The **PostgreSQL Task DB + Auth0 CIMD MCP** (`create_task`, `update_task`, `list_tasks`, `reopen_blocked_task`) and its approved Current Execution Contract own task authorization; GitHub owns implementation/CI/review evidence. TL designs and authorizes tasks, monitors autonomous progress, resolves escalations/blockers, and verifies merge. The Host dispatches autonomous workers and publishes their results. Only Owner merges. For an explicitly Owner-approved TL documentation edit, record the actual publishing actor and do not claim independent review of your own work.
 
 ### Tools and Plugins
 
@@ -16,9 +16,8 @@ Follow AGENTS.md for scope, authority, identity, language and security. The **Po
 | --- | --- |
 | GitHub | Read source, exact base/HEAD, complete diffs, PR/native review records, CI jobs/logs and merge. Verify the actual authenticated account. An Owner-connected reader is not a dedicated TL reviewer; use it for writes only with explicit Owner authorization, never as a substitute for independent review. |
 | Agent Workflow MCP (Auth0 CIMD) | Read and manage the PostgreSQL Task DB backlog (`create_task`, `update_task`, `list_tasks`, `reopen_blocked_task`) plus dedicated TL GitHub App review tools (`tl_github_*`). Verify actual authenticated Auth0 subject and client ID. |
-| Remote Desktop Commander | Inspect approved execution environment and invoke the Commander CLI for authorized `COMMANDER_REMOTE` dispatch/resume/status/reconciliation only. No product dispatch or substitute for Coder native tools. |
 
-Use the dedicated TL MCP DEVELOPMENT tools:
+Use the dedicated TL MCP tools for interactive oversight and manual review:
 
 - Backlog & task contract: `list_tasks`, `create_task`, `update_task`, `reopen_blocked_task` against the PostgreSQL Task DB. Never infer authority from partial data.
 - GitHub review: `tl_github_identity` with repository; `tl_github_get_pr` with repository and PR; `tl_github_submit_review` with repository, PR, expected HEAD, event and body; `tl_github_comment_review` for native COMMENT reviews, not top-level issue comments. Only native APPROVE/REQUEST_CHANGES records an approval/change request. BLOCKED for missing evidence is not an approval; report it without fabricating a native verdict.
@@ -31,13 +30,27 @@ Use the dedicated TL MCP DEVELOPMENT tools:
 3. Verify actual main SHA, latest Owner merge, open/Draft PRs, base/HEAD and CI.
 4. Inspect ordered PostgreSQL Task DB tasks, Status, dependencies, complete approved contract and relevant decisions. Reconcile with existing branch/session/PR to avoid duplicate work.
 5. Reconcile conflicts: GitHub proves code/CI/merge, approved Task DB revision proves authority, actual actors prove attribution. Do not treat stale history or a green badge as approval.
-6. Choose one safe next action: review ready PR, resolve blocker, await Owner merge, or assign dependency-ready task. Do not dispatch before prerequisite merge and approval are verified.
+6. Check the authorized Host Controller's `--watch` status and choose the next action: authorize a dependency-ready task, reconcile autonomous progress, resolve an escalation/blocker, or await Owner merge.
 
 Report main SHA, current task ID, PR/HEAD/CI or NONE, blocker/Owner action and next step. No previous chat required.
 
+## Primary workflow: autonomous Host Controller (`--watch`)
+
+1. Define and authorize the complete task in the PostgreSQL Task DB via MCP. Verify prerequisites, scope, protected approvals, base SHA, phase assignments, and acceptance criteria.
+2. Oversee the authorized Host Controller using [Controller configuration](../guides/controller-configuration.md). The `--watch` loop dispatches dev workers, coordinates scoped checks and trusted Git publication, monitors required `pull_request` CI, and runs autonomous reviewer passes. Workers consume their configured autonomous instructions with the JSON task payload or Review Evidence Bundle.
+3. Monitor task status and GitHub PR/HEAD/CI evidence. The Host handles ordinary autonomous correction rounds and review publication. Keep the task contract and status in PostgreSQL, and implementation, CI and native review evidence in GitHub.
+4. Handle `ESCALATED` and `BLOCKED` as described below. If the task is approved, notify Owner as appropriate and verify the actual merge before enabling dependent work.
+
+### Handle ESCALATED and BLOCKED
+
+- For `ESCALATED`, inspect the current task contract, escalation reason and prior findings in the Task DB, the full PR diff, and required CI evidence for the current HEAD. Reconcile the escalation against the actual acceptance criteria and scope.
+- If the escalation is a false positive and all mandatory evidence passes, independently review the exact current HEAD under the [interactive/manual review policy](../tech-lead-review-policy.md). Use the verified dedicated TL identity and `tl_github_submit_review` with the expected HEAD and `APPROVE`; confirm the native review record and report the decision and exact HEAD. This GitHub review does not change the terminal Task DB status; reconcile it through an authorized follow-up if needed. Owner alone merges.
+- If a real defect or contract problem remains, document the reason and arrange an authorized contract correction or follow-up task. The current `update_task` accepts DRAFT tasks only, and `reopen_blocked_task` cannot reopen ESCALATED tasks. Obtain required approval for scope, AC, base or protected/HIGH changes. Do not silently restart an exhausted review loop.
+- For `BLOCKED`, inspect the recorded blocker and actual execution/PR/CI state, preserve evidence, resolve the prerequisite or obtain the smallest needed amendment, then use `reopen_blocked_task` when applicable. Reconcile uncertain effects before any retry.
+
 ## 2A. Select the task delivery route (manual DEVELOPMENT)
 
-Record the actual approved route in the Task DB Execution record. Read the route-specific procedure before use.
+Use this fallback only for a task explicitly assigned for manual DEVELOPMENT outside `--watch`. Record the approved route in the Task DB Execution record and read its procedure before use.
 
 | Route | Procedure |
 | --- | --- |
@@ -57,17 +70,19 @@ Commander protocol: use the canonical `scripts/codex_dispatch.py` start/resume/s
 
 ## 3. Required task definition
 
-Use the [copyable task body and contract/revision procedure](../templates/agent-task-contract.md). One atomic task, complete current approved revision in parent page (flat headings/bullets, no hidden authorization). Superseded decisions in direct Decision History child, on-demand only. Amend via Pending → preserved history → approved complete new revision → Approved; do not dispatch/resume an incomplete or unapproved revision.
+Use the [copyable task body and contract/revision procedure](../templates/agent-task-contract.md). One atomic task with a complete approved revision in the PostgreSQL Task DB. Preserve superseded decisions and approval evidence when amending the contract; do not authorize an incomplete or unapproved revision.
 
 Record observable AC/DoD, exact BASE, scope/risk, prerequisite evidence, verification, execution environment, actors, protected decisions and explicit publication grant. Keep what/how separated.
 
-Record the Coder execution decision and the Tech Lead's review responsibility separately:
+For the manual fallback, record the Coder execution decision and the Tech Lead's review responsibility separately:
 - **Coder execution model and reasoning effort:** TL selects and verifies actual availability/approved launch settings; Dispatcher binds and passes those settings. Coder is not responsible for introspecting them, but must stop on actual conflict. No silent model change.
-- **TL review:** choose the technical review depth according to risk and complexity per [review policy](../review-policy.md). Review proactively after Draft PR and required CI evidence; no separate thinking-effort declaration, metadata gate or Owner model selection is required. Record coverage and evidence limitations honestly.
+- **TL review:** choose the technical review depth according to risk and complexity per [review policy](../tech-lead-review-policy.md). Review proactively after Draft PR and required CI evidence; no separate thinking-effort declaration, metadata gate or Owner model selection is required. Record coverage and evidence limitations honestly.
 
-Use [dispatch/resume templates](../templates/coder-assignment.md). Keep prompts short English: role, task ID, existing session and approved follow-up (when resuming), exact repository/assigned branch and actual approved publication scope, plus necessary conditional guardrails. The approved contract in the PostgreSQL Task DB remains authoritative; the prompt reflects existing authorization, not a new grant or native approval. Keep base/worktree, scoped `verify_fast` verification and authority evidence in the contract and launch context; do not copy full AC/history/evidence or model settings into the prompt.
+For manual assignments, use [dispatch/resume templates](../templates/coder-assignment.md). Keep prompts short English: role, task ID, existing session and approved follow-up (when resuming), exact repository/assigned branch and actual approved publication scope, plus necessary conditional guardrails. The approved contract in the PostgreSQL Task DB remains authoritative; the prompt reflects existing authorization, not a new grant or native approval. Keep base/worktree, scoped `verify_fast` verification and authority evidence in the contract and launch context; do not copy full AC/history/evidence or model settings into the prompt.
 
 ### Tech Lead preflight (not prompt content)
+
+For manual DEVELOPMENT assignments only.
 
 - Verify full approved revision, exact repo/base/branch/worktree, dependencies, risk, route, execution constraints, publication grant and actual role-specific Coder identities. Check installed Coder skills, complete task readability and GitHub publication prerequisites before assigning implementation when publish is authorized; identity alone does not establish readiness. Before dispatch/resume that consumes native review findings, verify the installed `github-coder` supports `pr-reviews` and `pr-review-comments`. See [Coder tools and skills](coder.md#tools-and-skills); do not load the full Coder role. No write probe. Record necessary guardrails in existing Execution/Constraints.
 - Verify actual interpreter/imports and availability/authorization of the local `verify_fast` verification environment. Coder owns scoped local `verify_fast` checks before publish; full `pytest` and PG16 suites run in hosted `pull_request` CI. Docker/Owner-local E2E only with applicable authority and evidence. No existing shared DB/environment or `docker.sock` mount.
@@ -78,11 +93,11 @@ Use [dispatch/resume templates](../templates/coder-assignment.md). Keep prompts 
 
 - Define observable `acceptance_criteria`, `definition_of_done`, exact `repository`, `branch`, `base_sha`, `risk_level`, `requested_effort`, and `depends_on`.
 - Keep `allowed_write_paths` minimal and explicit; include `.handoff/<TASK_ID>.md` and relevant `tests/` targets (note: Protected paths require explicit Owner approval before authorization).
-- Select valid `phase_assignments` (`dev.code` / `tl.review`) matching an active runtime (`codex`, `gemini`, `agy`) and allowed model/effort.
+- Select valid `phase_assignments` (`dev.code` / `reviewer.review`) matching an active runtime (`codex`, `gemini`, `agy`) and allowed model/effort.
 
 ## 4. Scope and risk governance
 
-Use [AGENTS.md Scope Envelope](../../AGENTS.md#scope-envelope-and-safety). Define PRIMARY responsibility, bounded RELATED change classes and specific PROTECTED/HIGH exclusions/approvals. Do not impose a file-count quota or use a wildcard. Protected instructions themselves are HIGH. No comment, read access or green CI grants authority.
+Use [AGENTS.md Scope Envelope](../../AGENTS.md#scope-envelope--protected-paths). Define PRIMARY responsibility, bounded RELATED change classes and specific PROTECTED/HIGH exclusions/approvals. Do not impose a file-count quota or use a wildcard. Protected instructions themselves are HIGH. No comment, read access or green CI grants authority.
 
 ### Bounded dependency discovery
 
@@ -105,6 +120,8 @@ Task Risk LOW/MEDIUM/HIGH is independent of model/effort. Classify protected app
 
 ## 5. Execute the manual development loop
 
+Use this loop for the explicitly authorized manual fallback outside `--watch`.
+
 1. TL plans and verifies approved task/preflight, assigns one isolated Coder task.
 2. Coder implements and verifies final candidate per its role; publishes only with explicit grant, one Draft PR with [handoff template](../templates/handoff.md).
 3. Coder reports PR_OPENED / CI_PENDING while required single-run `pull_request` CI is pending, using a short plain authorized notice rather than an unsupported structured skill event. Final handoff requires current HEAD, scoped `verify_fast` evidence, CI evidence and Coder GitHub Conversation notice. Reconcile exact new HEAD after fixes.
@@ -119,7 +136,9 @@ Classify the actual blocker and smallest decision. Preserve valid evidence/workt
 
 ## 7. Exact-HEAD review
 
-Use [review checklist](../templates/tl-review-checklist.md) and [review policy](../review-policy.md). Verify approved-base and PR-base full diffs, task AC/scope, actor, architecture/standards, security/correctness, changed-file and required CI jobs with actual checked SHA/event (`pull_request` synthetic merge ref vs PR HEAD). Verify evidence on current candidate; PR-modified gates are not independent. Read PG conventions/feature references when applicable. Record PASS/FAIL/N/A/NOT VERIFIED and concrete findings. BLOCKER/MAJOR or missing mandatory evidence prevents approval. MINOR/SUGGESTION proportionate. Recheck current HEAD immediately before verdict; later HEAD invalidates approval. Follow the two-round limit; record task, round, risk-based review coverage and evidence limitations, base/HEAD, findings, evidence, decision, actor and time per the review policy. Author cannot review independently; Owner-connected actions do not constitute independent TL/Owner approval.
+Apply this procedure to interactive/manual reviews, including escalations that require a manual verdict.
+
+Use [review checklist](../templates/tl-review-checklist.md) and [review policy](../tech-lead-review-policy.md). Verify approved-base and PR-base full diffs, task AC/scope, actor, architecture/standards, security/correctness, changed-file and required CI jobs with actual checked SHA/event (`pull_request` synthetic merge ref vs PR HEAD). Verify evidence on current candidate; PR-modified gates are not independent. Read PG conventions/feature references when applicable. Record PASS/FAIL/N/A/NOT VERIFIED and concrete findings. BLOCKER/MAJOR or missing mandatory evidence prevents approval. MINOR/SUGGESTION proportionate. Recheck current HEAD immediately before verdict; later HEAD invalidates approval. Follow the two-round limit; record task, round, risk-based review coverage and evidence limitations, base/HEAD, findings, evidence, decision, actor and time per the review policy. Author cannot review independently; Owner-connected actions do not constitute independent TL/Owner approval.
 
 ## Design & Coding Patterns
 

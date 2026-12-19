@@ -242,7 +242,7 @@ def test_unselected_roles_and_providers_are_inert_definitions(document):
             "id": "tl",
             "phase": "review",
             "agent": "future",
-            "role_instructions": "docs/review-policy.md",
+            "role_instructions": "docs/roles/worker-reviewer.md",
             "phase_instructions": "docs/tasks/TASK-001.md",
         }
     )
@@ -331,7 +331,7 @@ def test_ci_does_not_resolve_worker_identity(document):
 
 def test_one_role_two_phases_preserves_distinct_instruction_references(document):
     phase = copy.deepcopy(document["roles"][0])
-    phase.update(phase="test", phase_instructions="docs/review-policy.md")
+    phase.update(phase="test", phase_instructions="docs/custom-test-phase.md")
     document["roles"].append(phase)
     config = load(document)
     first, second = (role for role in config.roles if role.id == "dev")
@@ -914,7 +914,7 @@ def test_ac03_role_default_agent_and_worktrees_root(document, monkeypatch):
             "id": "tl",
             "phase": "review",
             "default_agent": "nonexistent-agent",
-            "role_instructions": "docs/review-policy.md",
+            "role_instructions": "docs/roles/worker-reviewer.md",
             "phase_instructions": "docs/tasks/TASK-001.md",
         }
     )

@@ -4,17 +4,19 @@ Start with [AGENTS.md](../AGENTS.md) and its role routing. This catalog is **not
 
 Status is expressed by each section. Reference documents that mix current and older material must be checked against the current source before use. Retain only useful current/reference/target documents and historical records with remaining decision or consumer value. Removed POC/SQLite and completed task/evidence records remain in [the pinned pre-cleanup Git tree](https://github.com/builacviet/agent-workflow/tree/009755074e625f9a9866c125fe1dd5ba0742ad7f/docs); do not use historical instructions as active.
 
-## Active — canonical manual-development rules
+## Active — canonical execution and engineering rules
 
 | Path | Purpose | When to read |
 | --- | --- | --- |
-| [`AGENTS.md`](../AGENTS.md) | Common authority, risk, security and role routing | Every manual task |
-| [`docs/roles/team-lead.md`](roles/team-lead.md) | Planning, delivery, review, blocker and handoff rules | Tech Lead only; before work |
-| [`docs/roles/coder.md`](roles/coder.md) | Implementation, verification and publication rules | Coder only; before work |
+| [`AGENTS.md`](../AGENTS.md) | Common authority, risk, security and role routing | All execution modes |
+| [`docs/roles/tech-lead.md`](roles/tech-lead.md) | Planning, delivery, review, blocker and handoff rules | Interactive Tech Lead; before work |
+| [`docs/roles/worker-dev.md`](roles/worker-dev.md) | Autonomous dev worker instructions | Worker JSON task execution |
+| [`docs/roles/worker-reviewer.md`](roles/worker-reviewer.md) | Autonomous reviewer instructions | Worker Evidence Bundle review |
+| [`docs/roles/coder.md`](roles/coder.md) | Implementation, verification and publication rules | Manual Coder fallback; before work |
 | [`docs/architecture.md`](architecture.md) | As-built architecture (PostgreSQL Task DB, multi-runtime workers, Compose, CI) and remaining targets | Both roles before plan, code or review |
 | [`docs/conventions/engineering-standards.md`](conventions/engineering-standards.md) | Common engineering baseline and layer/validation rules | Both roles before plan, code or review |
 | [`docs/conventions/postgresql.md`](conventions/postgresql.md) | ORM/DTO, Reader/Repository/UoW, transaction and lock rules | When database changes are affected |
-| [`docs/review-policy.md`](review-policy.md) | Manual review rounds, verdicts and effort requirements | TL review and Coder follow-up |
+| [`docs/tech-lead-review-policy.md`](tech-lead-review-policy.md) | Interactive/manual review rounds, verdicts and evidence | Interactive TL review and manual Coder follow-up |
 
 ## Reference — read only when needed
 
@@ -26,7 +28,7 @@ Status is expressed by each section. Reference documents that mix current and ol
 | [`docs/templates/coder-assignment.md`](templates/coder-assignment.md) | Dispatch/resume prompt forms | TL launch/resume |
 | [`docs/templates/tl-review-checklist.md`](templates/tl-review-checklist.md) | Exact-HEAD technical review checks | TL PR review |
 | [`docs/templates/handoff.md`](templates/handoff.md) | Draft PR evidence format | Coder publication; TL review |
-| [`docs/guides/techlead-operating-procedure.md`](guides/techlead-operating-procedure.md) | Compatibility entrypoint and section links to roles/team-lead.md | Old inbound links only |
+| [`docs/guides/techlead-operating-procedure.md`](guides/techlead-operating-procedure.md) | Compatibility entrypoint and section links to roles/tech-lead.md | Old inbound links only |
 | [`docs/handoff.md`](handoff.md) | Compatibility entrypoint to handoff template and archive | Old inbound links only |
 | [`docs/guides/local-worktrees.md`](guides/local-worktrees.md) | Manual isolated Git worktrees | Worktree setup |
 | [`docs/guides/controller-configuration.md`](guides/controller-configuration.md) | Controller YAML/configuration guide | Configuration work |

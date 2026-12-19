@@ -41,7 +41,7 @@ PROTECTED_EXACT_PATHS: frozenset[str] = frozenset(
         "architecture/policy.toml",
         "pyproject.toml",
         "docs/architecture.md",
-        "docs/review-policy.md",
+        "docs/tech-lead-review-policy.md",
     }
 )
 

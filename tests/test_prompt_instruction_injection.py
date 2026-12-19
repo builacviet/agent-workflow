@@ -375,8 +375,9 @@ def test_reviewer_use_case_and_docker_executor_inject_instructions(
     (tmp_path / "docs" / "roles" / "worker-reviewer.md").write_text(
         "REVIEWER ROLE RULE", encoding="utf-8"
     )
-    (tmp_path / "docs" / "review-policy.md").write_text(
-        "TWO ROUND POLICY", encoding="utf-8"
+    (tmp_path / "docs" / "conventions").mkdir()
+    (tmp_path / "docs" / "conventions" / "engineering-standards.md").write_text(
+        "ENG STANDARD RULE", encoding="utf-8"
     )
 
     bundle_file = tmp_path / "bundle.json"
@@ -425,7 +426,7 @@ def test_reviewer_use_case_and_docker_executor_inject_instructions(
             previous_reviews=(),
         ),
         deterministic_checks=DeterministicChecks((), (), ()),
-        ci_digest=CiDigest("PASSED", head_sha),
+        ci_digest=CiDigest("SUCCESS", head_sha),
         diff=ReviewBundleDiff("a" * 40, head_sha, False, "", False),
     )
 
@@ -465,7 +466,7 @@ def test_reviewer_use_case_and_docker_executor_inject_instructions(
         ),
         reviewer_instruction_paths=(
             "docs/roles/worker-reviewer.md",
-            "docs/review-policy.md",
+            "docs/conventions/engineering-standards.md",
         ),
         repo_path=tmp_path,
     )
@@ -476,7 +477,7 @@ def test_reviewer_use_case_and_docker_executor_inject_instructions(
     req = captured_requests[0]
     assert req.instructions is not None
     assert "[Role Instructions]\nREVIEWER ROLE RULE" in req.instructions
-    assert "[Phase Instructions]\nTWO ROUND POLICY" in req.instructions
+    assert "[Phase Instructions]\nENG STANDARD RULE" in req.instructions
 
     # Verify EphemeralDockerReviewExecutor embeds instructions into wire_request.prompt
     captured_stdin: list[str] = []
@@ -524,7 +525,7 @@ def test_reviewer_use_case_and_docker_executor_inject_instructions(
     expected_header = REVIEW_PROMPT_HEADER.format(bundle_path=CONTAINER_BUNDLE_PATH)
     assert wire_payload["prompt"].startswith(expected_header)
     assert "[Role Instructions]\nREVIEWER ROLE RULE" in wire_payload["prompt"]
-    assert "[Phase Instructions]\nTWO ROUND POLICY" in wire_payload["prompt"]
+    assert "[Phase Instructions]\nENG STANDARD RULE" in wire_payload["prompt"]
 
 
 # ---------------------------------------------------------------------------

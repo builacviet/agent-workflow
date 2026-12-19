@@ -79,7 +79,7 @@ PATHS = [
     "AGENTS.md",
     "docs/architecture.md",
     "docs/handoff.md",
-    "docs/review-policy.md",
+    "docs/tech-lead-review-policy.md",
     "docs/tasks/TASK-001.md",
 ]
 

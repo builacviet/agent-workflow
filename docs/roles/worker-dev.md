@@ -8,6 +8,11 @@
 - Never commit, push, open PRs, access the workflow PostgreSQL database, or touch `docker.sock`. The Host Controller handles scoped `pytest`, Git commit/push, and Draft PR creation separately.
 - Write a concise handoff note at `handoff_path` (`.handoff/<TASK_ID>.md`, when authorized in `allowed_write_paths`) summarizing changed files, AC coverage, and verification notes.
 
+## Scoped verification
+
+- Do **not** run repository-wide full `pytest` inside the isolated container. Its tmpfs environment and lack of PostgreSQL and Docker cause expected false failures that pollute handoffs.
+- Run only scoped unit tests covering changed behavior and Ruff lint/format checks on changed Python files. Record the actual commands, results and limitations in the handoff. The Host performs its own scoped verification and required remote GitHub `pull_request` CI runs the full gates.
+
 ## Architecture and Design Patterns
 
 Follow R2 Clean Architecture (`docs/architecture.md`) and `docs/conventions/engineering-standards.md`:
