@@ -587,9 +587,13 @@ def test_pg_once_runs_native_dev_stages(
     (upstream / "src" / "value.txt").write_bytes(b"before\n")
     (upstream / "tests").mkdir()
     (upstream / "tests/test_fixture.py").write_text("def test_fixture(): pass\n")
+    (upstream / "docs" / "roles").mkdir(parents=True)
+    (upstream / "docs" / "roles" / "worker-dev.md").write_text(
+        "fixture role\n", encoding="utf-8"
+    )
     (upstream / "docs" / "conventions").mkdir(parents=True)
     (upstream / "docs" / "conventions" / "engineering-standards.md").write_text(
-        "fixture role\n", encoding="utf-8"
+        "fixture phase\n", encoding="utf-8"
     )
     (upstream / "docs" / "tasks").mkdir(parents=True)
     (upstream / "docs" / "tasks" / "TASK-001.md").write_text(
