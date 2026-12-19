@@ -152,7 +152,7 @@ class PostgresDispatchLedger:
                     TaskDependency.task_id == Task.task_id,
                     or_(
                         dep_task.task_id.is_(None),
-                        dep_task.status != WorkflowStatus.APPROVED.value,
+                        dep_task.status != WorkflowStatus.MERGED.value,
                     ),
                 )
             )

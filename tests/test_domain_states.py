@@ -24,6 +24,8 @@ from agent_workflow.domain.states import (
                 "CHANGES_REQUESTED",
                 "APPROVED",
                 "ESCALATED",
+                "MERGED",
+                "CANCELLED",
             },
         ),
         (

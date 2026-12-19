@@ -21,7 +21,7 @@ from agent_workflow.domain.workflow_identity import (
 
 WEBHOOK_PATH = "/webhooks/github"
 DEFAULT_MAX_BODY_BYTES = 1024 * 1024
-_ACTIONS = {"workflow_run": "completed", "pull_request": "synchronize"}
+_ACTIONS = {"workflow_run": {"completed"}, "pull_request": {"synchronize", "closed"}}
 _VALID_ACTIONS = {
     "workflow_run": frozenset({"requested", "in_progress", "completed"}),
     "pull_request": frozenset(
@@ -180,7 +180,7 @@ class GitHubWebhookReceiver:
         subject = payload.get(event)
         if not isinstance(subject, dict) or action not in _VALID_ACTIONS[event]:
             return HTTPStatus.BAD_REQUEST
-        if action != _ACTIONS[event]:
+        if action not in _ACTIONS[event]:
             return HTTPStatus.OK
 
         if event == "workflow_run":

@@ -48,9 +48,14 @@ from agent_workflow.composition.ci_deps import (
 )
 from agent_workflow.composition.mcp_deps import review_writes_provider
 from agent_workflow.composition.task_handoff_deps import PostgresHandoffProvider
-from agent_workflow.domain.ci_evidence import CiEvidence, WebhookNotification
+from agent_workflow.domain.ci_evidence import (
+    CiEvidence,
+    PrClosureTarget,
+    WebhookNotification,
+)
 from agent_workflow.domain.ci_tracking import CiTrackingSnapshot
 from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.handoff import HandoffRequest
 from agent_workflow.domain.webhook.inbox import InboxResult
 from agent_workflow.infrastructure.database.models import (
@@ -120,6 +125,8 @@ class FakeChecks:
             raise OSError("offline")
         return {
             "number": number,
+            "state": "open",
+            "merged": False,
             "base": {"repo": {"full_name": repo}},
             "head": {"sha": self.head},
         }
@@ -1255,7 +1262,9 @@ def test_lost_watcher_session_keeps_real_inbox_pending(setup):
             assert successor.try_acquire()
 
     checks.list_check_runs.assert_called_once_with(REPO, HEAD)
-    assert checks.calls == 2  # Initial PR read and the blocked Checks read.
+    assert (
+        checks.calls == 3
+    )  # Startup closure read, initial PR read, blocked Checks read.
     assert observations(factory, task_id) == []
     assert not approved(task_id, HEAD)
     assert reader.pending_events() == [notification]
@@ -1401,3 +1410,145 @@ def test_ci_reader_sessions_and_repository_commit_rollback_retry(setup, monkeypa
         event.remove(engine, "commit", assert_write_settings)
     assert reader.pending_events() == []
     assert len({id(session) for session in sessions}) == len(sessions)
+
+
+@pytest.mark.parametrize("status", [WorkflowStatus.MERGED, WorkflowStatus.CANCELLED])
+def test_pr_closure_persists_one_terminal_event_and_replay_is_idempotent(status):
+    task = SimpleNamespace(
+        task_id="sample",
+        repository=REPO,
+        branch="task/test",
+        status="APPROVED",
+        current_head_sha=HEAD,
+    )
+    binding = SimpleNamespace(pr_number=PR, head_sha=HEAD)
+    session = MagicMock(spec=Session)
+    session.get.side_effect = [task, binding, task, binding]
+    target = PrClosureTarget("sample", PR, HEAD, "task/test")
+    repository = SqlAlchemyCiStateRepository(session)
+    assert repository.record_pr_closure(target, status)
+    assert repository.record_pr_closure(target, status)
+    assert task.status == status
+    session.add.assert_called_once()
+    audit = session.add.call_args.args[0]
+    assert (audit.previous_status, audit.next_status, audit.sha) == (
+        "APPROVED",
+        status,
+        HEAD,
+    )
+    session.execute.assert_called_once()
+
+
+def test_stale_closure_binding_never_mutates_task():
+    task = SimpleNamespace(
+        task_id="sample",
+        repository=REPO,
+        branch="task/test",
+        status="APPROVED",
+        current_head_sha=NEXT,
+    )
+    binding = SimpleNamespace(pr_number=PR, head_sha=NEXT)
+    session = MagicMock(spec=Session)
+    session.get.side_effect = [task, binding]
+    target = PrClosureTarget("sample", PR, HEAD, "task/test")
+    assert not SqlAlchemyCiStateRepository(session).record_pr_closure(
+        target, WorkflowStatus.MERGED
+    )
+    assert task.status == "APPROVED"
+    session.add.assert_not_called()
+    session.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_pg_pr_close_wakeup_and_startup_reconciliation(setup, merged):
+    config, factory, task_id, deliveries = setup
+    handoff(factory, task_id, HEAD)
+    TrackCiTaskUseCase(PostgresCiWriteScope(factory)).execute(task_id, PR, HEAD)
+    with factory.transaction() as conn:
+        conn.execute(
+            update(Task).where(Task.task_id == task_id).values(status="APPROVED")
+        )
+    closed = replace(
+        deliveries[0],
+        event="pull_request",
+        action="closed",
+        subject_id=PR,
+        head_sha=HEAD,
+    )
+    # MERGED exercises the signed event path; CANCELLED exercises recovery with no event.
+    if merged:
+        add_delivery(factory, closed)
+
+    class ClosedChecks(FakeChecks):
+        def get_pull_request(self, repo, number):
+            pr = super().get_pull_request(repo, number)
+            pr.update(state="closed", merged=merged)
+            pr["base"]["ref"] = "main"
+            pr["head"].update(ref="task/test", repo={"full_name": REPO})
+            return pr
+
+    with compose_ci_execution(
+        ci_settings(CONTROLLER_CONFIG, config), checks=ClosedChecks()
+    ) as uc:
+        uc.execute(startup=not merged)
+        uc.execute(startup=True)
+    expected = "MERGED" if merged else "CANCELLED"
+    with factory.transaction() as conn:
+        assert (
+            conn.scalar(select(Task.status).where(Task.task_id == task_id)) == expected
+        )
+        events = conn.execute(
+            select(
+                TaskEvent.previous_status, TaskEvent.next_status, TaskEvent.sha
+            ).where(
+                TaskEvent.task_id == task_id,
+                TaskEvent.action.in_(("PR_MERGED", "PR_CANCELLED")),
+            )
+        ).all()
+        assert events == [("APPROVED", expected, HEAD)]
+    reader, _ = create_ci_state_adapters(factory)
+    assert reader.pending_events() == []
+    assert reader.pr_closure_targets((PR,)) == ()
+
+
+def test_pg_missed_closure_recovers_across_fresh_watch_compositions(setup):
+    config, factory, task_id, _ = setup
+    handoff(factory, task_id, HEAD)
+    TrackCiTaskUseCase(PostgresCiWriteScope(factory)).execute(task_id, PR, HEAD)
+    with factory.transaction() as conn:
+        conn.execute(
+            update(Task).where(Task.task_id == task_id).values(status="APPROVED")
+        )
+    checks = FakeChecks()
+    config = ci_settings(CONTROLLER_CONFIG, config)
+    with compose_ci_execution(config, checks=checks) as uc:
+        uc.execute(startup=True)
+    assert checks.calls == 1
+    with compose_ci_execution(config, checks=checks) as uc:
+        uc.execute()
+    assert checks.calls == 1
+    with factory.transaction() as conn:
+        checked_at = conn.scalar(
+            select(CITask.pr_checked_at).where(CITask.task_id == task_id)
+        )
+        assert checked_at is not None
+        conn.execute(
+            update(CITask)
+            .where(CITask.task_id == task_id)
+            .values(pr_checked_at=checked_at - 61)
+        )
+    closed = {
+        "number": PR,
+        "state": "closed",
+        "merged": True,
+        "base": {"ref": "main", "repo": {"full_name": REPO}},
+        "head": {"sha": HEAD, "ref": "task/test", "repo": {"full_name": REPO}},
+    }
+    checks.get_pull_request = Mock(return_value=closed)
+    with compose_ci_execution(config, checks=checks) as uc:
+        uc.execute()
+    checks.get_pull_request.assert_called_once_with(REPO, PR)
+    with factory.transaction() as conn:
+        assert (
+            conn.scalar(select(Task.status).where(Task.task_id == task_id)) == "MERGED"
+        )

@@ -41,6 +41,7 @@ def _ci_inputs():
     reader.pending_events.return_value = [
         WebhookNotification(DELIVERY, "workflow_run", "completed", REPO, 17, 31, SHA)
     ]
+    reader.pr_closure_targets.return_value = ()
     reader.tracked.return_value = (CiTrackedTaskSnapshot("T", 31, SHA, "BLOCKED", 0),)
     reader.previous_failure.return_value = False
     checks = Mock()

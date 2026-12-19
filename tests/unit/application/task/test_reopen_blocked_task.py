@@ -104,7 +104,7 @@ def test_reopen_blocked_task_commits_and_returns_draft_summary():
     repo = _FakeReopenRepo(
         _record(WorkflowStatus.AWAITING_HANDOFF),
         open_statuses=("BLOCKED",),
-        dep_statuses={"DEP-1": WorkflowStatus.APPROVED},
+        dep_statuses={"DEP-1": WorkflowStatus.MERGED},
     )
     uc = ReopenBlockedTaskUseCase(uow, repo, clock=lambda: 500.0)
 

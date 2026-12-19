@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 
 from pydantic import BaseModel, ConfigDict, ValidationError
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -15,7 +15,7 @@ from agent_workflow.application.exceptions import (
     InvalidApplicationRequestError,
     PersistenceUnavailableError,
 )
-from agent_workflow.domain.ci_evidence import WebhookNotification
+from agent_workflow.domain.ci_evidence import PrClosureTarget, WebhookNotification
 from agent_workflow.domain.ci_tracking import CiApprovalSnapshot
 from agent_workflow.domain.states import CiVerdict, WorkflowStatus
 from agent_workflow.domain.workflow_identity import REPOSITORY
@@ -108,6 +108,49 @@ class SqlAlchemyCiStateReader:
                 return result
         except ValidationError:
             raise CorruptedPersistenceDataError(_OPERATION_ERROR) from None
+        except SQLAlchemyError:
+            raise PersistenceUnavailableError(_OPERATION_ERROR) from None
+
+    def pr_closure_targets(
+        self,
+        pr_numbers: tuple[int, ...] | None,
+        after_task: str | None = None,
+        due_before: float | None = None,
+    ) -> tuple[PrClosureTarget, ...]:
+        """Read current PR bindings, including tasks no longer eligible for CI."""
+        try:
+            with self._read_session() as session:
+                query = (
+                    select(Task.task_id, CITask.pr_number, CITask.head_sha, Task.branch)
+                    .join(CITask, Task.task_id == CITask.task_id)
+                    .where(
+                        Task.status.in_(
+                            (
+                                WorkflowStatus.READY_IN_REVIEW,
+                                WorkflowStatus.IN_REVIEW,
+                                WorkflowStatus.CHANGES_REQUESTED,
+                                WorkflowStatus.APPROVED,
+                                WorkflowStatus.ESCALATED,
+                            )
+                        ),
+                        Task.current_head_sha == CITask.head_sha,
+                        Task.repository == REPOSITORY,
+                    )
+                    .order_by(Task.task_id)
+                    .limit(32)
+                )
+                if pr_numbers is not None:
+                    query = query.where(CITask.pr_number.in_(pr_numbers))
+                if after_task is not None:
+                    query = query.where(Task.task_id > after_task)
+                if due_before is not None:
+                    query = query.where(
+                        or_(
+                            CITask.pr_checked_at.is_(None),
+                            CITask.pr_checked_at <= due_before,
+                        )
+                    )
+                return tuple(PrClosureTarget(*row) for row in session.execute(query))
         except SQLAlchemyError:
             raise PersistenceUnavailableError(_OPERATION_ERROR) from None
 

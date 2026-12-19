@@ -97,7 +97,7 @@ def test_postgres_baseline_tables_and_version():
                 conn.execute(
                     sa.text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "pg02g_partial_dispatch_replay"
+                == "pg02h_pr_terminal_states"
             )
     finally:
         engine.dispose()
@@ -720,3 +720,33 @@ def test_partial_dispatch_replay_upgrade_and_downgrade():
             transaction.rollback()
     finally:
         engine.dispose()
+
+
+def test_pr_terminal_states_migration_matches_model_and_factory():
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    from agent_workflow.infrastructure.database.models import Task
+    from agent_workflow.infrastructure.database.session_factory import EXPECTED_REVISION
+
+    config = Config()
+    config.set_main_option(
+        "script_location", str(Path(__file__).resolve().parents[1] / "alembic")
+    )
+    graph = ScriptDirectory.from_config(config)
+    assert graph.get_current_head() == EXPECTED_REVISION == "pg02h_pr_terminal_states"
+    revision = graph.get_revision(EXPECTED_REVISION)
+    assert revision.down_revision == "pg02g_partial_dispatch_replay"
+    model_constraint = next(
+        constraint
+        for constraint in Task.__table__.constraints
+        if constraint.name == "task_status_set"
+    )
+    assert str(model_constraint.sqltext) == revision.module._CURRENT
+    assert (
+        "MERGED" in revision.module._CURRENT and "CANCELLED" in revision.module._CURRENT
+    )
+    assert (
+        "MERGED" not in revision.module._PREVIOUS
+        and "CANCELLED" not in revision.module._PREVIOUS
+    )

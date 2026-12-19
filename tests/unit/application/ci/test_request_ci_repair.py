@@ -197,6 +197,7 @@ def test_reconcile_ci_triggers_repair_when_failure_under_limit(repair_heads):
         CiTrackedTaskSnapshot("task-1", 21, HEAD, "BLOCKED", repair_heads),
     )
     reader.previous_failure.return_value = False
+    reader.pr_closure_targets.return_value = ()
     checks = _failed_checks_reader()
     recorder, acknowledger, leadership = Mock(), Mock(), Mock()
     leadership.acquired_scope.side_effect = lambda: contextmanager(lambda: (yield))()
@@ -237,6 +238,7 @@ def test_reconcile_ci_blocks_and_notifies_when_repair_limit_reached():
         CiTrackedTaskSnapshot("task-1", 21, HEAD, "BLOCKED", 2),
     )
     reader.previous_failure.return_value = False
+    reader.pr_closure_targets.return_value = ()
     checks = _failed_checks_reader()
     recorder, acknowledger, leadership = Mock(), Mock(), Mock()
     leadership.acquired_scope.side_effect = lambda: contextmanager(lambda: (yield))()
