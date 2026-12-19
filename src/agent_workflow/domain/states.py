@@ -30,6 +30,7 @@ class WorkflowStatus(StrEnum):
 class DispatchStatus(StrEnum):
     ACTIVE = "ACTIVE"
     BLOCKED = "BLOCKED"
+    PRE_PUBLISH_BLOCKED = "PRE_PUBLISH_BLOCKED"
     DONE = "DONE"
     ACKNOWLEDGED = "ACKNOWLEDGED"
 

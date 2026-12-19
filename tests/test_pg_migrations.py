@@ -97,7 +97,7 @@ def test_postgres_baseline_tables_and_version():
                 conn.execute(
                     sa.text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "pg02h_pr_terminal_states"
+                == "pg02i_pre_publish_blocked"
             )
     finally:
         engine.dispose()
@@ -727,15 +727,13 @@ def test_pr_terminal_states_migration_matches_model_and_factory():
     from alembic.script import ScriptDirectory
 
     from agent_workflow.infrastructure.database.models import Task
-    from agent_workflow.infrastructure.database.session_factory import EXPECTED_REVISION
 
     config = Config()
     config.set_main_option(
         "script_location", str(Path(__file__).resolve().parents[1] / "alembic")
     )
     graph = ScriptDirectory.from_config(config)
-    assert graph.get_current_head() == EXPECTED_REVISION == "pg02h_pr_terminal_states"
-    revision = graph.get_revision(EXPECTED_REVISION)
+    revision = graph.get_revision("pg02h_pr_terminal_states")
     assert revision.down_revision == "pg02g_partial_dispatch_replay"
     model_constraint = next(
         constraint
@@ -750,3 +748,29 @@ def test_pr_terminal_states_migration_matches_model_and_factory():
         "MERGED" not in revision.module._PREVIOUS
         and "CANCELLED" not in revision.module._PREVIOUS
     )
+
+
+def test_pre_publish_blocked_migration_matches_model_and_factory():
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    from agent_workflow.infrastructure.database.models import AgentDispatch
+    from agent_workflow.infrastructure.database.session_factory import EXPECTED_REVISION
+
+    config = Config()
+    config.set_main_option(
+        "script_location", str(Path(__file__).resolve().parents[1] / "alembic")
+    )
+    graph = ScriptDirectory.from_config(config)
+    assert graph.get_current_head() == EXPECTED_REVISION == "pg02i_pre_publish_blocked"
+    revision = graph.get_revision(EXPECTED_REVISION)
+    assert revision.down_revision == "pg02h_pr_terminal_states"
+    constraints = {
+        constraint.name: str(constraint.sqltext)
+        for constraint in AgentDispatch.__table__.constraints
+        if isinstance(constraint, sa.CheckConstraint) and constraint.name is not None
+    }
+    assert constraints["dispatch_status_set"] == revision.module._CURRENT_STATUS_SET
+    assert constraints["agent_slot_state"] == revision.module._CURRENT_SLOT_STATE
+    assert "PRE_PUBLISH_BLOCKED" in revision.module._CURRENT_STATUS_SET
+    assert "PRE_PUBLISH_BLOCKED" not in revision.module._PREVIOUS_STATUS_SET

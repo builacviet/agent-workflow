@@ -30,7 +30,7 @@ from agent_workflow.domain.states import (
         ),
         (
             DispatchStatus,
-            {"ACTIVE", "BLOCKED", "DONE", "ACKNOWLEDGED"},
+            {"ACTIVE", "BLOCKED", "PRE_PUBLISH_BLOCKED", "DONE", "ACKNOWLEDGED"},
         ),
         (CiVerdict, {"BLOCKED", "FAILURE", "SUCCESS"}),
     ],

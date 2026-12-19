@@ -65,7 +65,9 @@ class _FakeReopenRepo:
         now: float,
     ) -> int:
         self.reopened_calls.append((task_id, previous_status, reason, now))
-        return self.open_statuses.count("BLOCKED")
+        return sum(
+            1 for s in self.open_statuses if s in ("BLOCKED", "PRE_PUBLISH_BLOCKED")
+        )
 
     def get_task_statuses(self, task_ids: Sequence[str]) -> dict[str, WorkflowStatus]:
         return {
@@ -134,3 +136,30 @@ def test_reopen_blocked_task_fails_closed_on_invalid_input_and_state():
         uc.execute(ReopenBlockedTaskInput(task_id="SH-02B-6", reason="retry"))
     assert uow.committed is False
     assert uow.rolled_back is True
+
+
+def test_reopen_pre_publish_blocked_task_commits_and_returns_draft_summary():
+    uow = _FakeUoW()
+    repo = _FakeReopenRepo(
+        _record(WorkflowStatus.CHANGES_REQUESTED),
+        open_statuses=("PRE_PUBLISH_BLOCKED",),
+        dep_statuses={"DEP-1": WorkflowStatus.MERGED},
+    )
+    uc = ReopenBlockedTaskUseCase(uow, repo, clock=lambda: 600.0)
+
+    summary = uc.execute(
+        ReopenBlockedTaskInput(task_id="SH-02B-6", reason="retry after pre-publish")
+    )
+
+    assert uow.committed is True
+    assert uow.rolled_back is False
+    assert summary.status == WorkflowStatus.DRAFT
+    assert summary.updated_at == 600.0
+    assert repo.reopened_calls == [
+        (
+            "SH-02B-6",
+            WorkflowStatus.CHANGES_REQUESTED,
+            "retry after pre-publish",
+            600.0,
+        )
+    ]
