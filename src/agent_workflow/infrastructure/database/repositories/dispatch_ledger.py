@@ -12,7 +12,10 @@ from sqlalchemy import exists as sql_exists
 from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session, aliased
 
-from agent_workflow.application.dispatch.ports import DispatchClaim
+from agent_workflow.application.dispatch.ports import (
+    BlockedDispatchSummary,
+    DispatchClaim,
+)
 from agent_workflow.application.exceptions import (
     CorruptedPersistenceDataError,
     InvalidApplicationRequestError,
@@ -393,14 +396,24 @@ class PostgresDispatchLedger:
             session.flush()
             unit.commit()
 
-    def block(self, dispatch_id: str, detail: str | None = None) -> None:
+    def block(
+        self,
+        dispatch_id: str,
+        detail: str | None = None,
+        *,
+        pre_publish: bool = False,
+    ) -> None:
         with (
             self.factory.get_scoped_session() as session,
             SqlAlchemyUnitOfWork(session) as unit,
         ):
             row = self._locked(session, dispatch_id)
             if row is not None and row.slot == 1:
-                row.status = DispatchStatus.BLOCKED.value
+                if pre_publish:
+                    row.status = DispatchStatus.PRE_PUBLISH_BLOCKED.value
+                    row.slot = None
+                else:
+                    row.status = DispatchStatus.BLOCKED.value
                 cleaned = " ".join(detail.split()) if isinstance(detail, str) else ""
                 if _is_pre_launch_detail(row.detail):
                     if cleaned:
@@ -416,6 +429,61 @@ class PostgresDispatchLedger:
                 if session.is_modified(row):
                     session.flush()
                     unit.commit()
+
+    def list_blocked_dispatches(
+        self, task_ids: set[str] | None = None
+    ) -> tuple[BlockedDispatchSummary, ...]:
+        """Return unacknowledged BLOCKED / PRE_PUBLISH_BLOCKED dispatches without secrets."""
+        if task_ids is not None and not task_ids:
+            return ()
+        check_deadline()
+        with (
+            self.factory.get_scoped_session() as session,
+            session.begin() as transaction,
+        ):
+            try:
+                session.connection().execute(
+                    text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ ONLY")
+                )
+                transaction_options.set_workflow_query_timeout(session)
+                query = select(
+                    AgentDispatch.dispatch_id,
+                    AgentDispatch.task_id,
+                    AgentDispatch.status,
+                    AgentDispatch.slot,
+                ).where(
+                    AgentDispatch.role == self.role,
+                    AgentDispatch.phase == self.phase,
+                    AgentDispatch.status.in_(
+                        (
+                            DispatchStatus.BLOCKED.value,
+                            DispatchStatus.PRE_PUBLISH_BLOCKED.value,
+                        )
+                    ),
+                    AgentDispatch.task_id.is_not(None),
+                )
+                if task_ids is not None:
+                    query = query.where(AgentDispatch.task_id.in_(task_ids))
+                rows = session.execute(
+                    query.order_by(
+                        AgentDispatch.task_id.asc(),
+                        AgentDispatch.dispatch_id.asc(),
+                    ).limit(100)
+                ).all()
+                check_deadline()
+            finally:
+                if transaction.is_active:
+                    transaction.rollback()
+        check_deadline()
+        return tuple(
+            BlockedDispatchSummary(
+                dispatch_id=row.dispatch_id,
+                task_id=row.task_id,
+                status=row.status,
+                slot=row.slot,
+            )
+            for row in rows
+        )
 
     def acknowledge(self, dispatch_id: str) -> None:
         """Called only after operator reconciliation of external effects."""

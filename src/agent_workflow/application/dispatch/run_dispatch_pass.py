@@ -8,9 +8,11 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
 from agent_workflow.application.dispatch.ports import (
+    BlockedDispatchSummary,
     DispatchClaim,
     ICoderAssignmentReader,
     IDispatchLeadership,
@@ -32,6 +34,7 @@ from agent_workflow.application.task.use_cases.get_coder_assignment import (
 )
 from agent_workflow.budget import dispatch_budget
 from agent_workflow.domain.dispatch.policy import validate_dispatch_eligibility
+from agent_workflow.domain.states import DispatchStatus
 
 if TYPE_CHECKING:
     from agent_workflow.application.runtime.services.agent_execution import (
@@ -42,6 +45,16 @@ _P = ParamSpec("_P")
 _T = TypeVar("_T")
 
 logger = logging.getLogger(__name__)
+
+_PRE_PUBLISH_STAGES = frozenset({"preflight", "prepare", "code", "test"})
+
+
+@dataclass(frozen=True, slots=True)
+class DispatchBlockedNotice:
+    task_id: str
+    dispatch_id: str
+    status: str
+    slot_released: bool = False
 
 
 _SUMMARY_ALLOWED_EXCEPTIONS = (
@@ -94,11 +107,33 @@ def _format_block_detail(exc: BaseException) -> str | None:
         return None
 
 
+def _is_pre_publish_failure(exc: BaseException, *, worker_started: bool) -> bool:
+    if not isinstance(exc, Exception) or isinstance(
+        exc, DispatchCleanupUnconfirmedError
+    ):
+        return False
+    stage = getattr(exc, "dispatch_stage", "unknown")
+    if not worker_started:
+        return stage not in ("publish", "finalize")
+    return isinstance(stage, str) and stage in _PRE_PUBLISH_STAGES
+
+
 def _block_dispatch(
     dispatch: IDispatchRepository,
     dispatch_id: str,
     detail: str | None,
+    *,
+    pre_publish: bool = False,
 ) -> None:
+    if pre_publish:
+        try:
+            dispatch.block(dispatch_id, detail, pre_publish=True)
+            return
+        except TypeError as exc:
+            if "unexpected keyword argument" not in str(exc) and "takes" not in str(
+                exc
+            ):
+                raise
     try:
         dispatch.block(dispatch_id, detail)
     except TypeError as exc:
@@ -155,6 +190,7 @@ class RunDispatchPassUseCase:
             if claim is None:
                 return False
             context: DispatchAssignment | None = None
+            worker_started = False
             try:
                 with dispatch_budget(claim.deadline):
                     context = _fenced(
@@ -174,6 +210,7 @@ class RunDispatchPassUseCase:
                         raise RuntimeContractError(
                             "dispatch outside exact task allowlist"
                         )
+                    worker_started = True
                     execution = _fenced(
                         guard, self._agent_execution.execute, claim, context, guard
                     )
@@ -187,6 +224,9 @@ class RunDispatchPassUseCase:
                 # A lost owner leaves the active slot for operator reconciliation.
                 blocked = False
                 if leadership.is_held() is True:
+                    pre_publish = _is_pre_publish_failure(
+                        exc, worker_started=worker_started
+                    )
                     try:
                         detail = _format_block_detail(exc)
                     except BaseException:
@@ -197,8 +237,25 @@ class RunDispatchPassUseCase:
                         self._dispatch,
                         claim.dispatch_id,
                         detail,
+                        pre_publish=pre_publish,
                     )
                     blocked = True
+                    if isinstance(exc, Exception):
+                        status = (
+                            DispatchStatus.PRE_PUBLISH_BLOCKED.value
+                            if pre_publish
+                            else DispatchStatus.BLOCKED.value
+                        )
+                        setattr(
+                            exc,
+                            "dispatch_blocked_notice",
+                            DispatchBlockedNotice(
+                                task_id=claim.task_id,
+                                dispatch_id=claim.dispatch_id,
+                                status=status,
+                                slot_released=pre_publish,
+                            ),
+                        )
                 if (
                     blocked
                     and isinstance(exc, Exception)
@@ -222,6 +279,15 @@ class RunDispatchPassUseCase:
             return True
         finally:
             leadership.release()
+
+    def list_blocked_dispatches(
+        self, task_ids: set[str] | None = None
+    ) -> tuple[BlockedDispatchSummary, ...]:
+        list_fn = getattr(self._dispatch, "list_blocked_dispatches", None)
+        if not callable(list_fn):
+            return ()
+        items = list_fn(task_ids)
+        return tuple(items) if isinstance(items, (tuple, list)) else ()
 
     def _notify_blocked(
         self,

@@ -9,8 +9,8 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Callable, Mapping
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager
 from typing import NoReturn
 
 from agent_workflow.app_config import (
@@ -22,6 +22,11 @@ from agent_workflow.application.controller.run_watch_loop import (
     RunControllerWatchUseCase,
     WatchLoopConfig,
     WatchLoopSummary,
+)
+from agent_workflow.application.dispatch.ports import BlockedDispatchSummary
+from agent_workflow.application.dispatch.run_dispatch_pass import (
+    DispatchBlockedNotice,
+    RunDispatchPassUseCase,
 )
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
 from agent_workflow.interfaces.cli import (
@@ -71,6 +76,24 @@ def _validate_watch_settings(
         raise InvalidApplicationRequestError("invalid dispatch timeout")
 
 
+def _log_blocked_warning(
+    *,
+    task_id: str,
+    dispatch_id: str,
+    status: str,
+    slot_released: bool,
+) -> None:
+    _LOGGER.warning(
+        "BLOCKED task=%s dispatch=%s status=%s: %s",
+        task_id,
+        dispatch_id,
+        status,
+        "slot released; task remains blocked until reopened"
+        if slot_released
+        else "slot retained; operator reconciliation required",
+    )
+
+
 def run_watch_loop(
     *,
     ci_config: ResolvedControllerSettings,
@@ -103,9 +126,67 @@ def run_watch_loop(
         return result.reviewed
 
     def dispatch_tick() -> bool:
-        result = dispatch_controller.run_dispatch_pass(
-            dispatch_config, compose=compose_dispatch
-        )
+        blocked_items: tuple[BlockedDispatchSummary, ...] = ()
+        warned_dispatch_ids: set[str] = set()
+
+        @contextmanager
+        def observing_compose(
+            cfg: ResolvedControllerSettings,
+        ) -> Iterator[RunDispatchPassUseCase]:
+            nonlocal blocked_items
+            with compose_dispatch(cfg) as use_case:
+                try:
+                    yield use_case
+                finally:
+                    list_blocked = getattr(use_case, "list_blocked_dispatches", None)
+                    if callable(list_blocked):
+                        task_ids = (
+                            set(cfg.worker.tasks)
+                            if cfg.worker is not None and cfg.worker.tasks
+                            else None
+                        )
+                        try:
+                            found = list_blocked(task_ids)
+                            if isinstance(found, (tuple, list)):
+                                blocked_items = tuple(
+                                    item
+                                    for item in found
+                                    if isinstance(item, BlockedDispatchSummary)
+                                )
+                        except Exception as list_exc:
+                            _LOGGER.warning(
+                                "Failed to query blocked dispatches (%s)",
+                                type(list_exc).__name__,
+                            )
+
+        def emit_blocked_items() -> None:
+            for item in blocked_items:
+                if item.dispatch_id not in warned_dispatch_ids:
+                    warned_dispatch_ids.add(item.dispatch_id)
+                    _log_blocked_warning(
+                        task_id=item.task_id,
+                        dispatch_id=item.dispatch_id,
+                        status=item.status,
+                        slot_released=item.slot is None,
+                    )
+
+        try:
+            result = dispatch_controller.run_dispatch_pass(
+                dispatch_config, compose=observing_compose
+            )
+        except Exception as exc:
+            notice = getattr(exc, "dispatch_blocked_notice", None)
+            if isinstance(notice, DispatchBlockedNotice):
+                warned_dispatch_ids.add(notice.dispatch_id)
+                _log_blocked_warning(
+                    task_id=notice.task_id,
+                    dispatch_id=notice.dispatch_id,
+                    status=notice.status,
+                    slot_released=notice.slot_released,
+                )
+            emit_blocked_items()
+            raise
+        emit_blocked_items()
         return result.worker_completed
 
     use_case = RunControllerWatchUseCase(

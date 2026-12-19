@@ -6,7 +6,10 @@ import pytest
 
 from agent_workflow import budget
 from agent_workflow.application.dispatch.ports import DispatchClaim
-from agent_workflow.application.dispatch.run_dispatch_pass import RunDispatchPassUseCase
+from agent_workflow.application.dispatch.run_dispatch_pass import (
+    DispatchBlockedNotice,
+    RunDispatchPassUseCase,
+)
 from agent_workflow.application.exceptions import (
     DispatchCleanupUnconfirmedError,
     RuntimeContractError,
@@ -112,6 +115,7 @@ def test_dynamic_db_mode_blocks_mismatched_assignment_task_id(ports):
     ports.dispatch.block.assert_called_once_with(
         "pass",
         "stage=unknown error=RuntimeContractError: dispatch outside exact task allowlist",
+        pre_publish=True,
     )
 
 
@@ -136,6 +140,7 @@ def test_stale_assignment_blocks_without_worker_or_cleanup(ports, field, value):
     ports.dispatch.block.assert_called_once_with(
         "pass",
         "stage=unknown error=BusinessRuleError",
+        pre_publish=True,
     )
     ports.leadership.release.assert_called_once()
 
@@ -167,6 +172,7 @@ def test_ineligible_task_blocks_before_worker_callback(
     ports.dispatch.block.assert_called_once_with(
         "pass",
         "stage=unknown error=RuntimeContractError: dispatch outside exact task allowlist",
+        pre_publish=True,
     )
     ports.leadership.release.assert_called_once()
 
@@ -186,6 +192,7 @@ def test_expired_claim_stops_before_assignment_and_releases_budget(ports):
     ports.dispatch.block.assert_called_once_with(
         "pass",
         "stage=unknown error=TimeoutError",
+        pre_publish=True,
     )
     ports.leadership.release.assert_called_once()
     assert operation_timeout(10.0) == 10.0
@@ -376,4 +383,72 @@ def test_block_falls_back_for_legacy_single_arg_dispatch_double(ports):
         use_case(ports).execute({"T"})
 
     assert blocked_ids == ["pass"]
+    ports.leadership.release.assert_called_once()
+
+
+@pytest.mark.parametrize("stage", ["preflight", "prepare", "code", "test"])
+def test_pre_publish_worker_failure_marks_pre_publish_blocked(ports, stage):
+    failure = RuntimeExecutionError("worker failed")
+    failure.dispatch_stage = stage
+    ports.agent_execution.execute.side_effect = failure
+
+    with pytest.raises(RuntimeExecutionError) as raised:
+        use_case(ports).execute({"T"})
+
+    assert raised.value is failure
+    assert failure.dispatch_blocked_notice == DispatchBlockedNotice(
+        task_id="T",
+        dispatch_id="pass",
+        status="PRE_PUBLISH_BLOCKED",
+        slot_released=True,
+    )
+    ports.dispatch.block.assert_called_once_with(
+        "pass",
+        f"stage={stage} error=RuntimeExecutionError: worker failed",
+        pre_publish=True,
+    )
+    ports.dispatch.finish.assert_not_called()
+    ports.leadership.release.assert_called_once()
+
+
+def test_pre_launch_assignment_failure_marks_pre_publish_blocked(ports):
+    ports.assignment.get_coder_assignment.side_effect = BusinessRuleError("stale")
+
+    with pytest.raises(BusinessRuleError) as raised:
+        use_case(ports).execute({"T"})
+
+    assert raised.value.dispatch_blocked_notice == DispatchBlockedNotice(
+        task_id="T",
+        dispatch_id="pass",
+        status="PRE_PUBLISH_BLOCKED",
+        slot_released=True,
+    )
+    ports.agent_execution.execute.assert_not_called()
+    ports.dispatch.block.assert_called_once_with(
+        "pass", "stage=unknown error=BusinessRuleError", pre_publish=True
+    )
+    ports.leadership.release.assert_called_once()
+
+
+@pytest.mark.parametrize("stage", ["publish", "finalize", "unknown", "invalid"])
+def test_publish_or_ambiguous_failure_retains_blocked_slot(ports, stage):
+    failure = RuntimeExecutionError("worker failed")
+    failure.dispatch_stage = stage
+    ports.agent_execution.execute.side_effect = failure
+
+    with pytest.raises(RuntimeExecutionError) as raised:
+        use_case(ports).execute({"T"})
+
+    assert raised.value is failure
+    expected_stage = stage if stage in ("publish", "finalize") else "unknown"
+    assert failure.dispatch_blocked_notice == DispatchBlockedNotice(
+        task_id="T",
+        dispatch_id="pass",
+        status="BLOCKED",
+        slot_released=False,
+    )
+    ports.dispatch.block.assert_called_once_with(
+        "pass",
+        f"stage={expected_stage} error=RuntimeExecutionError: worker failed",
+    )
     ports.leadership.release.assert_called_once()

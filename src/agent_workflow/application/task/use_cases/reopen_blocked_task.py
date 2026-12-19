@@ -16,7 +16,7 @@ from agent_workflow.application.task.backlog_dtos import (
 from agent_workflow.application.task.backlog_dtos import TaskSummary
 from agent_workflow.application.task.backlog_ports import ITaskReopenRepository
 from agent_workflow.domain.exceptions import BusinessRuleError
-from agent_workflow.domain.states import WorkflowStatus
+from agent_workflow.domain.states import DispatchStatus, WorkflowStatus
 from agent_workflow.domain.task.backlog import validate_nonblank_str
 
 _MAX_REASON_LENGTH = 500
@@ -71,9 +71,16 @@ class ReopenBlockedTaskUseCase:
                 )
 
             open_statuses = self._repository.lock_open_dispatch_statuses(task_id)
-            if "ACTIVE" in open_statuses:
+            if DispatchStatus.ACTIVE.value in open_statuses:
                 raise BusinessRuleError("cannot reopen task with an ACTIVE dispatch")
-            if "BLOCKED" not in open_statuses:
+            if not any(
+                status
+                in (
+                    DispatchStatus.BLOCKED.value,
+                    DispatchStatus.PRE_PUBLISH_BLOCKED.value,
+                )
+                for status in open_statuses
+            ):
                 raise BusinessRuleError("task has no BLOCKED dispatch to reopen")
 
             now = self._clock()

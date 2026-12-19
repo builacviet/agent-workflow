@@ -10,6 +10,14 @@ from agent_workflow.domain.dispatch.identity import DispatchIdentity
 
 
 @dataclass(frozen=True, slots=True)
+class BlockedDispatchSummary:
+    dispatch_id: str
+    task_id: str
+    status: str
+    slot: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class DispatchClaim:
     dispatch_id: str
     task_id: str
@@ -51,7 +59,13 @@ class IDispatchRepository(Protocol):
 
     def finish(self, dispatch_id: str, sha: str) -> None: ...
 
-    def block(self, dispatch_id: str, detail: str | None = None) -> None: ...
+    def block(
+        self,
+        dispatch_id: str,
+        detail: str | None = None,
+        *,
+        pre_publish: bool = False,
+    ) -> None: ...
 
 
 class ICoderAssignmentReader(Protocol[_Assignment]):

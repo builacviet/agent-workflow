@@ -16,6 +16,8 @@ from agent_workflow.app_config import (
     WorkerTaskSettings,
 )
 from agent_workflow.application.controller.run_watch_loop import WatchLoopConfig
+from agent_workflow.application.dispatch.ports import BlockedDispatchSummary
+from agent_workflow.application.dispatch.run_dispatch_pass import DispatchBlockedNotice
 from agent_workflow.application.review.use_cases.run_review_pass import (
     RunReviewPassOutput,
 )
@@ -141,6 +143,91 @@ def test_watch_loop_opens_and_closes_each_step_scope_independently():
         "enter:dispatch",
         "exit:dispatch",
     ]
+
+
+@pytest.mark.parametrize(
+    ("status", "released", "expected_text"),
+    [
+        ("PRE_PUBLISH_BLOCKED", True, "slot released"),
+        ("BLOCKED", False, "slot retained"),
+    ],
+)
+def test_watch_warns_when_dispatch_blocks_and_continues(
+    status, released, expected_text, caplog
+):
+    error = RuntimeError("worker failed")
+    error.dispatch_blocked_notice = DispatchBlockedNotice(
+        task_id="T-1",
+        dispatch_id="dispatch-1",
+        status=status,
+        slot_released=released,
+    )
+    dispatch = Mock()
+    dispatch.execute.side_effect = [error, True]
+    dispatch.list_blocked_dispatches.return_value = ()
+    ci = Mock()
+    ci.execute.return_value = ()
+    review = Mock()
+    review.execute.return_value = RunReviewPassOutput(reviewed=False)
+
+    summary = watch_controller.run_watch_loop(
+        ci_config=_resolved_settings(with_worker=False),
+        dispatch_config=_resolved_settings(with_worker=True),
+        watch_config=WatchLoopConfig(max_ticks=2),
+        compose_ci=lambda _: nullcontext(ci),
+        compose_review=lambda _: nullcontext(review),
+        compose_dispatch=lambda _: nullcontext(dispatch),
+        sleep=lambda _: None,
+    )
+
+    assert summary.ticks_completed == 2
+    assert not summary.ticks[0].dispatched
+    assert summary.ticks[1].dispatched
+    assert f"BLOCKED task=T-1 dispatch=dispatch-1 status={status}" in caplog.text
+    assert expected_text in caplog.text
+
+
+def test_watch_warns_on_existing_blocked_dispatches_without_secrets(caplog):
+    dispatch = Mock()
+    dispatch.execute.return_value = False
+    dispatch.list_blocked_dispatches.return_value = (
+        BlockedDispatchSummary(
+            dispatch_id="disp-pre",
+            task_id="T-PRE",
+            status="PRE_PUBLISH_BLOCKED",
+            slot=None,
+        ),
+        BlockedDispatchSummary(
+            dispatch_id="disp-blk",
+            task_id="T-BLK",
+            status="BLOCKED",
+            slot=1,
+        ),
+    )
+    ci = Mock()
+    ci.execute.return_value = ()
+    review = Mock()
+    review.execute.return_value = RunReviewPassOutput(reviewed=False)
+
+    summary = watch_controller.run_watch_loop(
+        ci_config=_resolved_settings(with_worker=False),
+        dispatch_config=_resolved_settings(with_worker=True),
+        watch_config=WatchLoopConfig(max_ticks=1),
+        compose_ci=lambda _: nullcontext(ci),
+        compose_review=lambda _: nullcontext(review),
+        compose_dispatch=lambda _: nullcontext(dispatch),
+        sleep=lambda _: None,
+    )
+
+    assert summary.ticks_completed == 1
+    assert (
+        "BLOCKED task=T-PRE dispatch=disp-pre status=PRE_PUBLISH_BLOCKED: slot released"
+        in caplog.text
+    )
+    assert (
+        "BLOCKED task=T-BLK dispatch=disp-blk status=BLOCKED: slot retained"
+        in caplog.text
+    )
 
 
 def test_controller_cli_watch_routes_and_rejects_invalid_flags(monkeypatch, tmp_path):

@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from agent_workflow.application.exceptions import CorruptedPersistenceDataError
 from agent_workflow.application.task.backlog_dtos import TaskBacklogRecord
 from agent_workflow.domain.exceptions import BusinessRuleError
-from agent_workflow.domain.states import WorkflowStatus
+from agent_workflow.domain.states import DispatchStatus, WorkflowStatus
 from agent_workflow.domain.task.backlog import validate_phase_assignments
 from agent_workflow.infrastructure.database.lock_keys import (
     WORKFLOW_LOCK_NAMESPACE,
@@ -262,7 +262,13 @@ class PostgresTaskBacklogRepository:
                 select(AgentDispatch.status)
                 .where(
                     AgentDispatch.task_id == task_id,
-                    AgentDispatch.status.in_(("ACTIVE", "BLOCKED")),
+                    AgentDispatch.status.in_(
+                        (
+                            DispatchStatus.ACTIVE.value,
+                            DispatchStatus.BLOCKED.value,
+                            DispatchStatus.PRE_PUBLISH_BLOCKED.value,
+                        )
+                    ),
                 )
                 .with_for_update()
             )
@@ -279,9 +285,14 @@ class PostgresTaskBacklogRepository:
             update(AgentDispatch)
             .where(
                 AgentDispatch.task_id == task_id,
-                AgentDispatch.status == "BLOCKED",
+                AgentDispatch.status.in_(
+                    (
+                        DispatchStatus.BLOCKED.value,
+                        DispatchStatus.PRE_PUBLISH_BLOCKED.value,
+                    )
+                ),
             )
-            .values(status="ACKNOWLEDGED", slot=None)
+            .values(status=DispatchStatus.ACKNOWLEDGED.value, slot=None)
         )
         self._session.execute(
             update(Task)

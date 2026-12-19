@@ -239,11 +239,11 @@ class AgentDispatch(Base):
         ),
         CheckConstraint("slot = 1", name="dispatch_slot_one"),
         CheckConstraint(
-            "status IN ('ACTIVE','BLOCKED','DONE','ACKNOWLEDGED')",
+            "status IN ('ACTIVE','BLOCKED','PRE_PUBLISH_BLOCKED','DONE','ACKNOWLEDGED')",
             name="dispatch_status_set",
         ),
         CheckConstraint(
-            "(status IN ('ACTIVE','BLOCKED') AND slot IS NOT NULL AND slot = 1) OR (status IN ('DONE','ACKNOWLEDGED') AND slot IS NULL)",
+            "(status IN ('ACTIVE','BLOCKED') AND slot IS NOT NULL AND slot = 1) OR (status IN ('DONE','ACKNOWLEDGED','PRE_PUBLISH_BLOCKED') AND slot IS NULL)",
             name="agent_slot_state",
         ),
         CheckConstraint(
