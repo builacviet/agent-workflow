@@ -20,7 +20,14 @@ from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.backlog import validate_nonblank_str
 
 _MAX_REASON_LENGTH = 500
-_TERMINAL_STATUSES = frozenset((WorkflowStatus.APPROVED, WorkflowStatus.ESCALATED))
+_TERMINAL_STATUSES = frozenset(
+    (
+        WorkflowStatus.APPROVED,
+        WorkflowStatus.ESCALATED,
+        WorkflowStatus.MERGED,
+        WorkflowStatus.CANCELLED,
+    )
+)
 
 
 def _sanitize_reason(reason: str) -> str:
@@ -87,7 +94,7 @@ class ReopenBlockedTaskUseCase:
             self._uow.commit()
 
         dependencies_met = all(
-            dep_statuses.get(dep_id) == WorkflowStatus.APPROVED
+            dep_statuses.get(dep_id) == WorkflowStatus.MERGED
             for dep_id in existing.depends_on
         )
         return TaskSummary(

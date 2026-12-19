@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Mapping
 
 from agent_workflow.application.ci.dtos import CiRequest
 from agent_workflow.application.ci.failure_summary import (
@@ -23,13 +25,15 @@ from agent_workflow.application.ci.use_cases.request_ci_repair import (
     MAX_CI_REPAIR_ROUNDS,
     RequestCiRepairUseCase,
 )
-from agent_workflow.application.ci.verification import verify_ci
+from agent_workflow.application.ci.verification import _head, verify_ci
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
 from agent_workflow.application.notifications import IOwnerNotifier, OwnerNotification
-from agent_workflow.domain.ci_evidence import CiEvidence
+from agent_workflow.domain.ci_evidence import CiEvidence, PrClosureTarget
+from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.workflow_identity import REPOSITORY
 
 _LOGGER = logging.getLogger(__name__)
+_PR_RECONCILIATION_INTERVAL_SECONDS = 60
 
 
 class ReconcileCiUseCase:
@@ -143,17 +147,73 @@ class ReconcileCiUseCase:
             observed.append(evidence)
         return tuple(observed)
 
+    def _observe_pr_closure(self, target: PrClosureTarget) -> bool:
+        """Return True only when current GitHub state was safely reconciled."""
+        try:
+            pr = self.checks.get_pull_request(REPOSITORY, target.pr_number)
+            head = _head(pr, REPOSITORY, target.pr_number)
+            if (
+                head is None
+                or type(pr.get("number")) is not int
+                or type(pr.get("merged")) is not bool
+            ):
+                return False
+            is_open = pr.get("state") == "open" and not pr["merged"]
+            if not is_open and (pr.get("state") != "closed" or head != target.head_sha):
+                return False
+            base, source = pr["base"], pr["head"]
+            source_repo = source.get("repo")
+            if not is_open and (
+                base.get("ref") != "main"
+                or source.get("ref") != target.branch
+                or not isinstance(source_repo, Mapping)
+                or source_repo.get("full_name") != REPOSITORY
+            ):
+                return False
+        except PermissionError:
+            raise
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return False
+        status = WorkflowStatus.MERGED if pr["merged"] else WorkflowStatus.CANCELLED
+        self.leadership.require_owner()
+        recorded = (
+            self.recorder.record_pr_open(target)
+            if is_open
+            else self.recorder.record_pr_closure(target, status)
+        )
+        self.leadership.require_owner()
+        return recorded
+
+    def _reconcile_pr_closures(
+        self, pr_numbers: tuple[int, ...] | None, due_before: float | None = None
+    ) -> bool:
+        """Scan current bindings in bounded keyset pages; retry uncertain reads."""
+        after_task = None
+        complete = True
+        while True:
+            targets = self.reader.pr_closure_targets(pr_numbers, after_task, due_before)
+            for target in targets:
+                if not self._observe_pr_closure(target):
+                    complete = False
+            if len(targets) < 32:
+                return complete
+            after_task = targets[-1].task_id
+
+    def _acknowledge(self, delivery_id: str) -> None:
+        self.leadership.require_owner()
+        self.acknowledger.execute(delivery_id)
+        self.leadership.require_owner()
+
     def execute(self, *, startup: bool = False) -> tuple[CiEvidence, ...]:
         """Reconcile all pending notifications once, not once per webhook row.
 
         An unavailable GitHub API leaves events pending for future retries.
         Startup can recheck tracked work even after a crash before inbox wake.
-        No periodic GitHub polling is used when the inbox is empty.
+        A periodic PR-only scan recovers missed closure events during watch.
+        An incomplete scan is retried until its API reads resolve.
         """
         with self.leadership.acquired_scope():
             notifications = self.reader.pending_events()
-            if not notifications and not startup:
-                return ()
             for event in notifications:
                 if (
                     event.repository != REPOSITORY
@@ -161,20 +221,40 @@ class ReconcileCiUseCase:
                     or (event.event, event.action)
                     not in {
                         ("pull_request", "synchronize"),
+                        ("pull_request", "closed"),
                         ("workflow_run", "completed"),
                     }
                 ):
                     raise InvalidApplicationRequestError(
                         "CI inbox has incompatible notification"
                     )
+            closed = [event for event in notifications if event.action == "closed"]
+            ci_events = [event for event in notifications if event.action != "closed"]
+            settled_prs = {}
+            for event in closed:
+                if event.subject_id not in settled_prs:
+                    settled_prs[event.subject_id] = self._reconcile_pr_closures(
+                        (event.subject_id,)
+                    )
+                if settled_prs[event.subject_id]:
+                    self._acknowledge(event.delivery_id)
+            # A fresh composition on each unified-watch tick shares durable cadence.
+            # Targeted close events take priority; the next tick scans other bindings.
+            if not closed:
+                due_before = (
+                    None
+                    if startup
+                    else time.time() - _PR_RECONCILIATION_INTERVAL_SECONDS
+                )
+                self._reconcile_pr_closures(None, due_before)
+            if not startup and not ci_events:
+                return ()
             observations = self.observe_all()
             # BLOCKED means CI evidence is not terminal, even when GitHub was
             # reachable. Keep the signed wake-up until a fresh observation decides
             # SUCCESS or FAILURE; checks may appear after the webhook arrives.
             if any(e.verdict == "BLOCKED" for e in observations):
                 return observations
-            for notification in notifications:
-                self.leadership.require_owner()
-                self.acknowledger.execute(notification.delivery_id)
-                self.leadership.require_owner()
+            for notification in ci_events:
+                self._acknowledge(notification.delivery_id)
             return observations

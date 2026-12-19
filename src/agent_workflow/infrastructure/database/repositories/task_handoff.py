@@ -140,6 +140,7 @@ class PostgresHandoffRepository:
                 head_sha=new_head,
                 verdict=CiVerdict.BLOCKED,
                 repair_heads=CITask.repair_heads + 1,
+                pr_checked_at=None,
             )
             .returning(CITask.task_id)
         ).scalar_one_or_none()

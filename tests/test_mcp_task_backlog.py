@@ -204,11 +204,20 @@ def test_orm_backlog_lifecycle_ordering_filters_and_dependencies_met():
         assert [t.task_id for t in children] == ["CHILD-1", "CHILD-2"]
         assert children[0].dependencies_met is False
 
-        # Approve PARENT-1 -> CHILD-1 dependencies_met becomes True
+        for state in (WorkflowStatus.APPROVED, WorkflowStatus.CANCELLED):
+            with uow:
+                parent_row = session.get(Task, "PARENT-1")
+                parent_row.status = state.value
+                uow.commit()
+            assert not list_uc.execute(ListTasksInput(parent_task_id="PARENT-1"))[
+                0
+            ].dependencies_met
+
+        # Merge PARENT-1 -> CHILD-1 dependencies_met becomes True
         with uow:
             parent_row = session.get(Task, "PARENT-1")
             assert parent_row is not None
-            parent_row.status = WorkflowStatus.APPROVED.value
+            parent_row.status = WorkflowStatus.MERGED.value
             uow.commit()
 
         children_after = list_uc.execute(ListTasksInput(parent_task_id="PARENT-1"))

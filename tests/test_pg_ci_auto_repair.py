@@ -215,6 +215,7 @@ def test_ci_failure_auto_repair_then_pass_and_limit_through_ci_controller():
         CiTrackedTaskSnapshot("AUTO-02", 42, HEAD_1, "BLOCKED", 0),
     )
     reader.previous_failure.return_value = False
+    reader.pr_closure_targets.return_value = ()
 
     def record_evidence(ev):
         with session.begin():

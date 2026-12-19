@@ -300,3 +300,35 @@ def test_claim_keeps_identity_binding_check_on_acknowledged_history(ledger_env):
         RuntimeAdmissionError, match="dispatch identity conflicts with task history"
     ):
         ledger.claim({"T-REPLAY"}, 60)
+
+
+@pytest.mark.parametrize(
+    ("status", "eligible"),
+    [("APPROVED", False), ("CANCELLED", False), ("MERGED", True)],
+)
+def test_dependency_gate_requires_merged_task(ledger_env, status, eligible):
+    ledger, engine = ledger_env
+    with Session(engine) as session:
+        session.add(
+            Task(
+                task_id="DEP",
+                metadata_text="{}",
+                repository=REPOSITORY,
+                branch="codex/dep",
+                base_sha=BASE_SHA,
+                requested_effort="high",
+                require_verified_effort=1,
+                status=status,
+                current_head_sha=RESULT_SHA,
+                created_at=1.0,
+                updated_at=1.0,
+            )
+        )
+        session.execute(
+            text(
+                "INSERT INTO task_dependencies (task_id, depends_on_task_id) VALUES (:task, :dep)"
+            ),
+            {"task": "T-REPLAY", "dep": "DEP"},
+        )
+        session.commit()
+    assert (ledger.claim({"T-REPLAY"}, 60) is not None) is eligible

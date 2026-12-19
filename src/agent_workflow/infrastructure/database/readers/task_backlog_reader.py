@@ -102,7 +102,7 @@ class PostgresTaskBacklogReader:
             )
             depends_on = tuple(deps_by_task.get(row.task_id, ()))
             dependencies_met = all(
-                dep_statuses.get(dep_id) == WorkflowStatus.APPROVED
+                dep_statuses.get(dep_id) == WorkflowStatus.MERGED
                 for dep_id in depends_on
             )
             summaries.append(

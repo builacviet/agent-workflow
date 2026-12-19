@@ -196,7 +196,7 @@ def _seed_dispatch(
 
 def test_reopen_blocked_task_atomically_releases_slot_transitions_draft_and_logs_event():
     with _sqlite_session() as session:
-        _seed_task(session, task_id="DEP-1", status=WorkflowStatus.APPROVED)
+        _seed_task(session, task_id="DEP-1", status=WorkflowStatus.MERGED)
         _seed_task(
             session,
             task_id="SH-02B-6",
@@ -290,7 +290,12 @@ def test_reopen_blocked_task_rejects_invalid_inputs_and_states():
             )
 
         # Already APPROVED or ESCALATED.
-        for terminal in (WorkflowStatus.APPROVED, WorkflowStatus.ESCALATED):
+        for terminal in (
+            WorkflowStatus.APPROVED,
+            WorkflowStatus.ESCALATED,
+            WorkflowStatus.MERGED,
+            WorkflowStatus.CANCELLED,
+        ):
             tid = f"TERM-{terminal.value}"
             _seed_task(session, task_id=tid, status=terminal)
             with pytest.raises(BusinessRuleError, match=terminal.value):

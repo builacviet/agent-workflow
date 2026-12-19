@@ -154,7 +154,7 @@ def test_claim_sql_dynamic_mode_filters_dependencies_statuses_and_orders(monkeyp
     assert "DRAFT" not in select_stmt
     assert "NOT (EXISTS (" in select_stmt
     assert "task_dependencies" in select_stmt
-    assert "!= 'APPROVED'" in select_stmt
+    assert "!= 'MERGED'" in select_stmt
     assert (
         "ORDER BY tasks.priority ASC, tasks.created_at ASC, tasks.task_id ASC FOR UPDATE"
         in select_stmt
