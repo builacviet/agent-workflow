@@ -172,7 +172,7 @@ def test_r04_unsupported_capability(registry, request_spec):
         ("dev", "test"),
         ("dev", "publish"),
         ("qc", "code"),
-        ("tl-reviewer", "code"),
+        ("reviewer", "code"),
     ],
 )
 def test_r05_role_and_phase_preserved(registry, request_spec, role, phase):

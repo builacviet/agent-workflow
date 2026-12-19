@@ -76,7 +76,6 @@ def _agent(
 ) -> AgentSettings:
     return AgentSettings(
         id=agent_id,
-        identity_ref="worker-app",
         runtime="codex",
         provider=provider,
         model=model,

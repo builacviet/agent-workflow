@@ -205,9 +205,9 @@ class AppConfig(BaseModel):
         self,
         environ: Mapping[str, str] | None = None,
     ) -> TechLeadGitHubConfig | None:
-        """Resolve opt-in Tech Lead GitHub App settings from identities.techlead."""
+        """Resolve opt-in Reviewer GitHub App settings from identities.reviewer."""
         identity = next(
-            (item for item in self.identities if item.id == "techlead"), None
+            (item for item in self.identities if item.id == "reviewer"), None
         )
         if identity is None:
             return None

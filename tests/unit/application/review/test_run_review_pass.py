@@ -747,27 +747,27 @@ def test_load_optional_github_publisher_prefers_identities_techlead_and_falls_ba
         ),
         identities=(
             IdentitySettings(
-                id="techlead",
+                id="reviewer",
                 app_id=1003,
                 installation_id=2003,
-                app_slug="example-techlead",
+                app_slug="example-reviewer",
                 bot_id=3003,
-                credential="techlead-key",
+                credential="reviewer-key",
                 access="review",
             ),
         ),
         credentials=(
             CredentialSettings(
-                id="techlead-key",
+                id="reviewer-key",
                 kind="github-app",
-                env="WFC_TECHLEAD_KEY_FILE",
+                env="WFC_REVIEWER_KEY_FILE",
             ),
         ),
     )
 
-    # Configured via identities.techlead + WFC_TECHLEAD_KEY_FILE.
+    # Configured via identities.reviewer + WFC_REVIEWER_KEY_FILE.
     publisher = review_deps._load_optional_github_publisher(
-        {"WFC_TECHLEAD_KEY_FILE": str(pem_file)},
+        {"WFC_REVIEWER_KEY_FILE": str(pem_file)},
         app_config=cfg_with_tl,
     )
     assert isinstance(publisher, TrustedGitHubReviewPublisher)
@@ -775,13 +775,13 @@ def test_load_optional_github_publisher_prefers_identities_techlead_and_falls_ba
     assert publisher._config.bot_id == 3003
     assert publisher._config.key_file == pem_file
 
-    # Opt-in disabled when WFC_TECHLEAD_KEY_FILE is unset/blank.
+    # Opt-in disabled when WFC_REVIEWER_KEY_FILE is unset/blank.
     assert (
         review_deps._load_optional_github_publisher({}, app_config=cfg_with_tl) is None
     )
     assert (
         review_deps._load_optional_github_publisher(
-            {"WFC_TECHLEAD_KEY_FILE": ""}, app_config=cfg_with_tl
+            {"WFC_REVIEWER_KEY_FILE": ""}, app_config=cfg_with_tl
         )
         is None
     )
@@ -791,11 +791,11 @@ def test_load_optional_github_publisher_prefers_identities_techlead_and_falls_ba
         ValueError, match="Tech Lead GitHub connection disabled or invalid"
     ):
         review_deps._load_optional_github_publisher(
-            {"WFC_TECHLEAD_KEY_FILE": "relative.pem"},
+            {"WFC_REVIEWER_KEY_FILE": "relative.pem"},
             app_config=cfg_with_tl,
         )
 
-    # Fallback to legacy TECHLEAD_GITHUB_* when identities.techlead is absent.
+    # Fallback to legacy TECHLEAD_GITHUB_* when identities.reviewer is absent.
     cfg_without_tl = AppConfig(
         pg_runtime_dsn="postgresql+psycopg://user:pass@127.0.0.1/workflow_ci",
         system=SystemSettings(

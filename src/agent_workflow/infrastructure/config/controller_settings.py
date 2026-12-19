@@ -183,7 +183,6 @@ class CredentialSettings(Settings):
 
 class AgentSettings(Settings):
     id: Name
-    identity_ref: Name
     runtime: Name
     provider: Name
     model: Text | None = None
@@ -393,12 +392,12 @@ def validate_references(
         or credential_map[worker.credential].kind != "github-app"
     ):
         raise ValueError("separate Worker identity required")
-    if (techlead := identity_map.get("techlead")) is not None:
+    if (reviewer := identity_map.get("reviewer")) is not None:
         if (
-            techlead.access != "review"
-            or credential_map[techlead.credential].kind != "github-app"
+            reviewer.access != "review"
+            or credential_map[reviewer.credential].kind != "github-app"
         ):
-            raise ValueError("review Tech Lead identity required")
+            raise ValueError("review Reviewer identity required")
     for declared_role in roles:
         if declared_role.resolved_agent not in agent_map:
             raise ValueError("unknown role agent reference")
@@ -406,8 +405,6 @@ def validate_references(
     agent = agent_map[role.resolved_agent]
     if not agent.enabled:
         raise ValueError("selected agent is disabled")
-    if agent.identity_ref != worker.id:
-        raise ValueError("selected agent and Worker identity must agree")
     if credential_map[agent.credential].kind != "agent-auth":
         raise ValueError("agent credential required")
     if trusted_git.image == agent.image:

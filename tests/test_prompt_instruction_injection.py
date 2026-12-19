@@ -500,7 +500,6 @@ def test_reviewer_use_case_and_docker_executor_inject_instructions(
         agents=(
             AgentSettings(
                 id="gem-rev",
-                identity_ref="worker",
                 runtime="gemini",
                 provider="google",
                 model="gemini-2.5-pro",
@@ -571,7 +570,7 @@ roles:
   - id: dev
     phase: code
     agent: coder
-  - id: tl-reviewer
+  - id: reviewer
     phase: review
     agent: reviewer
 dispatch:
@@ -584,10 +583,11 @@ dispatch:
         roles_by_id["dev"].phase_instructions
         == "docs/conventions/engineering-standards.md"
     )
+    assert roles_by_id["reviewer"].role_instructions == "docs/roles/worker-reviewer.md"
     assert (
-        roles_by_id["tl-reviewer"].role_instructions == "docs/roles/worker-reviewer.md"
+        roles_by_id["reviewer"].phase_instructions
+        == "docs/conventions/engineering-standards.md"
     )
-    assert roles_by_id["tl-reviewer"].phase_instructions == "docs/review-policy.md"
 
 
 # ---------------------------------------------------------------------------
@@ -632,7 +632,7 @@ def test_build_review_prompt_shared_across_codex_agy_and_gemini(
             dispatch_id="a" * 32,
             input_sha="b" * 40,
             spec=AgentSpec("codex", "openai", "gpt-5.4", "medium"),
-            role="tl-reviewer",
+            role="reviewer",
             prompt="Review header",
             deadline=time.time() + 60,
         ),
@@ -661,7 +661,7 @@ def test_build_review_prompt_shared_across_codex_agy_and_gemini(
             dispatch_id="a" * 32,
             input_sha="b" * 40,
             spec=AgentSpec("agy", "google", "gemini-3-pro", "medium"),
-            role="tl-reviewer",
+            role="reviewer",
             prompt="Review header",
             deadline=time.time() + 60,
         ),
@@ -688,7 +688,7 @@ def test_build_review_prompt_shared_across_codex_agy_and_gemini(
             dispatch_id="a" * 32,
             input_sha="b" * 40,
             spec=AgentSpec("gemini", "google", "gemini-2.5-pro", None),
-            role="tl-reviewer",
+            role="reviewer",
             prompt="Review header",
             deadline=time.time() + 60,
         ),

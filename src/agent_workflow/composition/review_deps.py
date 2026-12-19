@@ -86,10 +86,10 @@ def _load_optional_github_publisher(
     *,
     app_config: AppConfig | None = None,
 ) -> TrustedGitHubReviewPublisher | None:
-    """Opt-in host-side GitHub review publisher from identities.techlead or env vars."""
+    """Opt-in host-side GitHub review publisher from identities.reviewer or env vars."""
     source = os.environ if environ is None else environ
     if app_config is not None and any(
-        item.id == "techlead" for item in app_config.identities
+        item.id == "reviewer" for item in app_config.identities
     ):
         techlead_cfg = app_config.resolve_techlead_github(source)
         if techlead_cfg is None:
@@ -203,7 +203,7 @@ def compose_review_execution(
             spec_json=context.task.spec_json,
             agents=app_config.agents,
             roles=app_config.roles,
-            phase_key="tl-reviewer.review",
+            phase_key="reviewer.review",
         )
 
     owner_notifier = load_optional_owner_notifier(environ)
@@ -234,7 +234,7 @@ def compose_review_execution(
             (
                 (role.role_instructions, role.phase_instructions)
                 for role in app_config.roles
-                if role.id == "tl-reviewer" and role.phase == "review"
+                if role.id == "reviewer" and role.phase == "review"
             ),
             None,
         )

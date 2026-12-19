@@ -274,7 +274,7 @@ class EphemeralDockerReviewExecutor:
                 model=request.runtime_spec.model,
                 effort=request.runtime_spec.effort,
             ),
-            role="tl-reviewer",
+            role="reviewer",
             prompt=review_prompt,
             deadline=time.time() + self._timeout_seconds,
         )

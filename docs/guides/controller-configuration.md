@@ -43,10 +43,8 @@ Worker credentials, trusted Git images or Docker. Supplied definitions are alway
 schema-checked for shape, unique IDs and conflicting identities/credential sources;
 only the selected mode's references are resolved. Dispatch independently requires
 its own Controller reference and gate setting, an explicit Worker identity, trusted Git image and a dev/code role linked to an
-agent with its own `identity_ref` and runtime credential reference. The selected
-agent identity must equal `dispatch.worker_identity`; that identity must have
-Worker access and a GitHub App credential reference. Other agents can declare
-distinct Worker identities without being selected or activated. Identity IDs,
+agent with its runtime credential reference. The `dispatch.worker_identity`
+reference must have Worker access and a GitHub App credential reference. Identity IDs,
 installations, slugs, bot IDs and credential references must be separate. Roles/providers outside that
 selection are inert definitions. No role, provider or model is activated here;
 existing runtime admission remains authoritative and execution remains explicit
@@ -91,12 +89,12 @@ identities:
     bot_id: 3002
     credential: worker-key
     access: worker
-  - id: techlead
+  - id: reviewer
     app_id: 1003
     installation_id: 2003
-    app_slug: example-techlead
+    app_slug: example-reviewer
     bot_id: 3003
-    credential: techlead-key
+    credential: reviewer-key
     access: review
 credentials:
   - id: controller-key
@@ -109,12 +107,11 @@ credentials:
     kind: agent-auth
     volume: agent-workflow-codex-auth-example
     purpose: codex-auth
-  - id: techlead-key
+  - id: reviewer-key
     kind: github-app
-    env: WFC_TECHLEAD_KEY_FILE
+    env: WFC_REVIEWER_KEY_FILE
 agents:
   - id: coder
-    identity_ref: worker
     runtime: codex
     provider: openai
     model: operator-selected-model
@@ -125,8 +122,13 @@ roles:
   - id: dev
     phase: code
     agent: coder
-    role_instructions: docs/conventions/engineering-standards.md
-    phase_instructions: docs/tasks/TASK-001.md
+    role_instructions: docs/roles/worker-dev.md
+    phase_instructions: docs/conventions/engineering-standards.md
+  - id: reviewer
+    phase: review
+    agent: coder
+    role_instructions: docs/roles/worker-reviewer.md
+    phase_instructions: docs/conventions/engineering-standards.md
 dispatch:
   controller_identity: controller
   gate_required: true
@@ -196,7 +198,7 @@ of this flag. Configuration cannot disable either rule. The YAML cutover preserv
 
 | Surface | Config source | Purpose | Key / secret ownership |
 | --- | --- | --- | --- |
-| **Host (`--watch`, `--once`, `--review-once`)** | `.runtime/agent-workflow.yaml` + `--env-file .runtime/controller-host.env` | Run CI polling, coder dispatch, and autonomous TL review passes on the host | `PG_RUNTIME_DSN`, `WFC_CONTROLLER_KEY_FILE`, `WFC_CODER_KEY_FILE`, `WFC_TECHLEAD_KEY_FILE`, optional `TELEGRAM_*` |
+| **Host (`--watch`, `--once`, `--review-once`)** | `.runtime/agent-workflow.yaml` + `--env-file .runtime/controller-host.env` | Run CI polling, coder dispatch, and autonomous TL review passes on the host | `PG_RUNTIME_DSN`, `WFC_CONTROLLER_KEY_FILE`, `WFC_CODER_KEY_FILE`, `WFC_REVIEWER_KEY_FILE`, optional `TELEGRAM_*` |
 | **Compose (`mcp`, `webhook`, `postgres`)** | `compose.yaml` + `.runtime/controller-{postgres,mcp,webhook}.env` | Always-on PostgreSQL 16 DB, Auth0-protected MCP server, and GitHub webhook ingress | `POSTGRES_*`, `WFC_AUTH0_*`, `WFC_CONTROLLER_INSTALLATION_ID`, optional `TECHLEAD_GITHUB_*` for MCP |
 | **`WFC_SECRETS_DIR`** | Host shell / `.env` outside repository | Single host directory holding PEM files and `controller-webhook-secret` | Mounted read-only into Compose (`/run/secrets/*`) or referenced by `WFC_*_KEY_FILE` on host |
 
@@ -206,4 +208,4 @@ of this flag. Configuration cannot disable either rule. The YAML cutover preserv
 | --- | --- | --- | --- |
 | `controller` | `read-only` | `WFC_CONTROLLER_KEY_FILE` | Read-only CI/PR state inspection; never pushes or writes reviews |
 | `worker` (Coder) | `worker` | `WFC_CODER_KEY_FILE` | Pushes task branches and opens Draft PRs via `trusted-git` |
-| `techlead` | `review` | `WFC_TECHLEAD_KEY_FILE` | Publishes native GitHub PR reviews (`APPROVE`, `REQUEST_CHANGES`, `COMMENT`) during `--review-once` / `--watch` (opt-in; omit or leave `WFC_TECHLEAD_KEY_FILE` blank to disable) |
+| `reviewer` | `review` | `WFC_REVIEWER_KEY_FILE` | Publishes native GitHub PR reviews (`APPROVE`, `REQUEST_CHANGES`, `COMMENT`) during `--review-once` / `--watch` (opt-in; omit or leave `WFC_REVIEWER_KEY_FILE` blank to disable) |

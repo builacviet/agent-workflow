@@ -79,7 +79,10 @@ _DEFAULT_ROLE_INSTRUCTIONS = "docs/roles/worker-dev.md"
 _DEFAULT_PHASE_INSTRUCTIONS = "docs/conventions/engineering-standards.md"
 _DEFAULT_INSTRUCTIONS_BY_ROLE: dict[str, tuple[str, str]] = {
     "dev": ("docs/roles/worker-dev.md", "docs/conventions/engineering-standards.md"),
-    "tl-reviewer": ("docs/roles/worker-reviewer.md", "docs/review-policy.md"),
+    "reviewer": (
+        "docs/roles/worker-reviewer.md",
+        "docs/conventions/engineering-standards.md",
+    ),
 }
 
 
@@ -135,7 +138,7 @@ def _normalize_v2(data: dict[str, object]) -> dict[str, object]:
             identity.setdefault("access", "read-only")
         elif ident_id == "worker":
             identity.setdefault("access", "worker")
-        elif ident_id == "techlead":
+        elif ident_id == "reviewer":
             identity.setdefault("access", "review")
         if "key_env" in identity:
             if "credential" in identity or not isinstance(ident_id, str):
@@ -164,7 +167,6 @@ def _normalize_v2(data: dict[str, object]) -> dict[str, object]:
 
     for agent in agents:
         agent.setdefault("id", "coder")
-        agent.setdefault("identity_ref", "worker")
         agent.setdefault("runtime", "codex")
         agent.setdefault("provider", "openai")
         has_vol = "auth_volume" in agent

@@ -294,7 +294,6 @@ def test_dispatch_deps_registers_codex_only_and_multi_runtime(tmp_path: Path) ->
                 provider="google",
                 model="gemini-2.5-pro",
                 image=GEMINI_IMAGE_ID,
-                identity_ref="coder-bot",
                 credential="gemini-oauth",
                 enabled=True,
             ),

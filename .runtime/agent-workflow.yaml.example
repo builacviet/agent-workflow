@@ -25,12 +25,12 @@ identities:
     bot_id: 3002
     credential: worker-key
     access: worker
-  - id: techlead
+  - id: reviewer
     app_id: 1003
     installation_id: 2003
-    app_slug: example-techlead
+    app_slug: example-reviewer
     bot_id: 3003
-    credential: techlead-key
+    credential: reviewer-key
     access: review
 credentials:
   - id: controller-key
@@ -43,12 +43,11 @@ credentials:
     kind: agent-auth
     volume: agent-workflow-codex-auth-example
     purpose: codex-auth
-  - id: techlead-key
+  - id: reviewer-key
     kind: github-app
-    env: WFC_TECHLEAD_KEY_FILE
+    env: WFC_REVIEWER_KEY_FILE
 agents:
   - id: coder
-    identity_ref: worker
     runtime: codex
     provider: openai
     model: operator-selected-model
@@ -59,8 +58,13 @@ roles:
   - id: dev
     phase: code
     agent: coder
-    role_instructions: docs/conventions/engineering-standards.md
-    phase_instructions: docs/tasks/TASK-001.md
+    role_instructions: docs/roles/worker-dev.md
+    phase_instructions: docs/conventions/engineering-standards.md
+  - id: reviewer
+    phase: review
+    agent: coder
+    role_instructions: docs/roles/worker-reviewer.md
+    phase_instructions: docs/conventions/engineering-standards.md
 dispatch:
   controller_identity: controller
   gate_required: true
