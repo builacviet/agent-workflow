@@ -10,7 +10,8 @@ from agent_workflow.application.ci.dtos import CiTrackedTaskSnapshot
 from agent_workflow.application.ci.use_cases import reconcile_ci
 from agent_workflow.application.ci.use_cases.reconcile_ci import ReconcileCiUseCase
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
-from agent_workflow.domain.ci_evidence import WebhookNotification
+from agent_workflow.domain.ci_evidence import PrClosureTarget, WebhookNotification
+from agent_workflow.domain.states import WorkflowStatus
 
 REPO = "builacviet/agent-workflow"
 HEAD = "a" * 40
@@ -27,6 +28,7 @@ def reconciliation():
         CiTrackedTaskSnapshot("task-1", 21, HEAD, "BLOCKED", 0),
     )
     reader.previous_failure.return_value = False
+    reader.pr_closure_targets.return_value = ()
     checks = Mock(installation_id=17)
     recorder, acknowledger, leadership = Mock(), Mock(), Mock()
     scope_events = []
@@ -114,7 +116,7 @@ def test_each_execute_call_acquires_a_fresh_pass_scope(reconciliation):
     assert reconciliation.scope_events == ["enter", "exit", "enter", "exit"]
 
 
-def test_no_pending_event_does_not_poll_checks(reconciliation):
+def test_no_due_pr_or_pending_event_does_not_poll_checks(reconciliation):
     reconciliation.reader.pending_events.return_value = []
     assert reconciliation.use_case.execute() == ()
     reconciliation.checks.get_pull_request.assert_not_called()
@@ -197,3 +199,112 @@ def test_ownership_loss_stops_at_the_failing_write_boundary(
         ][:last_call]
     )
     assert reconciliation.scope_events == ["enter", "exit"]
+
+
+@pytest.fixture
+def closure(reconciliation):
+    target = PrClosureTarget("task-1", 21, HEAD, "codex/task-1")
+    reconciliation.reader.pr_closure_targets.side_effect = lambda numbers, after, due: (
+        (target,)
+        if numbers is not None or not reconciliation.reader.pending_events.return_value
+        else ()
+    )
+    reconciliation.reader.pending_events.return_value = [
+        WebhookNotification(DELIVERY, "pull_request", "closed", REPO, 17, 21, HEAD)
+    ]
+    reconciliation.reader.tracked.return_value = ()
+    reconciliation.recorder.record_pr_closure.return_value = True
+    reconciliation.recorder.record_pr_open.return_value = True
+    response = {
+        "number": 21,
+        "state": "closed",
+        "merged": True,
+        "base": {"ref": "main", "repo": {"full_name": REPO}},
+        "head": {"sha": HEAD, "ref": target.branch, "repo": {"full_name": REPO}},
+    }
+    reconciliation.checks.get_pull_request.return_value = response
+    return reconciliation, target, response
+
+
+@pytest.mark.parametrize(
+    ("merged", "status"),
+    [(True, WorkflowStatus.MERGED), (False, WorkflowStatus.CANCELLED)],
+)
+def test_closed_event_requires_fresh_api_state_and_records_before_ack(
+    closure, merged, status
+):
+    ctx, target, response = closure
+    response["merged"] = merged
+    assert ctx.use_case.execute() == ()
+    ctx.recorder.record_pr_closure.assert_called_once_with(target, status)
+    ctx.acknowledger.execute.assert_called_once_with(DELIVERY)
+    ctx.checks.list_check_runs.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "offline",
+        "stale-head",
+        "wrong-pr",
+        "wrong-base",
+        "wrong-repo",
+        "malformed",
+        "raced-binding",
+    ],
+)
+def test_unverified_closure_retains_delivery(closure, case):
+    ctx, _, response = closure
+    if case == "offline":
+        ctx.checks.get_pull_request.side_effect = OSError("offline")
+    elif case == "stale-head":
+        response["head"]["sha"] = "b" * 40
+    elif case == "wrong-pr":
+        response["number"] = 99
+    elif case == "wrong-base":
+        response["base"]["ref"] = "other"
+    elif case == "wrong-repo":
+        response["head"]["repo"]["full_name"] = "other/repo"
+    elif case == "malformed":
+        response["merged"] = "true"
+    else:
+        ctx.recorder.record_pr_closure.return_value = False
+    assert ctx.use_case.execute() == ()
+    ctx.acknowledger.execute.assert_not_called()
+    if case != "raced-binding":
+        ctx.recorder.record_pr_closure.assert_not_called()
+
+
+def test_reopened_pr_is_not_cancelled_by_stale_delivery(closure):
+    ctx, _, response = closure
+    response.update(state="open", merged=False)
+    assert ctx.use_case.execute() == ()
+    ctx.recorder.record_pr_closure.assert_not_called()
+    ctx.acknowledger.execute.assert_called_once_with(DELIVERY)
+
+
+def test_startup_reconciles_missing_webhook_and_retries_unavailable_api(closure):
+    ctx, target, _ = closure
+    ctx.reader.pending_events.return_value = []
+    ctx.checks.get_pull_request.side_effect = [
+        OSError("offline"),
+        ctx.checks.get_pull_request.return_value,
+    ]
+    assert ctx.use_case.execute(startup=True) == ()
+    ctx.recorder.record_pr_closure.assert_not_called()
+    assert ctx.use_case.execute() == ()
+    ctx.recorder.record_pr_closure.assert_called_once_with(
+        target, WorkflowStatus.MERGED
+    )
+    ctx.acknowledger.execute.assert_not_called()
+
+
+def test_periodic_pr_reconcile_recovers_missed_webhook_without_ci_polling(closure):
+    ctx, target, _ = closure
+    ctx.reader.pending_events.return_value = []
+    assert ctx.use_case.execute() == ()
+    ctx.recorder.record_pr_closure.assert_called_once_with(
+        target, WorkflowStatus.MERGED
+    )
+    ctx.checks.list_check_runs.assert_not_called()
+    ctx.acknowledger.execute.assert_not_called()

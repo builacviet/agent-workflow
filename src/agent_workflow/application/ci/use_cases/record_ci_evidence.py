@@ -5,8 +5,13 @@ Dependencies: CI write scope port and domain evidence policy.
 
 from agent_workflow.application.ci.ports import CiWriteScope
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
-from agent_workflow.domain.ci_evidence import CiEvidence, validate_evidence
+from agent_workflow.domain.ci_evidence import (
+    CiEvidence,
+    PrClosureTarget,
+    validate_evidence,
+)
 from agent_workflow.domain.exceptions import DomainError
+from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.workflow_identity import validate_sha
 
 
@@ -27,3 +32,45 @@ class RecordCiEvidenceUseCase:
             verdict = state.verdict_for(evidence)
             repository.record(evidence, verdict)
             uow.commit()
+
+    @staticmethod
+    def _validate_pr_target(target: PrClosureTarget) -> None:
+        if (
+            type(target) is not PrClosureTarget
+            or not isinstance(target.task_id, str)
+            or not target.task_id.strip()
+            or type(target.pr_number) is not int
+            or target.pr_number <= 0
+            or not isinstance(target.branch, str)
+            or not target.branch.strip()
+        ):
+            raise InvalidApplicationRequestError("invalid PR closure")
+        try:
+            validate_sha(target.head_sha)
+        except DomainError:
+            raise InvalidApplicationRequestError("invalid PR closure HEAD") from None
+
+    def record_pr_open(self, target: PrClosureTarget) -> bool:
+        """Persist the latest successful open-PR observation for bounded polling."""
+        self._validate_pr_target(target)
+        with self._scope() as (uow, repository), uow:
+            recorded = repository.record_pr_open(target)
+            if recorded:
+                uow.commit()
+            return recorded
+
+    def record_pr_closure(
+        self, target: PrClosureTarget, status: WorkflowStatus
+    ) -> bool:
+        """Commit an API-confirmed terminal transition, if its binding is current."""
+        self._validate_pr_target(target)
+        if type(status) is not WorkflowStatus or status not in {
+            WorkflowStatus.MERGED,
+            WorkflowStatus.CANCELLED,
+        }:
+            raise InvalidApplicationRequestError("invalid PR closure")
+        with self._scope() as (uow, repository), uow:
+            recorded = repository.record_pr_closure(target, status)
+            if recorded:
+                uow.commit()
+            return recorded

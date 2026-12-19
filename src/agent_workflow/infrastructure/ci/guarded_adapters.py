@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping
 
 from agent_workflow.application.ci.dtos import CiTrackedTaskSnapshot
 from agent_workflow.application.ci.ports import ICiChecksReader, ICiReconciliationReader
-from agent_workflow.domain.ci_evidence import WebhookNotification
+from agent_workflow.domain.ci_evidence import PrClosureTarget, WebhookNotification
 
 
 class GuardedCiReader:
@@ -28,6 +28,16 @@ class GuardedCiReader:
 
     def tracked(self, limit: int = 32) -> tuple[CiTrackedTaskSnapshot, ...]:
         return self._call(self._reader.tracked, limit)
+
+    def pr_closure_targets(
+        self,
+        pr_numbers: tuple[int, ...] | None,
+        after_task: str | None = None,
+        due_before: float | None = None,
+    ) -> tuple[PrClosureTarget, ...]:
+        return self._call(
+            self._reader.pr_closure_targets, pr_numbers, after_task, due_before
+        )
 
     def previous_failure(self, task_id: str, head_sha: str) -> bool:
         return self._call(self._reader.previous_failure, task_id, head_sha)

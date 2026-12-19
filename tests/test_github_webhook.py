@@ -81,9 +81,10 @@ class GitHubWebhookTests(TestCase):
         for event, action, delivery, subject_id in (
             ("workflow_run", "completed", DELIVERY_ID, 456),
             ("pull_request", "synchronize", OTHER_DELIVERY_ID, 42),
+            ("pull_request", "closed", OTHER_DELIVERY_ID, 42),
         ):
             with self.subTest(event=event):
-                body = encode(payload_for(event))
+                body = encode({**payload_for(event), "action": action})
                 headers = signed_headers(body, event, delivery=delivery)
                 lowercase_headers = {
                     key.lower(): value for key, value in headers.items()
@@ -235,10 +236,6 @@ class GitHubWebhookTests(TestCase):
             (
                 "pull_request",
                 encode({**payload_for("pull_request"), "action": "opened"}),
-            ),
-            (
-                "pull_request",
-                encode({**payload_for("pull_request"), "action": "closed"}),
             ),
             ("push", encode(payload_for("workflow_run"))),
             ("ping", encode({"zen": "Keep it logically awesome!", "hook_id": 33})),

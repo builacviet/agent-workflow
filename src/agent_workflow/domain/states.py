@@ -23,6 +23,8 @@ class WorkflowStatus(StrEnum):
     CHANGES_REQUESTED = "CHANGES_REQUESTED"
     APPROVED = "APPROVED"
     ESCALATED = "ESCALATED"
+    MERGED = "MERGED"
+    CANCELLED = "CANCELLED"
 
 
 class DispatchStatus(StrEnum):

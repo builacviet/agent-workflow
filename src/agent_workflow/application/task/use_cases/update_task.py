@@ -226,7 +226,7 @@ class UpdateTaskUseCase:
             self._uow.commit()
 
         dependencies_met = all(
-            dep_statuses.get(dep_id) == WorkflowStatus.APPROVED for dep_id in depends_on
+            dep_statuses.get(dep_id) == WorkflowStatus.MERGED for dep_id in depends_on
         )
         return TaskSummary(
             task_id=updated.task_id,

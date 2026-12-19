@@ -35,6 +35,14 @@ class CiEvidence:
 
 
 @dataclass(frozen=True, slots=True)
+class PrClosureTarget:
+    task_id: str
+    pr_number: int
+    head_sha: str
+    branch: str
+
+
+@dataclass(frozen=True, slots=True)
 class WebhookNotification:
     delivery_id: str
     event: str

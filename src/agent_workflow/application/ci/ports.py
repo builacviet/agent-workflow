@@ -6,12 +6,17 @@ from typing import Protocol
 
 from agent_workflow.application.ci.dtos import CiTrackedTaskSnapshot
 from agent_workflow.application.shared.unit_of_work import IUnitOfWork
-from agent_workflow.domain.ci_evidence import CiEvidence, WebhookNotification
+from agent_workflow.domain.ci_evidence import (
+    CiEvidence,
+    PrClosureTarget,
+    WebhookNotification,
+)
 from agent_workflow.domain.ci_tracking import (
     CiApprovalSnapshot,
     CiRecordSnapshot,
     CiTrackingSnapshot,
 )
+from agent_workflow.domain.states import WorkflowStatus
 
 
 class ICiBusinessWriteRepository(Protocol):
@@ -22,6 +27,12 @@ class ICiBusinessWriteRepository(Protocol):
     def load_for_record(self, task_id: str) -> CiRecordSnapshot: ...
 
     def record(self, evidence: CiEvidence, verdict: str) -> None: ...
+
+    def record_pr_closure(
+        self, target: PrClosureTarget, status: WorkflowStatus
+    ) -> bool: ...
+
+    def record_pr_open(self, target: PrClosureTarget) -> bool: ...
 
 
 CiWriteScope = Callable[
@@ -63,6 +74,13 @@ class ICiReconciliationReader(Protocol):
     """Read projections needed to reconcile pending CI notifications."""
 
     def tracked(self, limit: int = 32) -> tuple[CiTrackedTaskSnapshot, ...]: ...
+
+    def pr_closure_targets(
+        self,
+        pr_numbers: tuple[int, ...] | None,
+        after_task: str | None = None,
+        due_before: float | None = None,
+    ) -> tuple[PrClosureTarget, ...]: ...
 
     def previous_failure(self, task_id: str, head_sha: str) -> bool: ...
 

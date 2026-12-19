@@ -35,10 +35,12 @@ class ReceiveWebhookUseCase:
             or not isinstance(notification.event, str)
             or notification.event not in {"workflow_run", "pull_request"}
             or not isinstance(notification.action, str)
-            or notification.action
-            != {"workflow_run": "completed", "pull_request": "synchronize"}.get(
-                notification.event
-            )
+            or (notification.event, notification.action)
+            not in {
+                ("workflow_run", "completed"),
+                ("pull_request", "synchronize"),
+                ("pull_request", "closed"),
+            }
             or not isinstance(notification.repository, str)
             or not _REPOSITORY.fullmatch(notification.repository)
             or type(notification.installation_id) is not int
