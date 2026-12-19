@@ -25,7 +25,7 @@ For a proposed amendment, TL sets Owner Gate Pending before changing authorizati
 | DB/schema/migration and external effects | Explicitly permitted changes or NONE |
 | Trust/security boundary impacts | Explicit impacts or NONE |
 | Required verification | Relevant unit/negative/regression tests, DB integration, Ruff/CI as applicable |
-| Coder execution model / effort | TL-owned Coder launch model/reasoning effort; TL separately determines risk-based review coverage without an Owner thinking-setting gate. Follow [TL instructions](../roles/team-lead.md#3-required-task-definition) and [review policy](../review-policy.md). |
+| Coder execution model / effort | TL-owned Coder launch model/reasoning effort; TL separately determines risk-based review coverage without an Owner thinking-setting gate. Follow [TL instructions](../roles/tech-lead.md#3-required-task-definition) and [review policy](../tech-lead-review-policy.md). |
 | Dependencies and blockers | Verified prerequisite task/PR, affected shared contracts, known integration/risk boundaries and unresolved decisions that could prevent safe implementation; distinguish evidence from assumptions |
 | **Manual publish authorization** | Record YES/NO and the exact approved repository, assigned branch and permitted ordinary commit/push + Draft PR scope. Reflect only the approved scope in the dispatch/resume prompt; it is not a new grant or native approval. No force-push or merge |
 | **Execution environment / permission reuse** | Specify manual development context, task-authorized local commands, optional Docker/build effects, Coder App publication rights, and what to do if a sandbox/tool actually denies execution. Prior approval never overrides system restrictions |
@@ -78,7 +78,7 @@ Copy this skeleton into an individual [backlog task](https://app.notion.com/p/ad
 - <PR/evidence link and short status routing>
 ```
 
-Record task-specific Owner decisions and amendments in the task and its Decision History according to the revision procedure above. See [TL development loop](../roles/team-lead.md#5-execute-the-manual-development-loop) and [Coder handoff](../roles/coder.md#finish-and-hand-off) for coordination; do not duplicate their procedures. The [integration guide](../guides/mcp-techlead-integrations.md) owns connector and expected identity references.
+Record task-specific Owner decisions and amendments in the task and its Decision History according to the revision procedure above. See [TL development loop](../roles/tech-lead.md#5-execute-the-manual-development-loop) and [Coder handoff](../roles/coder.md#finish-and-hand-off) for coordination; do not duplicate their procedures. The [integration guide](../guides/mcp-techlead-integrations.md) owns connector and expected identity references.
 
 ## Execution environment and sandbox authorization — manual DEVELOPMENT
 
@@ -92,4 +92,4 @@ Include an explicit **Execution environment** clause in each approved Notion tas
 
 ## Execution rules
 
-Use [common scope, authority and risk rules](../../AGENTS.md#scope-envelope-and-safety), [Coder implementation and scope control](../roles/coder.md#implementation-and-scope-control) and [TL bounded discovery](../roles/team-lead.md#bounded-dependency-discovery). This template defines task-specific fields, revision and environment clause; it does not repeat or supersede common policy. Keep task scope/approval in the Current Execution Contract, not comments or PR evidence.
+Use [common scope, authority and risk rules](../../AGENTS.md#scope-envelope--protected-paths), [Coder implementation and scope control](../roles/coder.md#implementation-and-scope-control) and [TL bounded discovery](../roles/tech-lead.md#bounded-dependency-discovery). This template defines task-specific fields, revision and environment clause; it does not repeat or supersede common policy. Keep task scope/approval in the Current Execution Contract, not comments or PR evidence.

@@ -130,7 +130,7 @@ def test_deterministic_checks_detect_scope_violations_and_protected_paths():
     assert is_protected_path("docs/roles/coder.md")
     assert is_protected_path("docs/conventions/engineering-standards.md")
     assert is_protected_path("docs/architecture.md")
-    assert is_protected_path("docs/review-policy.md")
+    assert is_protected_path("docs/tech-lead-review-policy.md")
     assert not is_protected_path("src/agent_workflow/application/review/bundle.py")
 
     checks = compute_deterministic_checks(

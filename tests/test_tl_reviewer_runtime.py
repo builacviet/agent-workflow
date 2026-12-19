@@ -73,8 +73,8 @@ def _reviewer_role(agent_id: str = "claude-reviewer") -> RoleSettings:
         id="reviewer",
         phase="review",
         default_agent=agent_id,
-        role_instructions="docs/roles/team-lead.md",
-        phase_instructions="docs/review-policy.md",
+        role_instructions="docs/roles/worker-reviewer.md",
+        phase_instructions="docs/conventions/engineering-standards.md",
     )
 
 

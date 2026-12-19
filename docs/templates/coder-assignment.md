@@ -47,4 +47,4 @@ Request required native approvals through the supported mechanism; respect revie
 
 ## Tech Lead preflight (not prompt content)
 
-See [canonical TL preflight](../roles/team-lead.md#tech-lead-preflight-not-prompt-content).
+See [canonical TL preflight](../roles/tech-lead.md#tech-lead-preflight-not-prompt-content).
