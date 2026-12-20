@@ -17,7 +17,7 @@ from agent_workflow.application.review.use_cases.get_review_context import (
 )
 from agent_workflow.application.runtime.dtos import RuntimeSpec
 
-DEFAULT_MAX_DIFF_CHARS = 40_000
+DEFAULT_MAX_DIFF_CHARS = 160_000
 
 
 @dataclass(frozen=True)
