@@ -4,8 +4,10 @@ Dependencies: Runtime operation ports, typed assignments, handoff and dispatch b
 """
 
 import json
+import logging
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +21,10 @@ from agent_workflow.application.review.use_cases.get_review_context import (
     GetReviewContextOutput,
 )
 from agent_workflow.application.runtime.context_brief import IWorkerContextCompiler
+from agent_workflow.application.runtime.corrective_comment import (
+    CorrectiveCommentRequest,
+    ICorrectivePrCommenter,
+)
 from agent_workflow.application.runtime.dtos import (
     RuntimePlan,
     RuntimeRequest,
@@ -45,7 +51,13 @@ from agent_workflow.application.task.use_cases.register_task_handoff import (
 )
 from agent_workflow.budget import check_deadline
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
+from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.handoff import HandoffRequest
+
+logger = logging.getLogger(__name__)
+_CURRENT_ASSIGNMENT_DETAILS: ContextVar[CoderAssignmentOutput | None] = ContextVar(
+    "_CURRENT_ASSIGNMENT_DETAILS", default=None
+)
 
 
 def _is_valid_test_target_relpath(path: str) -> bool:
@@ -200,6 +212,7 @@ class AgentExecutionService:
         context_compiler: IWorkerContextCompiler | None = None,
         dev_instruction_paths: tuple[str, str] | None = None,
         repo_root: Path | None = None,
+        corrective_commenter: ICorrectivePrCommenter | None = None,
     ) -> None:
         if type(require_ci_tracking) is not bool:
             raise InvalidApplicationRequestError("explicit boolean CI policy required")
@@ -226,6 +239,10 @@ class AgentExecutionService:
                 context_compiler is not None
                 and not callable(getattr(context_compiler, "compile_and_stage", None))
             )
+            or (
+                corrective_commenter is not None
+                and not callable(getattr(corrective_commenter, "post_comment", None))
+            )
         ):
             raise TypeError(
                 "Worker requires injected runtime, workflow and evidence operations"
@@ -242,6 +259,7 @@ class AgentExecutionService:
         self._context_compiler = context_compiler
         self._dev_instruction_paths = dev_instruction_paths
         self._repo_root = repo_root
+        self._corrective_commenter = corrective_commenter
 
     def execute(
         self,
@@ -298,10 +316,19 @@ class AgentExecutionService:
             raise InvalidApplicationRequestError("invalid agent execution input")
         approved_image_id = self._registry.approved_image_id(request)
         engine.validate_image(approved_image_id)
-        with engine.bind_engine(claim.dispatch_id):
-            head_sha = self._execute_phases(
-                adapters, claim, context, request, plan, approved_image_id
-            )
+        token = _CURRENT_ASSIGNMENT_DETAILS.set(details)
+        try:
+            with engine.bind_engine(claim.dispatch_id):
+                head_sha = self._execute_phases(
+                    adapters,
+                    claim,
+                    context,
+                    request,
+                    plan,
+                    approved_image_id,
+                )
+        finally:
+            _CURRENT_ASSIGNMENT_DETAILS.reset(token)
         return AgentExecutionResult(claim.dispatch_id, head_sha, engine)
 
     def _execute_phases(
@@ -446,6 +473,18 @@ class AgentExecutionService:
                     result.head_sha,
                 )
             engine.require_leadership()
+            details = _CURRENT_ASSIGNMENT_DETAILS.get()
+            if (
+                self._corrective_commenter is not None
+                and details is not None
+                and details.context.task.status == WorkflowStatus.CHANGES_REQUESTED
+            ):
+                self._post_corrective_comment_fail_safe(
+                    details=details,
+                    head_sha=result.head_sha,
+                    pr_url=result.pr_url,
+                    test_summary=test_summary,
+                )
             return result.head_sha
         except Exception as exc:
             try:
@@ -454,6 +493,38 @@ class AgentExecutionService:
             except (AttributeError, TypeError):
                 pass
             raise
+
+    def _post_corrective_comment_fail_safe(
+        self,
+        *,
+        details: CoderAssignmentOutput,
+        head_sha: str,
+        pr_url: str,
+        test_summary: str,
+    ) -> None:
+        task = details.context.task
+        try:
+            pr_number = int(pr_url.rsplit("/", 1)[1])
+            request = CorrectiveCommentRequest(
+                task_id=task.task_id,
+                repository=task.repository,
+                pr_number=pr_number,
+                review_round=details.context.review_round,
+                head_sha=head_sha,
+                previous_reviewed_sha=details.context.previous_reviewed_sha,
+                branch=task.branch,
+                unresolved_findings_count=len(details.unresolved_findings),
+                test_summary=test_summary,
+            )
+            self._corrective_commenter.post_comment(request)
+        except Exception as exc:
+            logger.warning(
+                "Corrective PR conversation comment failed for task %s (round %s, head %s): %s",
+                task.task_id,
+                details.context.review_round,
+                head_sha,
+                exc,
+            )
 
     def release_engine(self, dispatch_id: str, execution: AgentExecutionResult) -> None:
         """Clear only the pin for this successful, now terminal dispatch."""
