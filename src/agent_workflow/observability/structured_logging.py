@@ -8,6 +8,7 @@ import os
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -97,6 +98,56 @@ def _resolve_correlation_id(record: logging.LogRecord) -> str | None:
     return current if is_valid_correlation_id(current) else None
 
 
+def _resolve_str_field(*candidates: object, max_length: int) -> str | None:
+    for candidate in candidates:
+        cleaned = _opt_str(candidate, max_length=max_length)
+        if cleaned is not None:
+            return cleaned
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedLogFields:
+    service: str | None
+    task_id: str | None
+    dispatch_id: str | None
+    phase: str | None
+    round_value: int | None
+    runtime: str | None
+    correlation_id: str | None
+    error_type: str | None
+    returncode: int | None
+    duration_ms: int | float | None
+
+
+def _resolve_common_fields(
+    record: logging.LogRecord,
+    *,
+    default_service: str | None,
+) -> _ResolvedLogFields:
+    ctx = get_log_context()
+    extra = record.__dict__
+    round_value = _opt_int(extra.get("round"))
+    if round_value is None:
+        round_value = _opt_int(ctx.round)
+    return _ResolvedLogFields(
+        service=_resolve_str_field(
+            extra.get("service"), ctx.service, default_service, max_length=64
+        ),
+        task_id=_resolve_str_field(extra.get("task_id"), ctx.task_id, max_length=128),
+        dispatch_id=_resolve_str_field(
+            extra.get("dispatch_id"), ctx.dispatch_id, max_length=128
+        ),
+        phase=_resolve_str_field(extra.get("phase"), ctx.phase, max_length=64),
+        round_value=round_value,
+        runtime=_resolve_str_field(extra.get("runtime"), ctx.runtime, max_length=64),
+        correlation_id=_resolve_correlation_id(record),
+        error_type=_resolve_error_type(record),
+        returncode=_opt_int(extra.get("returncode")),
+        duration_ms=_opt_number(extra.get("duration_ms")),
+    )
+
+
 class JsonlFormatter(logging.Formatter):
     """Format log records as single-line redacted JSONL compatible with Grafana Loki."""
 
@@ -113,30 +164,24 @@ class JsonlFormatter(logging.Formatter):
         self._max_stderr_length = max_stderr_length
 
     def format(self, record: logging.LogRecord) -> str:
-        ctx = get_log_context()
         extra = record.__dict__
-        round_value = _opt_int(extra.get("round"))
-        if round_value is None:
-            round_value = ctx.round
+        fields = _resolve_common_fields(record, default_service=self._service)
 
         payload = {
             "ts": datetime.fromtimestamp(record.created, UTC).isoformat(),
             "level": _LEVELS.get(record.levelno, "UNKNOWN"),
-            "service": _opt_str(extra.get("service"), max_length=64)
-            or ctx.service
-            or self._service,
+            "service": fields.service,
             "logger": sanitize_log_text(record.name, max_length=200),
             "event": _opt_str(extra.get("event"), max_length=128),
-            "correlation_id": _resolve_correlation_id(record),
-            "task_id": _opt_str(extra.get("task_id"), max_length=128) or ctx.task_id,
-            "dispatch_id": _opt_str(extra.get("dispatch_id"), max_length=128)
-            or ctx.dispatch_id,
-            "phase": _opt_str(extra.get("phase"), max_length=64) or ctx.phase,
-            "round": round_value,
-            "runtime": _opt_str(extra.get("runtime"), max_length=64) or ctx.runtime,
-            "error_type": _resolve_error_type(record),
-            "returncode": _opt_int(extra.get("returncode")),
-            "duration_ms": _opt_number(extra.get("duration_ms")),
+            "correlation_id": fields.correlation_id,
+            "task_id": fields.task_id,
+            "dispatch_id": fields.dispatch_id,
+            "phase": fields.phase,
+            "round": fields.round_value,
+            "runtime": fields.runtime,
+            "error_type": fields.error_type,
+            "returncode": fields.returncode,
+            "duration_ms": fields.duration_ms,
             "message": _safe_message(record, max_length=self._max_message_length),
             "stderr_tail": _opt_str(
                 extra.get("stderr_tail"), max_length=self._max_stderr_length
@@ -159,54 +204,36 @@ class CompactFormatter(logging.Formatter):
         self._max_message_length = max_message_length
 
     def format(self, record: logging.LogRecord) -> str:
-        ctx = get_log_context()
-        extra = record.__dict__
+        fields = _resolve_common_fields(record, default_service=self._service)
         ts = datetime.fromtimestamp(record.created, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         level = _LEVELS.get(record.levelno, "UNKNOWN")
-        service = (
-            _opt_str(extra.get("service"), max_length=64)
-            or ctx.service
-            or self._service
-        )
-        task_id = _opt_str(extra.get("task_id"), max_length=128) or ctx.task_id
-        dispatch_id = (
-            _opt_str(extra.get("dispatch_id"), max_length=128) or ctx.dispatch_id
-        )
-        phase = _opt_str(extra.get("phase"), max_length=64) or ctx.phase
-        round_value = _opt_int(extra.get("round"))
-        if round_value is None:
-            round_value = ctx.round
-        correlation_id = _resolve_correlation_id(record)
-        error_type = _resolve_error_type(record)
-        returncode = _opt_int(extra.get("returncode"))
-        duration_ms = _opt_number(extra.get("duration_ms"))
 
         tags: list[str] = []
-        if task_id:
-            tags.append(f"task={task_id}")
-        if dispatch_id:
-            tags.append(f"dispatch={dispatch_id}")
-        if phase:
-            tags.append(f"phase={phase}")
-        if round_value is not None:
-            tags.append(f"round={round_value}")
-        if correlation_id:
-            tags.append(f"corr={correlation_id}")
+        if fields.task_id:
+            tags.append(f"task={fields.task_id}")
+        if fields.dispatch_id:
+            tags.append(f"dispatch={fields.dispatch_id}")
+        if fields.phase:
+            tags.append(f"phase={fields.phase}")
+        if fields.round_value is not None:
+            tags.append(f"round={fields.round_value}")
+        if fields.correlation_id:
+            tags.append(f"corr={fields.correlation_id}")
 
         parts = [ts, level]
-        if service:
-            parts.append(f"[{service}]")
+        if fields.service:
+            parts.append(f"[{fields.service}]")
         if tags:
             parts.append(f"[{' '.join(tags)}]")
         parts.append(_safe_message(record, max_length=self._max_message_length))
 
         suffix: list[str] = []
-        if error_type:
-            suffix.append(f"error_type={error_type}")
-        if returncode is not None:
-            suffix.append(f"returncode={returncode}")
-        if duration_ms is not None:
-            suffix.append(f"duration_ms={duration_ms}")
+        if fields.error_type:
+            suffix.append(f"error_type={fields.error_type}")
+        if fields.returncode is not None:
+            suffix.append(f"returncode={fields.returncode}")
+        if fields.duration_ms is not None:
+            suffix.append(f"duration_ms={fields.duration_ms}")
         if suffix:
             parts.append(f"({' '.join(suffix)})")
 
@@ -237,6 +264,72 @@ def _attach_handlers(
             logger.propagate = orig_propagate
         for handler in handlers:
             handler.close()
+
+
+def _emit_file_fallback_notice(
+    stderr_handler: logging.Handler,
+    *,
+    message: str,
+    error_type: str,
+) -> None:
+    safe_error = sanitize_log_text(error_type, max_length=128) or "OSError"
+    warning_record = logging.LogRecord(
+        name="agent_workflow.observability.structured_logging",
+        level=logging.WARNING,
+        pathname=__file__,
+        lineno=0,
+        msg=message,
+        args=(safe_error,),
+        exc_info=None,
+    )
+    warning_record.event = "log_file_fallback"
+    warning_record.error_type = safe_error
+    try:
+        stderr_handler.emit(warning_record)
+    except Exception:
+        pass
+
+
+class _SafeRotatingFileHandler(RotatingFileHandler):
+    """RotatingFileHandler that disables itself and never prints raw records on error."""
+
+    def __init__(
+        self,
+        filename: str | Path,
+        *,
+        max_bytes: int,
+        backup_count: int,
+        fallback_handler: logging.Handler,
+    ) -> None:
+        super().__init__(
+            filename,
+            maxBytes=max_bytes,
+            backupCount=backup_count,
+            encoding="utf-8",
+        )
+        self._fallback_handler = fallback_handler
+        self._disabled = False
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if self._disabled:
+            return
+        super().emit(record)
+
+    def handleError(self, record: logging.LogRecord) -> None:
+        if self._disabled:
+            return
+        self._disabled = True
+        exc_type = sys.exc_info()[0]
+        error_name = exc_type.__name__ if exc_type is not None else "OSError"
+        try:
+            self.close()
+        except Exception:
+            pass
+        _emit_file_fallback_notice(
+            self._fallback_handler,
+            message="Rotating JSONL log file failed (%s); disabled file sink and falling back to stderr",
+            error_type=error_name,
+        )
 
 
 @contextmanager
@@ -271,27 +364,20 @@ def dual_sink_log_scope(
         log_path = Path(scratch_dir) / "logs" / "controller.jsonl"
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
-            file_handler = RotatingFileHandler(
+            file_handler = _SafeRotatingFileHandler(
                 log_path,
-                maxBytes=max_bytes,
-                backupCount=backup_count,
-                encoding="utf-8",
+                max_bytes=max_bytes,
+                backup_count=backup_count,
+                fallback_handler=stderr_handler,
             )
             file_handler.setFormatter(JsonlFormatter(service=service))
             handlers.append(file_handler)
         except OSError as exc:
-            warning_record = logging.LogRecord(
-                name="agent_workflow.observability.structured_logging",
-                level=logging.WARNING,
-                pathname=__file__,
-                lineno=0,
-                msg="Failed to open rotating JSONL log file (%s); falling back to stderr",
-                args=(type(exc).__name__,),
-                exc_info=None,
+            _emit_file_fallback_notice(
+                stderr_handler,
+                message="Failed to open rotating JSONL log file (%s); falling back to stderr",
+                error_type=type(exc).__name__,
             )
-            warning_record.event = "log_file_fallback"
-            warning_record.error_type = type(exc).__name__
-            stderr_handler.emit(warning_record)
 
     with _attach_handlers(
         logger_names=logger_names,

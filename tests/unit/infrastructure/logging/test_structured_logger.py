@@ -289,3 +289,136 @@ def test_watch_command_writes_rotating_jsonl_file(monkeypatch, tmp_path: Path, c
         item["service"] == "controller" and item["phase"] == "ci" for item in file_lines
     )
     assert service_log_scope is not None
+
+
+def test_formatters_redact_bound_and_sanitize_every_context_string_field():
+    context_fields = {
+        "service": 64,
+        "task_id": 128,
+        "dispatch_id": 128,
+        "phase": 64,
+        "runtime": 64,
+    }
+    for field_name, max_len in context_fields.items():
+        secret_val = f"token=super-secret-{field_name} {SECRET_GH}\n\r\x1b[31m"
+        oversized_val = f"{field_name}-" + ("x" * 300)
+
+        for raw_val, is_secret in ((secret_val, True), (oversized_val, False)):
+            record = logging.LogRecord(
+                name="agent_workflow.test.ctx",
+                level=logging.INFO,
+                pathname=__file__,
+                lineno=1,
+                msg="context check",
+                args=(),
+                exc_info=None,
+            )
+            with log_context(**{field_name: raw_val}):
+                json_line = JsonlFormatter().format(record)
+                compact_line = CompactFormatter().format(record)
+
+            assert len(json_line.splitlines()) == 1
+            assert len(compact_line.splitlines()) == 1
+            assert "\n" not in json_line and "\r" not in json_line
+            assert "\n" not in compact_line and "\r" not in compact_line
+            assert "\x1b" not in json_line and "\x1b" not in compact_line
+
+            parsed = json.loads(json_line)
+            field_out = parsed[field_name]
+            assert isinstance(field_out, str)
+            assert len(field_out) <= max_len
+
+            if is_secret:
+                assert f"super-secret-{field_name}" not in json_line
+                assert f"super-secret-{field_name}" not in compact_line
+                assert SECRET_GH not in json_line
+                assert SECRET_GH not in compact_line
+            else:
+                assert field_out.endswith("...")
+                assert len(field_out) == max_len
+
+
+def test_dual_sink_runtime_write_failure_disables_file_sink_without_secret_leak(
+    monkeypatch, tmp_path: Path, capsys
+):
+    stream = io.StringIO()
+    logger = logging.getLogger("agent_workflow.test.write_fail")
+    monkeypatch.setattr(logging, "raiseExceptions", True)
+
+    def _boom_write(self, record):
+        raise OSError(f"write failed {SECRET_DSN}")
+
+    monkeypatch.setattr(logging.FileHandler, "emit", _boom_write)
+
+    with (
+        log_context(service="controller", task_id="T-FAIL-1"),
+        dual_sink_log_scope(
+            scratch_dir=tmp_path,
+            log_format="json",
+            stream=stream,
+        ),
+    ):
+        logger.error("first secret=%s token=%s", "raw-secret-1", SECRET_GH)
+        logger.info("second secret=%s", SECRET_DSN)
+
+    raw_stderr = capsys.readouterr().err
+    assert "raw-secret-1" not in raw_stderr
+    assert SECRET_GH not in raw_stderr
+    assert SECRET_DSN not in raw_stderr
+    assert "--- Logging error ---" not in raw_stderr
+
+    terminal_text = stream.getvalue()
+    assert "raw-secret-1" not in terminal_text
+    assert SECRET_GH not in terminal_text
+    assert SECRET_DSN not in terminal_text
+
+    records = [json.loads(line) for line in terminal_text.splitlines()]
+    events = [item.get("event") for item in records]
+    assert events.count("log_file_fallback") == 1
+    assert any("first" in item["message"] for item in records)
+    assert any("second" in item["message"] for item in records)
+
+
+def test_dual_sink_runtime_rollover_failure_disables_file_sink_without_secret_leak(
+    monkeypatch, tmp_path: Path, capsys
+):
+    stream = io.StringIO()
+    logger = logging.getLogger("agent_workflow.test.rollover_fail")
+    monkeypatch.setattr(logging, "raiseExceptions", True)
+
+    def _boom_rollover(self):
+        raise OSError("disk full during rollover")
+
+    monkeypatch.setattr(
+        logging.handlers.RotatingFileHandler, "doRollover", _boom_rollover
+    )
+
+    with (
+        log_context(service="controller", task_id="T-FAIL-2"),
+        dual_sink_log_scope(
+            scratch_dir=tmp_path,
+            log_format="compact",
+            max_bytes=1,
+            backup_count=5,
+            stream=stream,
+        ),
+    ):
+        logger.error("rollover secret=%s token=%s", "raw-secret-2", SECRET_GH)
+        logger.info("continued terminal logging %s", SECRET_DSN)
+
+    raw_stderr = capsys.readouterr().err
+    assert "raw-secret-2" not in raw_stderr
+    assert SECRET_GH not in raw_stderr
+    assert SECRET_DSN not in raw_stderr
+    assert "--- Logging error ---" not in raw_stderr
+
+    terminal_lines = stream.getvalue().splitlines()
+    assert len(terminal_lines) == 3
+    assert all("raw-secret-2" not in line for line in terminal_lines)
+    assert all(SECRET_GH not in line for line in terminal_lines)
+    assert all(SECRET_DSN not in line for line in terminal_lines)
+    assert any(
+        "disabled file sink and falling back to stderr" in line
+        for line in terminal_lines
+    )
+    assert any("continued terminal logging" in line for line in terminal_lines)
