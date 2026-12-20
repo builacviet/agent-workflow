@@ -38,8 +38,8 @@ _MAX_ALLOWED_CLIENTS = 8
 
 
 def _sanitize_oauth_error(exc: Exception) -> str:
-    cleaned = sanitize_log_text(str(exc), max_length=200)
-    return _JWT_LIKE_RE.sub("[REDACTED_JWT]", cleaned)
+    scrubbed = _JWT_LIKE_RE.sub("[REDACTED_JWT]", str(exc))
+    return sanitize_log_text(scrubbed, max_length=200)
 
 
 def _is_cimd_url(value: str) -> bool:

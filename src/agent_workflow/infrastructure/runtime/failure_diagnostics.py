@@ -23,6 +23,13 @@ DEFAULT_MAX_FAILURE_DIR_BYTES = 1024 * 1024
 
 _FILENAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _ORPHAN_PEM_END_RE = re.compile(r"(?is)^.*?-----END [^-]*PRIVATE KEY-----")
+_PREFIXED_KV_SECRET_RE = re.compile(
+    r"(?i)(?P<key>\b[A-Za-z0-9_-]*(?:api[_-]?key|apikey|access[_-]?key|private[_-]?key|"
+    r"client[_-]?secret|webhook[_-]?secret|signing[_-]?secret|token|secret|password|passwd|dsn))"
+    r"\s*(?P<sep>[:=])\s*"
+    r"(?!\[REDACTED\])"
+    r"(?:\"(?:\\.|[^\"\\\r\n])*\"|'(?:\\.|[^'\\\r\n])*'|[^\s,;}\]]+)"
+)
 _EXCERPT_SOURCE_CAP = 65536
 
 
@@ -34,17 +41,26 @@ def _decode_text(raw: bytes | str | None) -> str:
     return ""
 
 
-def redact_multiline_text(
-    raw: bytes | str | None, *, max_bytes: int = DEFAULT_EXCERPT_BYTES
-) -> str:
-    """Redact secrets from multi-line diagnostic text and bound its UTF-8 byte length."""
+def _redact_bounded_source(raw: bytes | str | None) -> str:
     text = _decode_text(raw)
-    if not text or max_bytes <= 0:
+    if not text:
         return ""
     if len(text) > _EXCERPT_SOURCE_CAP:
         text = text[-_EXCERPT_SOURCE_CAP:]
     redacted = redact_secrets(text)
-    redacted = _ORPHAN_PEM_END_RE.sub("[REDACTED_PEM]", redacted)
+    redacted = _PREFIXED_KV_SECRET_RE.sub(r"\g<key>\g<sep>[REDACTED]", redacted)
+    return _ORPHAN_PEM_END_RE.sub("[REDACTED_PEM]", redacted)
+
+
+def redact_multiline_text(
+    raw: bytes | str | None, *, max_bytes: int = DEFAULT_EXCERPT_BYTES
+) -> str:
+    """Redact secrets from multi-line diagnostic text and bound its UTF-8 byte length."""
+    if max_bytes <= 0:
+        return ""
+    redacted = _redact_bounded_source(raw)
+    if not redacted:
+        return ""
     cleaned = redacted.replace("\x00", "")
     encoded = cleaned.encode("utf-8", errors="replace")
     if len(encoded) <= max_bytes:
@@ -63,13 +79,11 @@ def sanitize_stderr_tail(
     max_length: int = DEFAULT_STDERR_TAIL_LENGTH,
 ) -> str:
     """Redact secrets, collapse control chars to single-line, and keep the bounded tail."""
-    text = _decode_text(raw)
-    if not text or max_length <= 0:
+    if max_length <= 0:
         return ""
-    if len(text) > _EXCERPT_SOURCE_CAP:
-        text = text[-_EXCERPT_SOURCE_CAP:]
-    redacted = redact_secrets(text)
-    redacted = _ORPHAN_PEM_END_RE.sub("[REDACTED_PEM]", redacted)
+    redacted = _redact_bounded_source(raw)
+    if not redacted:
+        return ""
     single_line = " ".join(redacted.split())
     if not single_line:
         return ""
@@ -186,8 +200,11 @@ def _write_failure_artifact(
     encoded = content.encode("utf-8", errors="replace")
     if len(encoded) > max_file_bytes:
         marker = b"\n...[truncated]\n"
-        keep = max(0, max_file_bytes - len(marker))
-        encoded = encoded[:keep] + marker
+        if max_file_bytes <= len(marker):
+            encoded = encoded[: max(0, max_file_bytes)]
+        else:
+            keep = max_file_bytes - len(marker)
+            encoded = encoded[:keep] + marker
         content = encoded.decode("utf-8", errors="ignore")
 
     target.write_text(content, encoding="utf-8")

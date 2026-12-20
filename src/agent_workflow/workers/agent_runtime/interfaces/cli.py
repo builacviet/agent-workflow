@@ -32,6 +32,32 @@ from agent_workflow.workers.agent_runtime.interfaces.schemas import (
 _LOGGER = logging.getLogger(__name__)
 
 
+def _log_container_failed(
+    *,
+    phase: str,
+    error_type: str,
+    returncode: int,
+    duration_ms: float,
+    raw_stderr: bytes | str | None,
+) -> None:
+    stderr_tail = sanitize_stderr(raw_stderr)
+    _LOGGER.error(
+        "container_failed phase=%s returncode=%s duration_ms=%s stderr_tail=%s",
+        phase,
+        returncode,
+        duration_ms,
+        stderr_tail or "<empty>",
+        extra={
+            "event": "container_failed",
+            "phase": phase,
+            "error_type": error_type,
+            "returncode": returncode,
+            "duration_ms": duration_ms,
+            "stderr_tail": stderr_tail or None,
+        },
+    )
+
+
 def run(args: list[str], *, phase: str = "test") -> int:
     started = time.monotonic()
     try:
@@ -48,26 +74,15 @@ def run(args: list[str], *, phase: str = "test") -> int:
             sys.stderr.write(raw_stderr)
             sys.stderr.flush()
         if completed.returncode != 0:
-            duration_ms = round((time.monotonic() - started) * 1000, 1)
-            stderr_tail = sanitize_stderr(raw_stderr)
-            _LOGGER.error(
-                "container_failed phase=%s returncode=%s duration_ms=%s stderr_tail=%s",
-                phase,
-                completed.returncode,
-                duration_ms,
-                stderr_tail or "<empty>",
-                extra={
-                    "event": "container_failed",
-                    "phase": phase,
-                    "error_type": "CalledProcessError",
-                    "returncode": completed.returncode,
-                    "duration_ms": duration_ms,
-                    "stderr_tail": stderr_tail or None,
-                },
+            _log_container_failed(
+                phase=phase,
+                error_type="CalledProcessError",
+                returncode=completed.returncode,
+                duration_ms=round((time.monotonic() - started) * 1000, 1),
+                raw_stderr=raw_stderr,
             )
         return completed.returncode
     except subprocess.TimeoutExpired as exc:
-        duration_ms = round((time.monotonic() - started) * 1000, 1)
         raw_stderr = getattr(exc, "stderr", None)
         if isinstance(raw_stderr, bytes):
             sys.stderr.write(raw_stderr.decode("utf-8", errors="replace"))
@@ -75,21 +90,12 @@ def run(args: list[str], *, phase: str = "test") -> int:
         elif isinstance(raw_stderr, str) and raw_stderr:
             sys.stderr.write(raw_stderr)
             sys.stderr.flush()
-        stderr_tail = sanitize_stderr(raw_stderr)
-        _LOGGER.error(
-            "container_failed phase=%s returncode=%s duration_ms=%s stderr_tail=%s",
-            phase,
-            124,
-            duration_ms,
-            stderr_tail or "<empty>",
-            extra={
-                "event": "container_failed",
-                "phase": phase,
-                "error_type": "TimeoutExpired",
-                "returncode": 124,
-                "duration_ms": duration_ms,
-                "stderr_tail": stderr_tail or None,
-            },
+        _log_container_failed(
+            phase=phase,
+            error_type="TimeoutExpired",
+            returncode=124,
+            duration_ms=round((time.monotonic() - started) * 1000, 1),
+            raw_stderr=raw_stderr,
         )
         return 124
 
@@ -158,17 +164,18 @@ def _run_review(
         output.write(verdict_json + "\n")
         return 0
     except RuntimeExecutionError as exc:
+        detail = sanitize_diagnostic(str(exc))
         _LOGGER.error(
             "review_runtime_failed phase=review error_type=%s detail=%s",
             type(exc).__name__,
-            sanitize_diagnostic(str(exc)),
+            detail,
             extra={
                 "event": "review_runtime_failed",
                 "phase": "review",
                 "error_type": type(exc).__name__,
             },
         )
-        errors.write(f"{exc}\n")
+        errors.write(f"{detail or 'review runtime failed'}\n")
         return 1
     except Exception as exc:
         detail = sanitize_diagnostic(str(exc))[:300]

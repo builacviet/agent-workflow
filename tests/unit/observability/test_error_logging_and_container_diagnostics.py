@@ -65,13 +65,21 @@ from agent_workflow.interfaces.cli import (
     dispatch_controller,
     review_controller,
 )
-from agent_workflow.interfaces.mcp.auth0_oauth import Auth0Config, Auth0TokenVerifier
+from agent_workflow.interfaces.mcp.auth0_oauth import (
+    Auth0Config,
+    Auth0TokenVerifier,
+    _sanitize_oauth_error,
+)
 from agent_workflow.interfaces.webhook.github_receiver import GitHubWebhookReceiver
 from agent_workflow.interfaces.webhook.http_server import WebhookHTTPServer
 from agent_workflow.workers.agent_runtime.application.use_cases.execute_agent import (
     ExecuteAgent,
 )
-from agent_workflow.workers.agent_runtime.infrastructure import codex_executor
+from agent_workflow.workers.agent_runtime.infrastructure import (
+    agy_executor,
+    codex_executor,
+    gemini_executor,
+)
 from agent_workflow.workers.agent_runtime.interfaces import cli as agent_cli
 from agent_workflow.workers.agent_runtime.interfaces import main as agent_main
 from agent_workflow.workers.trusted_git.infrastructure import (
@@ -349,6 +357,13 @@ def test_auth0_oauth_logs_all_except_exception_paths_without_leaking_tokens(
     assert "code=jwt_decode_error" in joined
     assert "code=access_token_error" in joined
     _assert_no_secrets(joined)
+
+    long_jwt = "eyJhbGciOiJSUzI1NiJ9." + ("a" * 180) + "." + ("b" * 120)
+    sanitized_long = _sanitize_oauth_error(
+        RuntimeError(("prefix " * 30) + long_jwt + " suffix")
+    )
+    assert "eyJhbGciOiJSUzI1NiJ9" not in sanitized_long
+    assert ("a" * 180) not in sanitized_long
 
 
 def test_webhook_http_server_logs_unexpected_exception_without_request_leaks(caplog):
@@ -810,3 +825,112 @@ def test_agent_runtime_executors_and_cli_log_container_failed(
     assert cli_events[0].phase == "test"  # type: ignore[attr-defined]
     assert cli_events[0].returncode == 124  # type: ignore[attr-defined]
     _assert_no_secrets(cli_events[0].stderr_tail)  # type: ignore[attr-defined]
+
+    # agent_runtime.interfaces.cli.run non-zero exit
+    caplog.clear()
+    monkeypatch.setattr(
+        agent_cli.subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(
+            returncode=5, stderr=f"test fail {SECRET_SK}"
+        ),
+    )
+    assert agent_cli.run(["python", "-m", "pytest"], phase="test") == 5
+    nz_events = [
+        r for r in caplog.records if getattr(r, "event", None) == "container_failed"
+    ]
+    assert len(nz_events) == 1
+    assert nz_events[0].returncode == 5  # type: ignore[attr-defined]
+    _assert_no_secrets(nz_events[0].stderr_tail)  # type: ignore[attr-defined]
+
+    # Agy & Gemini executors container_failed
+    agy_dir = tmp_path / ".gemini"
+    agy_dir.mkdir(exist_ok=True)
+    monkeypatch.setenv("WFC_PLUGIN_RUNTIME", "agy")
+    monkeypatch.setenv("WFC_PLUGIN_MODEL", "gemini-4-hydrogen")
+    monkeypatch.setenv("WFC_PLUGIN_EFFORT", "high")
+    monkeypatch.setattr(
+        agy_executor.subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(returncode=9, stderr=f"agy err {SECRET_GH}"),
+    )
+    agy_req = ExecuteAgentRequest(
+        WIRE_VERSION,
+        "d" * 32,
+        "b" * 40,
+        AgentSpec("agy", "google", "gemini-4-hydrogen", "high"),
+        "dev",
+        "prompt",
+        time.time() + 60,
+    )
+    caplog.clear()
+    with pytest.raises(RuntimeExecutionError):
+        agy_executor.AgyCliExecutor().execute(agy_req)
+    agy_events = [
+        r for r in caplog.records if getattr(r, "event", None) == "container_failed"
+    ]
+    assert len(agy_events) == 1
+    assert agy_events[0].returncode == 9  # type: ignore[attr-defined]
+    _assert_no_secrets(agy_events[0].stderr_tail)  # type: ignore[attr-defined]
+
+    monkeypatch.setenv("WFC_PLUGIN_RUNTIME", "gemini")
+    monkeypatch.setenv("WFC_PLUGIN_MODEL", "gemini-2.5-pro")
+    monkeypatch.setenv("GEMINI_API_KEY", "synthetic-gemini-key")
+    monkeypatch.delenv("WFC_PLUGIN_EFFORT", raising=False)
+    monkeypatch.setattr(
+        gemini_executor.subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(
+            returncode=11, stderr=f"gem err {SECRET_DSN}"
+        ),
+    )
+    gem_req = ExecuteAgentRequest(
+        WIRE_VERSION,
+        "e" * 32,
+        "b" * 40,
+        AgentSpec("gemini", "google", "gemini-2.5-pro", None),
+        "dev",
+        "prompt",
+        time.time() + 60,
+    )
+    caplog.clear()
+    with pytest.raises(RuntimeExecutionError):
+        gemini_executor.GeminiCliExecutor().execute(gem_req)
+    gem_events = [
+        r for r in caplog.records if getattr(r, "event", None) == "container_failed"
+    ]
+    assert len(gem_events) == 1
+    assert gem_events[0].returncode == 11  # type: ignore[attr-defined]
+    _assert_no_secrets(gem_events[0].stderr_tail)  # type: ignore[attr-defined]
+
+
+def test_sandbox_run_container_redacts_pat_and_slack_tokens(monkeypatch):
+    class FakePopen:
+        def __init__(self, invocation, env, stdin, stdout, stderr):
+            self.returncode = 2
+            self._stdout = stdout
+
+        def communicate(self, data, timeout=None):
+            self._stdout.write(
+                b"err github_pat_11ABC_CanarySecret xoxb-12345-CanarySlack GEMINI_API_KEY=CanaryGemini\n"
+            )
+            return b"", b""
+
+        def kill(self):
+            pass
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    monkeypatch.setattr(sandbox, "_docker_invocation", lambda args: (args, {}))
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+
+    with pytest.raises(RuntimeExecutionError) as exc_info:
+        sandbox.run_container(["docker", "run"], "prompt", 30)
+
+    msg = str(exc_info.value)
+    assert "CanarySecret" not in msg
+    assert "CanarySlack" not in msg
+    assert "CanaryGemini" not in msg
+    assert "[REDACTED_TOKEN]" in msg
+    assert "GEMINI_API_KEY=[REDACTED]" in msg

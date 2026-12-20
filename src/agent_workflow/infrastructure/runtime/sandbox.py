@@ -308,33 +308,7 @@ def docker_command(args: list[str]) -> bytes:
 
 
 def _sanitize_container_tail(raw: bytes, max_chars: int = 400) -> str:
-    if max_chars <= 0:
-        return ""
-    text = raw.decode("utf-8", errors="replace")
-    text = re.sub(
-        r"(?is)-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)",
-        "[REDACTED]",
-        text,
-    )
-    text = re.sub(r"(?is)^.*?-----END [^-]*PRIVATE KEY-----", "[REDACTED]", text)
-    text = re.sub(
-        r"(?i)\bpostgres(?:ql)?(?:\+[a-z0-9_]+)?://[^\s]+", "[REDACTED]", text
-    )
-    text = re.sub(r"(?i)\bbearer\s+[^\s,;]+", "Bearer [REDACTED]", text)
-    text = re.sub(
-        r"\b(?:sk-[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+|ya29\.[A-Za-z0-9._-]+|gh[pousr]_[A-Za-z0-9_]+)",
-        "[REDACTED]",
-        text,
-    )
-    text = re.sub(
-        r"(?i)\b[A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password)\s*[=:]\s*[^\s,;]+",
-        "[REDACTED]",
-        text,
-    )
-    text = " ".join(text.split())
-    if len(text) > max_chars:
-        return "..." + text[-(max_chars - 3) :] if max_chars > 3 else text[-max_chars:]
-    return text
+    return sanitize_stderr_tail(raw, max_length=max_chars)
 
 
 def _read_output_tail(output: object, max_bytes: int = DEFAULT_EXCERPT_BYTES) -> bytes:
