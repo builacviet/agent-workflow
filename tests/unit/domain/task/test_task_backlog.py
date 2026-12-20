@@ -41,6 +41,16 @@ def test_repo_relative_paths_accept_valid_and_reject_traversal_or_absolute():
         validate_repo_relative_paths(["src/file\0.py"], "allowed_write_paths")
 
 
+def test_repo_relative_paths_strip_trailing_slashes_and_deduplicate():
+    assert validate_repo_relative_paths(
+        ["src/agent_workflow/application/runtime/", "tests/", "tests"],
+        "allowed_write_paths",
+    ) == ("src/agent_workflow/application/runtime", "tests")
+
+    with pytest.raises(BusinessRuleError, match="repository-relative"):
+        validate_repo_relative_paths(["/"], "allowed_write_paths")
+
+
 def test_priority_rejects_bool_and_non_int():
     assert validate_priority(10) == 10
     with pytest.raises(BusinessRuleError, match="integer"):

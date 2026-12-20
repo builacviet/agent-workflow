@@ -64,7 +64,10 @@ def validate_repo_relative_path(path: str, field_name: str) -> str:
         or ":" in path
     ):
         raise BusinessRuleError(f"{field_name} must be repository-relative")
-    return path
+    normalized = path.rstrip("/")
+    if not normalized or not normalized.strip():
+        raise BusinessRuleError(f"{field_name} must be repository-relative")
+    return normalized
 
 
 def validate_repo_relative_paths(
@@ -72,7 +75,9 @@ def validate_repo_relative_paths(
 ) -> tuple[str, ...]:
     if type(paths) not in (list, tuple):
         raise BusinessRuleError(f"{field_name} must be a list of strings")
-    return tuple(validate_repo_relative_path(path, field_name) for path in paths)
+    return tuple(
+        dict.fromkeys(validate_repo_relative_path(path, field_name) for path in paths)
+    )
 
 
 def validate_priority(priority: int) -> int:
