@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -56,7 +57,8 @@ def test_compose_observability_no_hardcoded_secrets_and_ro_mounts() -> None:
     grafana_env = services["grafana"]["environment"]
     assert grafana_env["GF_SECURITY_ADMIN_USER"] == "${GF_SECURITY_ADMIN_USER:-admin}"
     assert (
-        grafana_env["GF_SECURITY_ADMIN_PASSWORD"] == "${GF_SECURITY_ADMIN_PASSWORD:-}"
+        grafana_env["GF_SECURITY_ADMIN_PASSWORD"]
+        == "${GF_SECURITY_ADMIN_PASSWORD:?Set GF_SECURITY_ADMIN_PASSWORD}"
     )
     assert grafana_env["GF_USERS_ALLOW_SIGN_UP"] == "false"
 
@@ -145,10 +147,8 @@ def test_observability_guide_present_and_accurate() -> None:
     assert "docker.sock" in text
 
 
-def test_compose_observability_docker_cli_config() -> None:
-    if shutil.which("docker") is None:
-        pytest.skip("Docker CLI unavailable")
-    result = subprocess.run(
+def _run_compose_config(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
         [
             "docker",
             "compose",
@@ -160,8 +160,27 @@ def test_compose_observability_docker_cli_config() -> None:
             "--quiet",
         ],
         cwd=ROOT,
+        env=env,
         capture_output=True,
         text=True,
         timeout=30,
     )
-    assert result.returncode == 0, result.stderr
+
+
+def test_compose_observability_docker_cli_config() -> None:
+    if shutil.which("docker") is None:
+        pytest.skip("Docker CLI unavailable")
+
+    base_env = os.environ.copy()
+    base_env.pop("GF_SECURITY_ADMIN_PASSWORD", None)
+
+    unset_result = _run_compose_config(base_env)
+    assert unset_result.returncode != 0
+
+    empty_env = {**base_env, "GF_SECURITY_ADMIN_PASSWORD": ""}
+    empty_result = _run_compose_config(empty_env)
+    assert empty_result.returncode != 0
+
+    valid_env = {**base_env, "GF_SECURITY_ADMIN_PASSWORD": "local-test-password"}
+    valid_result = _run_compose_config(valid_env)
+    assert valid_result.returncode == 0, valid_result.stderr

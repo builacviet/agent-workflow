@@ -62,6 +62,6 @@ Example LogQL queries in Grafana Explore:
 ## Security & Retention Notes
 
 - **No `docker.sock` mount:** Alloy reads `<scratch>/logs/controller.jsonl` and Docker container JSON log files via read-only bind mounts only.
-- **No hardcoded secrets:** `GF_SECURITY_ADMIN_PASSWORD` is supplied via environment variable.
+- **No hardcoded secrets:** `GF_SECURITY_ADMIN_PASSWORD` is required (non-empty) via environment variable; Compose fails closed if unset or empty.
 - **Least privilege:** All containers drop all Linux capabilities (`cap_drop: ALL`) and set `no-new-privileges:true`.
 - **Bounded local storage:** Loki retains logs for `168h` (7 days); Prometheus retains metrics for `7d` or `1GB`.
