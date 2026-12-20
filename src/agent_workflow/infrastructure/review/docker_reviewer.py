@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import subprocess
 import time
@@ -302,6 +303,12 @@ class EphemeralDockerReviewExecutor:
             ) from None
 
         if completed.returncode != 0:
+            stderr_summary = " ".join((completed.stderr or "").split())[:500]
+            logging.getLogger(__name__).warning(
+                "reviewer_container_failed returncode=%s stderr=%s",
+                completed.returncode,
+                stderr_summary or "<empty>",
+            )
             raise RuntimeContractError(
                 f"ephemeral reviewer container exited with status {completed.returncode}"
             )
