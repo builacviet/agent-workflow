@@ -163,6 +163,7 @@ class TrustedGitHubCorrectiveCommenter:
             if pr.get("state") != "open":
                 raise TechLeadError("GitHub pull request is closed")
 
+            exhausted = False
             for page in range(1, _MAX_COMMENT_PAGES + 1):
                 comments = await request_json_list(
                     client,
@@ -194,7 +195,13 @@ class TrustedGitHubCorrectiveCommenter:
                             html_url=html_url,
                         )
                 if len(comments) < 100:
+                    exhausted = True
                     break
+
+            if not exhausted:
+                raise TechLeadError(
+                    "PR comment scan reached page limit without confirming marker absence"
+                )
 
             created = await request_json(
                 client,

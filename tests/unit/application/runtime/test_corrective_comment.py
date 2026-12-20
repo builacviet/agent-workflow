@@ -239,6 +239,138 @@ def test_trusted_github_corrective_commenter_rejects_closed_pr(tmp_path: Path):
         commenter.post_comment(_comment_request())
 
 
+def test_trusted_github_corrective_commenter_fails_closed_when_pagination_limit_reached(
+    tmp_path: Path,
+):
+    config = _worker_config(tmp_path)
+    expires_at = (datetime.now(UTC) + timedelta(minutes=10)).isoformat()
+    calls: list[tuple[str, str]] = []
+    pages_requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.method == "POST" and request.url.path.endswith("/access_tokens"):
+            return httpx.Response(
+                201,
+                json={
+                    "token": "ghs_test_token_123",
+                    "expires_at": expires_at,
+                    "permissions": {"metadata": "read", "pull_requests": "write"},
+                    "repositories": [{"full_name": REPOSITORY}],
+                },
+            )
+        if (
+            request.method == "GET"
+            and request.url.path == f"/repos/{REPOSITORY}/pulls/42"
+        ):
+            return httpx.Response(200, json={"number": 42, "state": "open"})
+        if (
+            request.method == "GET"
+            and request.url.path == f"/repos/{REPOSITORY}/issues/42/comments"
+        ):
+            page = request.url.params.get("page", "")
+            pages_requested.append(page)
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": int(page) * 1000 + idx,
+                        "user": {"login": "other-user"},
+                        "body": f"unrelated comment {page}-{idx}",
+                    }
+                    for idx in range(100)
+                ],
+            )
+        return httpx.Response(404, json={"message": "unexpected request"})
+
+    commenter = TrustedGitHubCorrectiveCommenter(
+        config,
+        transport=httpx.MockTransport(handler),
+        signer=lambda payload, key, algorithm: "jwt.assertion.token",
+    )
+
+    with pytest.raises(TechLeadError, match="page limit"):
+        commenter.post_comment(_comment_request())
+
+    assert pages_requested == [str(p) for p in range(1, 11)]
+    assert ("POST", f"/repos/{REPOSITORY}/issues/42/comments") not in calls
+
+
+def test_trusted_github_corrective_commenter_deduplicates_on_subsequent_page(
+    tmp_path: Path,
+):
+    config = _worker_config(tmp_path)
+    marker = corrective_comment_marker("SH-04E-2", 2, HEAD_SHA)
+    expires_at = (datetime.now(UTC) + timedelta(minutes=10)).isoformat()
+    calls: list[tuple[str, str]] = []
+    pages_requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.method == "POST" and request.url.path.endswith("/access_tokens"):
+            return httpx.Response(
+                201,
+                json={
+                    "token": "ghs_test_token_123",
+                    "expires_at": expires_at,
+                    "permissions": {"metadata": "read", "pull_requests": "write"},
+                    "repositories": [{"full_name": REPOSITORY}],
+                },
+            )
+        if (
+            request.method == "GET"
+            and request.url.path == f"/repos/{REPOSITORY}/pulls/42"
+        ):
+            return httpx.Response(200, json={"number": 42, "state": "open"})
+        if (
+            request.method == "GET"
+            and request.url.path == f"/repos/{REPOSITORY}/issues/42/comments"
+        ):
+            page = request.url.params.get("page", "")
+            pages_requested.append(page)
+            if page == "1":
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "id": 1000 + idx,
+                            "user": {"login": "other-user"},
+                            "body": f"unrelated comment {idx}",
+                        }
+                        for idx in range(100)
+                    ],
+                )
+            if page == "2":
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "id": 9002,
+                            "html_url": f"https://github.com/{REPOSITORY}/pull/42#issuecomment-9002",
+                            "user": {"login": "builacviet-wfc-coder[bot]"},
+                            "body": f"{marker}\n### Corrective Fix Pushed — Round 2",
+                        }
+                    ],
+                )
+        return httpx.Response(404, json={"message": "unexpected request"})
+
+    commenter = TrustedGitHubCorrectiveCommenter(
+        config,
+        transport=httpx.MockTransport(handler),
+        signer=lambda payload, key, algorithm: "jwt.assertion.token",
+    )
+
+    result = commenter.post_comment(_comment_request())
+    assert result == CorrectiveCommentResult(
+        published=False,
+        duplicate=True,
+        comment_id=9002,
+        html_url=f"https://github.com/{REPOSITORY}/pull/42#issuecomment-9002",
+    )
+    assert pages_requested == ["1", "2"]
+    assert ("POST", f"/repos/{REPOSITORY}/issues/42/comments") not in calls
+
+
 def _execution_fixture(
     *,
     status: WorkflowStatus,
