@@ -101,8 +101,10 @@ def _run_review(
     except RuntimeExecutionError as exc:
         errors.write(f"{exc}\n")
         return 1
-    except Exception:
-        errors.write("review runtime failed\n")
+    except Exception as exc:
+        detail = " ".join(str(exc).split())[:300]
+        suffix = f": {detail}" if detail else ""
+        errors.write(f"review runtime failed ({type(exc).__name__}{suffix})\n")
         return 1
 
 
