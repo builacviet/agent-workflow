@@ -22,6 +22,7 @@ from agent_workflow.application.exceptions import (
 )
 from agent_workflow.application.notifications import IOwnerNotifier
 from agent_workflow.application.runtime.context_brief import IWorkerContextCompiler
+from agent_workflow.application.runtime.corrective_comment import ICorrectivePrCommenter
 from agent_workflow.application.runtime.ports import (
     IAgentRuntimePlugin,
     RuntimeAdapters,
@@ -43,6 +44,9 @@ from agent_workflow.infrastructure.database.repositories.dispatch_ledger import 
 from agent_workflow.infrastructure.database.session_factory import (
     PostgresFactory,
     PostgresUnavailableError,
+)
+from agent_workflow.infrastructure.git.github_corrective_commenter import (
+    TrustedGitHubCorrectiveCommenter,
 )
 from agent_workflow.infrastructure.notifications.telegram import (
     NoOpOwnerNotifier,
@@ -196,6 +200,7 @@ def create_dispatch_use_case(
     app_config: AppConfig,
     owner_notifier: IOwnerNotifier | None = None,
     context_compiler: IWorkerContextCompiler | None = None,
+    corrective_commenter: ICorrectivePrCommenter | None = None,
 ) -> RunDispatchPassUseCase:
     if type(registry) is not RuntimeRegistry:
         raise TypeError("Dispatch requires the composed runtime registry")
@@ -239,6 +244,17 @@ def create_dispatch_use_case(
     else:
         dev_instruction_paths = None
 
+    resolved_commenter: ICorrectivePrCommenter | None = corrective_commenter
+    if (
+        resolved_commenter is None
+        and config.pem
+        and config.app_id > 0
+        and config.installation_id > 0
+        and config.app_slug.strip()
+        and config.bot_id > 0
+    ):
+        resolved_commenter = TrustedGitHubCorrectiveCommenter(config)
+
     agent_execution = AgentExecutionService(
         adapter_factory=partial(
             _create_runtime_adapters,
@@ -266,6 +282,7 @@ def create_dispatch_use_case(
             else AstWorkerContextCompiler()
         ),
         dev_instruction_paths=dev_instruction_paths,
+        corrective_commenter=resolved_commenter,
     )
 
     return RunDispatchPassUseCase(
