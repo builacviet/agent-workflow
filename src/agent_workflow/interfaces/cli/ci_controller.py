@@ -22,6 +22,7 @@ from agent_workflow.application.exceptions import (
 )
 from agent_workflow.domain.exceptions import DomainError
 from agent_workflow.observability.correlation import correlation_scope
+from agent_workflow.observability.redaction import sanitize_log_text
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,12 +141,13 @@ def run_ci_command(
 
             try:
                 config = prepare()
-            except (OSError, UnicodeError, ValueError, TypeError):
+            except (OSError, UnicodeError, ValueError, TypeError) as exc:
                 _finish_error(
                     mode,
                     "invalid_configuration",
                     "CI configuration is invalid or unavailable.",
                     2,
+                    exc=exc,
                 )
             if not isinstance(config, ResolvedControllerSettings):
                 _finish_error(
@@ -159,12 +161,13 @@ def run_ci_command(
                 with ExitStack() as resources:
                     try:
                         use_case = resources.enter_context(compose(config))
-                    except ValueError:
+                    except ValueError as exc:
                         _finish_error(
                             mode,
                             "invalid_configuration",
                             "Controller CI configuration is invalid.",
                             2,
+                            exc=exc,
                         )
                     if ci_once:
                         result = run_ci_pass(use_case, CiRunRequest(startup=True))
@@ -182,63 +185,71 @@ def run_ci_command(
                     130,
                     level=logging.INFO,
                 )
-            except PersistenceUnavailableError:
+            except PersistenceUnavailableError as exc:
                 _finish_error(
                     mode,
                     "persistence_unavailable",
                     "CI persistence is temporarily unavailable.",
                     75,
+                    exc=exc,
                 )
-            except TimeoutError:
+            except TimeoutError as exc:
                 _finish_error(
                     mode,
                     "timeout",
                     "The CI operation timed out.",
                     75,
+                    exc=exc,
                 )
-            except (InvalidApplicationRequestError, DomainError):
+            except (InvalidApplicationRequestError, DomainError) as exc:
                 _finish_error(
                     mode,
                     "request_rejected",
                     "The CI request was rejected.",
                     2,
+                    exc=exc,
                 )
-            except CorruptedPersistenceDataError:
+            except CorruptedPersistenceDataError as exc:
                 _finish_error(
                     mode,
                     "persistence_data_invalid",
                     "Stored CI data failed validation.",
                     1,
+                    exc=exc,
                 )
-            except PermissionError:
+            except PermissionError as exc:
                 _finish_error(
                     mode,
                     "permission_failure",
                     "CI operation encountered a permission or ownership failure; "
                     "stop and reconcile in-flight work.",
                     1,
+                    exc=exc,
                 )
-            except ApplicationError:
+            except ApplicationError as exc:
                 _finish_error(
                     mode,
                     "application_failure",
                     "CI operation failed at an application boundary; inspect "
                     "service and leadership state.",
                     1,
+                    exc=exc,
                 )
-            except OSError:
+            except OSError as exc:
                 _finish_error(
                     mode,
                     "integration_failure",
                     "A required CI service is unavailable.",
                     1,
+                    exc=exc,
                 )
-            except Exception:
+            except Exception as exc:
                 _finish_error(
                     mode,
                     "unexpected_failure",
                     "CI operation failed; inspect the sanitized application logs.",
                     1,
+                    exc=exc,
                 )
 
 
@@ -249,11 +260,16 @@ def _finish_error(
     exit_code: int,
     *,
     level: int = logging.ERROR,
+    exc: BaseException | None = None,
 ) -> None:
+    extra: dict[str, object] = {"mode": mode, "reason": reason, "phase": "ci"}
+    if exc is not None:
+        extra["error_type"] = type(exc).__name__
+        extra["error_detail"] = sanitize_log_text(str(exc), max_length=300)
     _LOGGER.log(
         level,
         "ci_cli_failure",
-        extra={"mode": mode, "reason": reason},
+        extra=extra,
     )
     print(message, file=sys.stderr, flush=True)
     raise SystemExit(exit_code)

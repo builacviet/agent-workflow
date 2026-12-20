@@ -5,6 +5,7 @@ Dependencies: Application and Domain errors, webhook receiver, standard HTTP ser
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections import deque
@@ -21,6 +22,9 @@ from agent_workflow.interfaces.webhook.github_receiver import (
     WEBHOOK_PATH,
     GitHubWebhookReceiver,
 )
+from agent_workflow.observability.redaction import sanitize_log_text
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class _RateLimit:
@@ -106,8 +110,20 @@ class WebhookHandler(BaseHTTPRequestHandler):
             status = HTTPStatus.CONFLICT
         except (PersistenceUnavailableError, OSError):
             status = HTTPStatus.SERVICE_UNAVAILABLE
-        except Exception:
+        except Exception as exc:
             # Unexpected application/transport failures are internal errors.
+            _LOGGER.error(
+                "webhook_request_failed method=%s status=%s error_type=%s detail=%s",
+                "POST",
+                int(HTTPStatus.INTERNAL_SERVER_ERROR),
+                type(exc).__name__,
+                sanitize_log_text(str(exc), max_length=300),
+                extra={
+                    "event": "webhook_request_failed",
+                    "phase": "webhook",
+                    "error_type": type(exc).__name__,
+                },
+            )
             status = HTTPStatus.INTERNAL_SERVER_ERROR
         return self._reply(status)
 

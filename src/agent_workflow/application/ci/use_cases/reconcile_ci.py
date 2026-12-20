@@ -31,6 +31,7 @@ from agent_workflow.application.notifications import IOwnerNotifier, OwnerNotifi
 from agent_workflow.domain.ci_evidence import CiEvidence, PrClosureTarget
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.workflow_identity import REPOSITORY
+from agent_workflow.observability.redaction import sanitize_log_text
 
 _LOGGER = logging.getLogger(__name__)
 _PR_RECONCILIATION_INTERVAL_SECONDS = 60
@@ -110,10 +111,19 @@ class ReconcileCiUseCase:
                         reason="CI_REPAIR_LIMIT_EXCEEDED",
                     )
                 )
-            except Exception:
+            except Exception as exc:
                 _LOGGER.warning(
-                    "ci_repair_limit_notification_failed",
-                    extra={"task_id": tracked.task_id},
+                    "ci_repair_limit_notification_failed task_id=%s pr_number=%s error_type=%s detail=%s",
+                    tracked.task_id,
+                    tracked.pr_number,
+                    type(exc).__name__,
+                    sanitize_log_text(str(exc), max_length=300),
+                    extra={
+                        "event": "ci_repair_limit_notification_failed",
+                        "task_id": tracked.task_id,
+                        "phase": "ci",
+                        "error_type": type(exc).__name__,
+                    },
                 )
 
     def observe_all(self) -> tuple[CiEvidence, ...]:

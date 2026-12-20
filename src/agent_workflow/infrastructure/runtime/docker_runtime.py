@@ -4,6 +4,7 @@ Dependencies: Application dispatch/runtime contracts, dispatch budget and Sandbo
 """
 
 import json
+import logging
 import os
 import re
 import time
@@ -40,6 +41,9 @@ from agent_workflow.infrastructure.config.controller_settings import (
 )
 from agent_workflow.infrastructure.config.resolved_controller import WorkerSettings
 from agent_workflow.infrastructure.runtime import sandbox
+from agent_workflow.infrastructure.runtime.failure_diagnostics import (
+    record_container_failure,
+)
 from agent_workflow.infrastructure.runtime.registry import resolve_runtime_agent
 from agent_workflow.infrastructure.runtime.sandbox import (
     _DOCKER_HOST,
@@ -66,6 +70,7 @@ from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
 
 CODEX_HOME = "/home/coder/.codex"
 _IMAGE_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
+_LOGGER = logging.getLogger(__name__)
 
 
 def _build_expected_plan(
@@ -357,16 +362,27 @@ class DockerRuntime:
 
         policy = SandboxPolicy(timeout_seconds=self._remaining_seconds(claim))
         self.require_leadership()
-        launch = self.sandbox.run(
-            policy,
-            dispatch_id=claim.dispatch_id,
-            workspace=source,
-            image=self._fixture_runtime_image,
-            approved_image_id=approved_image_id,
-            command=plan.command,
-            env=plan.env,
-            stdin=prompt,
-        )
+        started = time.monotonic()
+        try:
+            launch = self.sandbox.run(
+                policy,
+                dispatch_id=claim.dispatch_id,
+                workspace=source,
+                image=self._fixture_runtime_image,
+                approved_image_id=approved_image_id,
+                command=plan.command,
+                env=plan.env,
+                stdin=prompt,
+            )
+        except Exception as exc:
+            self._record_stage_failure(
+                claim=claim,
+                phase="code",
+                runtime=request.spec.runtime,
+                started=started,
+                exc=exc,
+            )
+            raise
         return launch.output, launch.image_id
 
     def _auth_config(self, agent: AgentSettings | None) -> WorkerSettings:
@@ -598,7 +614,20 @@ class DockerRuntime:
             *command,
         ]
         self.require_leadership()
-        output = sandbox.run_container(args, prompt, remaining)
+        started = time.monotonic()
+        try:
+            output = sandbox.run_container(args, prompt, remaining)
+        except Exception as exc:
+            self._record_stage_failure(
+                claim=claim,
+                phase=mode,
+                runtime=stage_runtime
+                if mode in {"code", "test", "probe"}
+                else "trusted_git",
+                started=started,
+                exc=exc,
+            )
+            raise
         _assert_daemon(daemon_id)
         observed = (
             sandbox.docker_command(
@@ -619,6 +648,44 @@ class DockerRuntime:
                 "worker container image differs from approved pin"
             )
         return output
+
+    def _record_stage_failure(
+        self,
+        *,
+        claim: DispatchClaim,
+        phase: str,
+        runtime: str | None,
+        started: float,
+        exc: Exception,
+    ) -> None:
+        duration_ms = getattr(exc, "container_duration_ms", None)
+        if duration_ms is None:
+            duration_ms = round((time.monotonic() - started) * 1000, 1)
+        returncode = getattr(exc, "container_returncode", None)
+        timed_out = bool(
+            getattr(exc, "container_timed_out", False) or isinstance(exc, TimeoutError)
+        )
+        if returncode is None and timed_out:
+            returncode = 124
+        stderr_tail = getattr(exc, "container_stderr_tail", None)
+        if stderr_tail is None:
+            stderr_tail = str(exc)
+        output_excerpt = getattr(exc, "container_output_excerpt", None) or str(exc)
+        record_container_failure(
+            _LOGGER,
+            task_id=claim.task_id,
+            dispatch_id=claim.dispatch_id,
+            phase=phase,
+            returncode=returncode,
+            duration_ms=duration_ms,
+            stderr_tail=stderr_tail,
+            scratch_dir=self.config.scratch,
+            error_type=type(exc).__name__,
+            runtime=runtime,
+            detail=str(exc),
+            output_excerpt=output_excerpt,
+            timed_out=timed_out,
+        )
 
     def _record_engine(self, dispatch_id: str, host: str, daemon_id: str) -> None:
         self.require_leadership()

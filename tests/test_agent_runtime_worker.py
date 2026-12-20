@@ -220,7 +220,9 @@ def test_real_module_cli_fails_closed(payload):
     )
     assert result.returncode == 1
     assert result.stdout == ""
-    assert result.stderr == "agent runtime failed\n"
+    assert "agent runtime failed\n" in result.stderr
+    assert "agent_runtime_failed" in result.stderr
+    assert "error_type=" in result.stderr
     assert CANARY not in result.stderr
 
 

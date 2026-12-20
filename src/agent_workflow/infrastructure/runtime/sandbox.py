@@ -6,6 +6,7 @@ Dependencies: Application errors, runtime contracts and dispatch budgets.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
@@ -37,7 +38,14 @@ from agent_workflow.budget import (
     dispatch_budget,
     operation_timeout,
 )
+from agent_workflow.infrastructure.runtime.failure_diagnostics import (
+    DEFAULT_EXCERPT_BYTES,
+    redact_multiline_text,
+    sanitize_stderr_tail,
+)
 from agent_workflow.infrastructure.runtime.workspace import is_linked
+
+_LOGGER = logging.getLogger(__name__)
 
 _DISPATCH_LABEL = "org.agent-workflow.sandbox.dispatch"
 _CONTAINER_ID = re.compile(r"[0-9a-f]{64}")
@@ -244,10 +252,34 @@ def docker_command(args: list[str]) -> bytes:
         return subprocess.run(
             invocation, env=env, capture_output=True, check=True, timeout=timeout
         ).stdout
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as error:
+        _LOGGER.warning(
+            "docker_command_timed_out operation=%s stderr_tail=%s",
+            operation,
+            sanitize_stderr_tail(getattr(error, "stderr", None)),
+            extra={
+                "event": "docker_command_failed",
+                "error_type": "TimeoutExpired",
+                "stderr_tail": sanitize_stderr_tail(getattr(error, "stderr", None))
+                or None,
+            },
+        )
         check_deadline()
         raise RuntimeExecutionError(f"Docker {operation} timed out") from None
     except subprocess.CalledProcessError as error:
+        stderr_tail = sanitize_stderr_tail(error.stderr)
+        _LOGGER.warning(
+            "docker_command_failed operation=%s returncode=%s stderr_tail=%s",
+            operation,
+            error.returncode,
+            stderr_tail or "<empty>",
+            extra={
+                "event": "docker_command_failed",
+                "error_type": "CalledProcessError",
+                "returncode": error.returncode,
+                "stderr_tail": stderr_tail or None,
+            },
+        )
         if operation == "create" and error.returncode == 1:
             # Only an exact daemon rejection of the requested immutable image
             # is terminal. Timeouts, transport errors and conflicts are not.
@@ -276,33 +308,32 @@ def docker_command(args: list[str]) -> bytes:
 
 
 def _sanitize_container_tail(raw: bytes, max_chars: int = 400) -> str:
-    if max_chars <= 0:
-        return ""
-    text = raw.decode("utf-8", errors="replace")
-    text = re.sub(
-        r"(?is)-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)",
-        "[REDACTED]",
-        text,
-    )
-    text = re.sub(r"(?is)^.*?-----END [^-]*PRIVATE KEY-----", "[REDACTED]", text)
-    text = re.sub(
-        r"(?i)\bpostgres(?:ql)?(?:\+[a-z0-9_]+)?://[^\s]+", "[REDACTED]", text
-    )
-    text = re.sub(r"(?i)\bbearer\s+[^\s,;]+", "Bearer [REDACTED]", text)
-    text = re.sub(
-        r"\b(?:sk-[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+|ya29\.[A-Za-z0-9._-]+|gh[pousr]_[A-Za-z0-9_]+)",
-        "[REDACTED]",
-        text,
-    )
-    text = re.sub(
-        r"(?i)\b[A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password)\s*[=:]\s*[^\s,;]+",
-        "[REDACTED]",
-        text,
-    )
-    text = " ".join(text.split())
-    if len(text) > max_chars:
-        return "..." + text[-(max_chars - 3) :] if max_chars > 3 else text[-max_chars:]
-    return text
+    return sanitize_stderr_tail(raw, max_length=max_chars)
+
+
+def _read_output_tail(output: object, max_bytes: int = DEFAULT_EXCERPT_BYTES) -> bytes:
+    try:
+        pos = output.tell()  # type: ignore[attr-defined]
+        output.seek(max(0, pos - max_bytes))  # type: ignore[attr-defined]
+        return output.read(max_bytes)  # type: ignore[attr-defined]
+    except OSError:
+        return b""
+
+
+def _attach_container_failure_meta(
+    exc: RuntimeExecutionError,
+    *,
+    returncode: int | None,
+    duration_ms: float,
+    raw_tail: bytes,
+    timed_out: bool,
+) -> RuntimeExecutionError:
+    setattr(exc, "container_returncode", returncode)
+    setattr(exc, "container_duration_ms", round(duration_ms, 1))
+    setattr(exc, "container_stderr_tail", sanitize_stderr_tail(raw_tail))
+    setattr(exc, "container_output_excerpt", redact_multiline_text(raw_tail))
+    setattr(exc, "container_timed_out", timed_out)
+    return exc
 
 
 def run_container(args: list[str], prompt: str, remaining: int) -> bytes:
@@ -323,25 +354,46 @@ def run_container(args: list[str], prompt: str, remaining: int) -> bytes:
                     break
                 except subprocess.TimeoutExpired:
                     payload = None
-                    if (
-                        time.monotonic() - started >= remaining
-                        or os.fstat(output.fileno()).st_size > 4_000_000
-                    ):
-                        raise RuntimeExecutionError(
-                            "runtime deadline or output budget exceeded"
+                    elapsed = time.monotonic() - started
+                    size_now = os.fstat(output.fileno()).st_size
+                    if elapsed >= remaining or size_now > 4_000_000:
+                        timed_out = elapsed >= remaining
+                        raw_tail = _read_output_tail(output)
+                        raise _attach_container_failure_meta(
+                            RuntimeExecutionError(
+                                "runtime deadline or output budget exceeded"
+                            ),
+                            returncode=124 if timed_out else None,
+                            duration_ms=elapsed * 1000,
+                            raw_tail=raw_tail,
+                            timed_out=timed_out,
                         )
             check_deadline()
+            duration_ms = (time.monotonic() - started) * 1000
             size = output.tell()
             if size > 4_000_000:
-                raise RuntimeExecutionError(
-                    "coder/test container failed or output exceeded limit"
+                raw_tail = _read_output_tail(output)
+                raise _attach_container_failure_meta(
+                    RuntimeExecutionError(
+                        "coder/test container failed or output exceeded limit"
+                    ),
+                    returncode=process.returncode,
+                    duration_ms=duration_ms,
+                    raw_tail=raw_tail,
+                    timed_out=False,
                 )
             if process.returncode:
-                output.seek(max(0, size - 4096))
-                snippet = _sanitize_container_tail(output.read())
+                raw_tail = _read_output_tail(output)
+                snippet = _sanitize_container_tail(raw_tail[-4096:])
                 message = f"coder/test container failed (exit {process.returncode})"
-                raise RuntimeExecutionError(
-                    f"{message}: {snippet}" if snippet else message
+                raise _attach_container_failure_meta(
+                    RuntimeExecutionError(
+                        f"{message}: {snippet}" if snippet else message
+                    ),
+                    returncode=process.returncode,
+                    duration_ms=duration_ms,
+                    raw_tail=raw_tail,
+                    timed_out=False,
                 )
             output.seek(0)
             return output.read()

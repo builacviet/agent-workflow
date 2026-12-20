@@ -185,7 +185,9 @@ def test_dispatch_adapter_imports_only_cli_and_application_dependencies():
     tree = ast.parse(Path(cli.__file__).read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            assert all(alias.name in {"argparse", "sys"} for alias in node.names)
+            assert all(
+                alias.name in {"argparse", "logging", "sys"} for alias in node.names
+            )
         elif isinstance(node, ast.ImportFrom):
             assert node.level == 0 and node.module
             if node.module == "agent_workflow.interfaces.cli.controller_config":
@@ -199,4 +201,5 @@ def test_dispatch_adapter_imports_only_cli_and_application_dependencies():
                 "dataclasses",
                 "typing",
                 "agent_workflow.app_config",
+                "agent_workflow.observability.redaction",
             } or node.module.startswith("agent_workflow.application.")

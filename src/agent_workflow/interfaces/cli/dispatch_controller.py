@@ -4,6 +4,7 @@ Dependencies: Application Dispatch use case and canonical resolved settings.
 """
 
 import argparse
+import logging
 import sys
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
@@ -20,6 +21,9 @@ from agent_workflow.application.exceptions import InvalidApplicationRequestError
 from agent_workflow.interfaces.cli.controller_config import (
     read_controller_config as read_controller_config,
 )
+from agent_workflow.observability.redaction import sanitize_log_text
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,17 +104,47 @@ def run_dispatch_command(
     try:
         try:
             config = prepare()
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError) as exc:
+            _LOGGER.error(
+                "dispatch_cli_config_failed phase=dispatch error_type=%s detail=%s",
+                type(exc).__name__,
+                sanitize_log_text(str(exc), max_length=300),
+                extra={
+                    "event": "dispatch_cli_failure",
+                    "phase": "dispatch",
+                    "error_type": type(exc).__name__,
+                },
+            )
             _finish_error(
                 "PostgreSQL dispatch configuration is invalid or unavailable. "
                 "Check PG_RUNTIME_DSN and the controller configuration."
             )
         result = run_dispatch_pass(config, compose=compose)
-    except InvalidApplicationRequestError:
+    except InvalidApplicationRequestError as exc:
+        _LOGGER.error(
+            "dispatch_cli_request_rejected phase=dispatch error_type=%s detail=%s",
+            type(exc).__name__,
+            sanitize_log_text(str(exc), max_length=300),
+            extra={
+                "event": "dispatch_cli_failure",
+                "phase": "dispatch",
+                "error_type": type(exc).__name__,
+            },
+        )
         _finish_error("Invalid PostgreSQL dispatch Worker configuration.")
     except KeyboardInterrupt:
         _finish_error("PostgreSQL dispatch interrupted.", exit_code=130)
-    except Exception:
+    except Exception as exc:
+        _LOGGER.error(
+            "dispatch_cli_failed phase=dispatch error_type=%s detail=%s",
+            type(exc).__name__,
+            sanitize_log_text(str(exc), max_length=300),
+            extra={
+                "event": "dispatch_cli_failure",
+                "phase": "dispatch",
+                "error_type": type(exc).__name__,
+            },
+        )
         _finish_error(
             "PostgreSQL dispatch failed. Inspect leadership and dispatch state "
             "before retrying."

@@ -4,9 +4,9 @@ Dependencies: Neutral wire DTOs, canonical errors and standard-library process/f
 """
 
 import json
+import logging
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,20 +20,35 @@ from agent_workflow.contracts.agent_runtime import (
 from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     PLUGIN_EFFORT_ENV,
     PLUGIN_MODEL_ENV,
-    SafeRuntimeExecutionError,
     build_review_prompt,
-    sanitize_stderr,
+    check_cli_subprocess_result,
+    fail_cli_execution,
+    handle_cli_subprocess_timeout,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 _ALLOWED_EFFORTS: frozenset[str | None] = frozenset(
     (None, "low", "medium", "high", "xhigh")
 )
 
 
-def _fail(reason: str) -> NoReturn:
-    message = f"Codex execution failed: {reason}"
-    print(message, file=sys.stderr, flush=True)
-    raise SafeRuntimeExecutionError(message) from None
+def _fail(
+    reason: str,
+    *,
+    dispatch_id: str | None = None,
+    phase: str = "code",
+    error_type: str | None = None,
+) -> NoReturn:
+    fail_cli_execution(
+        logger=_LOGGER,
+        runtime_label="Codex",
+        runtime_name="codex",
+        reason=reason,
+        dispatch_id=dispatch_id,
+        phase=phase,
+        error_type=error_type,
+    )
 
 
 class CodexCliExecutor:
@@ -88,6 +103,7 @@ class CodexCliExecutor:
             if request.spec.effort is not None:
                 cmd.extend(["-c", f'model_reasoning_effort="{request.spec.effort}"'])
             cmd.append("-")
+            started = time.monotonic()
             result = subprocess.run(
                 cmd,
                 input=request.prompt,
@@ -99,26 +115,36 @@ class CodexCliExecutor:
                 timeout=timeout,
                 check=False,
             )
-            returncode = result.returncode
-            if type(returncode) is not int or returncode != 0:
-                snippet = sanitize_stderr(getattr(result, "stderr", None))
-                if type(returncode) is not int:
-                    reason = f"invalid returncode ({type(returncode).__name__})"
-                else:
-                    reason = f"exit code {returncode}"
-                if snippet:
-                    reason = f"{reason} (stderr: {snippet})"
-                _fail(reason)
+            check_cli_subprocess_result(
+                result,
+                logger=_LOGGER,
+                runtime_label="Codex",
+                runtime_name="codex",
+                dispatch_id=request.dispatch_id,
+                phase="code",
+                duration_ms=(time.monotonic() - started) * 1000,
+            )
         except RuntimeExecutionError:
             raise
         except subprocess.TimeoutExpired as exc:
-            snippet = sanitize_stderr(getattr(exc, "stderr", None))
-            reason = f"timed out after {exc.timeout}s"
-            if snippet:
-                reason = f"{reason} (stderr: {snippet})"
-            _fail(reason)
+            handle_cli_subprocess_timeout(
+                exc,
+                logger=_LOGGER,
+                runtime_label="Codex",
+                runtime_name="codex",
+                dispatch_id=request.dispatch_id,
+                phase="code",
+                duration_ms=(time.monotonic() - started) * 1000
+                if "started" in locals()
+                else 0.0,
+            )
         except Exception as exc:
-            _fail(f"unexpected {type(exc).__name__}")
+            _fail(
+                f"unexpected {type(exc).__name__}",
+                dispatch_id=request.dispatch_id,
+                phase="code",
+                error_type=type(exc).__name__,
+            )
         return ExecuteAgentResponse(
             request.version,
             request.dispatch_id,
@@ -217,6 +243,7 @@ class CodexCliExecutor:
                         ["-c", f'model_reasoning_effort="{request.spec.effort}"']
                     )
                 cmd.extend(["--output-last-message", str(output_path), "-"])
+                started = time.monotonic()
                 result = subprocess.run(
                     cmd,
                     input=review_prompt,
@@ -228,22 +255,29 @@ class CodexCliExecutor:
                     timeout=timeout,
                     check=False,
                 )
-                returncode = result.returncode
-                if type(returncode) is not int or returncode != 0:
-                    snippet = sanitize_stderr(getattr(result, "stderr", None))
-                    if type(returncode) is not int:
-                        reason = f"invalid returncode ({type(returncode).__name__})"
-                    else:
-                        reason = f"exit code {returncode}"
-                    if snippet:
-                        reason = f"{reason} (stderr: {snippet})"
-                    _fail(reason)
+                check_cli_subprocess_result(
+                    result,
+                    logger=_LOGGER,
+                    runtime_label="Codex",
+                    runtime_name="codex",
+                    dispatch_id=request.dispatch_id,
+                    phase="review",
+                    duration_ms=(time.monotonic() - started) * 1000,
+                )
                 try:
                     verdict = json.loads(output_path.read_text(encoding="utf-8"))
                 except (OSError, TypeError, ValueError):
-                    _fail("missing or non-JSON review output")
+                    _fail(
+                        "missing or non-JSON review output",
+                        dispatch_id=request.dispatch_id,
+                        phase="review",
+                    )
                 if not isinstance(verdict, dict):
-                    _fail("review verdict must be a JSON object")
+                    _fail(
+                        "review verdict must be a JSON object",
+                        dispatch_id=request.dispatch_id,
+                        phase="review",
+                    )
                 if (
                     verdict.get("verdict")
                     not in ("APPROVED", "CHANGES_REQUESTED", "ESCALATED")
@@ -255,15 +289,30 @@ class CodexCliExecutor:
                     or verdict["blocking_count"] < 0
                     or verdict.get("reviewed_head_sha") != request.input_sha
                 ):
-                    _fail("review verdict has invalid fields")
+                    _fail(
+                        "review verdict has invalid fields",
+                        dispatch_id=request.dispatch_id,
+                        phase="review",
+                    )
                 return json.dumps(verdict, separators=(",", ":"), sort_keys=True)
         except RuntimeExecutionError:
             raise
         except subprocess.TimeoutExpired as exc:
-            snippet = sanitize_stderr(getattr(exc, "stderr", None))
-            reason = f"timed out after {exc.timeout}s"
-            if snippet:
-                reason = f"{reason} (stderr: {snippet})"
-            _fail(reason)
+            handle_cli_subprocess_timeout(
+                exc,
+                logger=_LOGGER,
+                runtime_label="Codex",
+                runtime_name="codex",
+                dispatch_id=request.dispatch_id,
+                phase="review",
+                duration_ms=(time.monotonic() - started) * 1000
+                if "started" in locals()
+                else 0.0,
+            )
         except Exception as exc:
-            _fail(f"unexpected {type(exc).__name__}")
+            _fail(
+                f"unexpected {type(exc).__name__}",
+                dispatch_id=request.dispatch_id,
+                phase="review",
+                error_type=type(exc).__name__,
+            )

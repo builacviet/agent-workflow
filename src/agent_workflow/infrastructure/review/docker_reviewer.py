@@ -41,7 +41,13 @@ from agent_workflow.infrastructure.runtime.docker_runtime import (
     agy_auth_mount_args,
     codex_auth_mount_args,
 )
+from agent_workflow.infrastructure.runtime.failure_diagnostics import (
+    record_container_failure,
+    sanitize_stderr_tail,
+)
 from agent_workflow.infrastructure.runtime.sandbox import _selected_host
+
+_LOGGER = logging.getLogger(__name__)
 
 CONTAINER_BUNDLE_PATH = "/run/review/review_bundle.json"
 DEFAULT_REVIEW_TIMEOUT_SECONDS = 300
@@ -120,6 +126,7 @@ class EphemeralDockerReviewExecutor:
         timeout_seconds: int = DEFAULT_REVIEW_TIMEOUT_SECONDS,
         runner: SubprocessRunner = subprocess.run,
         environ: Mapping[str, str] | None = None,
+        scratch_dir: str | Path | None = None,
     ) -> None:
         if type(timeout_seconds) is not int or not 30 <= timeout_seconds <= 3600:
             raise InvalidApplicationRequestError("invalid reviewer timeout")
@@ -128,6 +135,20 @@ class EphemeralDockerReviewExecutor:
         self._timeout_seconds = timeout_seconds
         self._runner = runner
         self._environ = os.environ if environ is None else environ
+        self._scratch_dir = scratch_dir
+
+    def _resolve_scratch_dir(self, bundle_path: Path) -> Path | None:
+        if self._scratch_dir is not None and str(self._scratch_dir).strip():
+            return Path(self._scratch_dir)
+        if (
+            bundle_path.parent.parent.name == "reviews"
+            and bundle_path.parent.parent.parent != bundle_path.parent.parent
+        ):
+            return bundle_path.parent.parent.parent
+        env_scratch = self._environ.get("WFC_SCRATCH_DIR")
+        if isinstance(env_scratch, str) and env_scratch.strip():
+            return Path(env_scratch.strip())
+        return None
 
     def build_docker_command(
         self,
@@ -231,11 +252,37 @@ class EphemeralDockerReviewExecutor:
                 timeout=min(30, self._timeout_seconds),
                 check=False,
             )
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError) as exc:
+            _LOGGER.warning(
+                "reviewer_volume_inspect_failed runtime=%s error_type=%s stderr_tail=%s",
+                runtime,
+                type(exc).__name__,
+                sanitize_stderr_tail(getattr(exc, "stderr", None)) or "<empty>",
+                extra={
+                    "event": "reviewer_volume_inspect_failed",
+                    "phase": "review",
+                    "runtime": runtime,
+                    "error_type": type(exc).__name__,
+                },
+            )
             raise RuntimeAdmissionError(
                 f"could not inspect reviewer {runtime.capitalize()} auth volume"
             ) from None
         if completed.returncode != 0:
+            stderr_tail = sanitize_stderr_tail(getattr(completed, "stderr", None))
+            _LOGGER.warning(
+                "reviewer_volume_inspect_failed runtime=%s returncode=%s stderr_tail=%s",
+                runtime,
+                completed.returncode,
+                stderr_tail or "<empty>",
+                extra={
+                    "event": "reviewer_volume_inspect_failed",
+                    "phase": "review",
+                    "runtime": runtime,
+                    "returncode": completed.returncode,
+                    "stderr_tail": stderr_tail or None,
+                },
+            )
             raise RuntimeAdmissionError(
                 f"could not inspect reviewer {runtime.capitalize()} auth volume"
             )
@@ -265,9 +312,11 @@ class EphemeralDockerReviewExecutor:
         review_prompt = (
             f"{header}\n\n{request.instructions}" if request.instructions else header
         )
+        dispatch_id = _dispatch_id_for_attempt(request.attempt_id)
+        scratch_dir = self._resolve_scratch_dir(request.bundle_path)
         wire_request = ExecuteAgentRequest(
             version=WIRE_VERSION,
-            dispatch_id=_dispatch_id_for_attempt(request.attempt_id),
+            dispatch_id=dispatch_id,
             input_sha=request.reviewed_head_sha,
             spec=AgentSpec(
                 runtime=request.runtime_spec.runtime,
@@ -281,6 +330,7 @@ class EphemeralDockerReviewExecutor:
         )
         stdin_payload = encode_request(wire_request)
 
+        started = time.monotonic()
         try:
             completed = self._runner(
                 cmd,
@@ -293,21 +343,61 @@ class EphemeralDockerReviewExecutor:
                 timeout=self._timeout_seconds,
                 check=False,
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            duration_ms = round((time.monotonic() - started) * 1000, 1)
+            raw_stderr = getattr(exc, "stderr", None)
+            record_container_failure(
+                _LOGGER,
+                task_id=request.task_id,
+                dispatch_id=dispatch_id,
+                phase="review",
+                returncode=124,
+                duration_ms=duration_ms,
+                stderr_tail=raw_stderr,
+                scratch_dir=scratch_dir,
+                error_type="TimeoutExpired",
+                runtime=request.runtime_spec.runtime,
+                detail=f"ephemeral reviewer container timed out after {self._timeout_seconds}s",
+                output_excerpt=raw_stderr,
+                timed_out=True,
+            )
             raise RuntimeContractError(
                 "ephemeral reviewer container timed out"
             ) from None
         except OSError as exc:
+            duration_ms = round((time.monotonic() - started) * 1000, 1)
+            record_container_failure(
+                _LOGGER,
+                task_id=request.task_id,
+                dispatch_id=dispatch_id,
+                phase="review",
+                returncode=None,
+                duration_ms=duration_ms,
+                stderr_tail=str(exc),
+                scratch_dir=scratch_dir,
+                error_type=type(exc).__name__,
+                runtime=request.runtime_spec.runtime,
+                detail=f"failed to launch ephemeral reviewer container: {exc}",
+            )
             raise RuntimeContractError(
                 f"failed to launch ephemeral reviewer container: {exc}"
             ) from None
 
         if completed.returncode != 0:
-            stderr_summary = " ".join((completed.stderr or "").split())[:500]
-            logging.getLogger(__name__).warning(
-                "reviewer_container_failed returncode=%s stderr=%s",
-                completed.returncode,
-                stderr_summary or "<empty>",
+            duration_ms = round((time.monotonic() - started) * 1000, 1)
+            record_container_failure(
+                _LOGGER,
+                task_id=request.task_id,
+                dispatch_id=dispatch_id,
+                phase="review",
+                returncode=completed.returncode,
+                duration_ms=duration_ms,
+                stderr_tail=completed.stderr,
+                scratch_dir=scratch_dir,
+                error_type="CalledProcessError",
+                runtime=request.runtime_spec.runtime,
+                detail=f"ephemeral reviewer container exited with status {completed.returncode}",
+                output_excerpt=completed.stderr or completed.stdout,
             )
             raise RuntimeContractError(
                 f"ephemeral reviewer container exited with status {completed.returncode}"
