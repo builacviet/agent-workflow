@@ -3,6 +3,7 @@ Responsibility: Read one request, invoke the injected use case and write one res
 Dependencies: Wire schemas, Application and explicit Composition factory.
 """
 
+import logging
 import sys
 from contextlib import redirect_stderr, redirect_stdout
 from typing import TextIO
@@ -23,6 +24,8 @@ from agent_workflow.workers.agent_runtime.interfaces.schemas import (
     decode_request,
     encode_response,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class _Discard:
@@ -57,10 +60,30 @@ def main(
         diagnostic = sanitize_diagnostic(exc.safe_message)
         errors.write(f"{diagnostic or 'agent runtime failed'}\n")
         return 1
-    except RuntimeExecutionError:
+    except RuntimeExecutionError as exc:
+        _LOGGER.error(
+            "agent_runtime_failed phase=code error_type=%s detail=%s",
+            type(exc).__name__,
+            sanitize_diagnostic(str(exc)),
+            extra={
+                "event": "agent_runtime_failed",
+                "phase": "code",
+                "error_type": type(exc).__name__,
+            },
+        )
         errors.write("agent runtime failed\n")
         return 1
-    except Exception:
+    except Exception as exc:
+        _LOGGER.error(
+            "agent_runtime_failed phase=code error_type=%s detail=%s",
+            type(exc).__name__,
+            sanitize_diagnostic(str(exc)),
+            extra={
+                "event": "agent_runtime_failed",
+                "phase": "code",
+                "error_type": type(exc).__name__,
+            },
+        )
         errors.write("agent runtime failed\n")
         return 1
     return 0

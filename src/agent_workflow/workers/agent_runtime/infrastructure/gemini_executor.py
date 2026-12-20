@@ -4,9 +4,9 @@ Dependencies: Neutral wire DTOs, canonical errors and standard-library process/f
 """
 
 import json
+import logging
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import NoReturn
@@ -19,17 +19,32 @@ from agent_workflow.contracts.agent_runtime import (
 from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     PLUGIN_MODEL_ENV,
     PLUGIN_RUNTIME_ENV,
-    SafeRuntimeExecutionError,
     build_review_prompt,
+    check_cli_subprocess_result,
     extract_verdict_json,
-    sanitize_stderr,
+    fail_cli_execution,
+    handle_cli_subprocess_timeout,
 )
 
+_LOGGER = logging.getLogger(__name__)
 
-def _fail(reason: str) -> NoReturn:
-    message = f"Gemini execution failed: {reason}"
-    print(message, file=sys.stderr, flush=True)
-    raise SafeRuntimeExecutionError(message) from None
+
+def _fail(
+    reason: str,
+    *,
+    dispatch_id: str | None = None,
+    phase: str = "code",
+    error_type: str | None = None,
+) -> NoReturn:
+    fail_cli_execution(
+        logger=_LOGGER,
+        runtime_label="Gemini",
+        runtime_name="gemini",
+        reason=reason,
+        dispatch_id=dispatch_id,
+        phase=phase,
+        error_type=error_type,
+    )
 
 
 def _extract_verdict_json(raw_stdout: object) -> str:
@@ -66,6 +81,7 @@ class GeminiCliExecutor:
             timeout = min(request.deadline - time.time(), runtime_limit)
             if timeout <= 0:
                 _fail("expired deadline")
+            started = time.monotonic()
             result = subprocess.run(
                 [
                     "gemini",
@@ -85,26 +101,36 @@ class GeminiCliExecutor:
                 timeout=timeout,
                 check=False,
             )
-            returncode = result.returncode
-            if type(returncode) is not int or returncode != 0:
-                snippet = sanitize_stderr(getattr(result, "stderr", None))
-                if type(returncode) is not int:
-                    reason = f"invalid returncode ({type(returncode).__name__})"
-                else:
-                    reason = f"exit code {returncode}"
-                if snippet:
-                    reason = f"{reason} (stderr: {snippet})"
-                _fail(reason)
+            check_cli_subprocess_result(
+                result,
+                logger=_LOGGER,
+                runtime_label="Gemini",
+                runtime_name="gemini",
+                dispatch_id=request.dispatch_id,
+                phase="code",
+                duration_ms=(time.monotonic() - started) * 1000,
+            )
         except RuntimeExecutionError:
             raise
         except subprocess.TimeoutExpired as exc:
-            snippet = sanitize_stderr(getattr(exc, "stderr", None))
-            reason = f"timed out after {exc.timeout}s"
-            if snippet:
-                reason = f"{reason} (stderr: {snippet})"
-            _fail(reason)
+            handle_cli_subprocess_timeout(
+                exc,
+                logger=_LOGGER,
+                runtime_label="Gemini",
+                runtime_name="gemini",
+                dispatch_id=request.dispatch_id,
+                phase="code",
+                duration_ms=(time.monotonic() - started) * 1000
+                if "started" in locals()
+                else 0.0,
+            )
         except Exception as exc:
-            _fail(f"unexpected {type(exc).__name__}")
+            _fail(
+                f"unexpected {type(exc).__name__}",
+                dispatch_id=request.dispatch_id,
+                phase="code",
+                error_type=type(exc).__name__,
+            )
         return ExecuteAgentResponse(
             request.version,
             request.dispatch_id,
@@ -160,6 +186,7 @@ class GeminiCliExecutor:
                 _fail("expired deadline")
 
             review_prompt = build_review_prompt(request.prompt, bundle_data)
+            started = time.monotonic()
             result = subprocess.run(
                 [
                     "gemini",
@@ -179,24 +206,34 @@ class GeminiCliExecutor:
                 timeout=timeout,
                 check=False,
             )
-            returncode = result.returncode
-            if type(returncode) is not int or returncode != 0:
-                snippet = sanitize_stderr(getattr(result, "stderr", None))
-                if type(returncode) is not int:
-                    reason = f"invalid returncode ({type(returncode).__name__})"
-                else:
-                    reason = f"exit code {returncode}"
-                if snippet:
-                    reason = f"{reason} (stderr: {snippet})"
-                _fail(reason)
+            check_cli_subprocess_result(
+                result,
+                logger=_LOGGER,
+                runtime_label="Gemini",
+                runtime_name="gemini",
+                dispatch_id=request.dispatch_id,
+                phase="review",
+                duration_ms=(time.monotonic() - started) * 1000,
+            )
             return _extract_verdict_json(getattr(result, "stdout", None))
         except RuntimeExecutionError:
             raise
         except subprocess.TimeoutExpired as exc:
-            snippet = sanitize_stderr(getattr(exc, "stderr", None))
-            reason = f"timed out after {exc.timeout}s"
-            if snippet:
-                reason = f"{reason} (stderr: {snippet})"
-            _fail(reason)
+            handle_cli_subprocess_timeout(
+                exc,
+                logger=_LOGGER,
+                runtime_label="Gemini",
+                runtime_name="gemini",
+                dispatch_id=request.dispatch_id,
+                phase="review",
+                duration_ms=(time.monotonic() - started) * 1000
+                if "started" in locals()
+                else 0.0,
+            )
         except Exception as exc:
-            _fail(f"unexpected {type(exc).__name__}")
+            _fail(
+                f"unexpected {type(exc).__name__}",
+                dispatch_id=request.dispatch_id,
+                phase="review",
+                error_type=type(exc).__name__,
+            )

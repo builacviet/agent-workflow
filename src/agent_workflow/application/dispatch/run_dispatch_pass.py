@@ -35,6 +35,7 @@ from agent_workflow.application.task.use_cases.get_coder_assignment import (
 from agent_workflow.budget import dispatch_budget
 from agent_workflow.domain.dispatch.policy import validate_dispatch_eligibility
 from agent_workflow.domain.states import DispatchStatus
+from agent_workflow.observability.redaction import sanitize_log_text
 
 if TYPE_CHECKING:
     from agent_workflow.application.runtime.services.agent_execution import (
@@ -272,7 +273,21 @@ class RunDispatchPassUseCase:
                     claim.dispatch_id,
                     execution,
                 )
-            except Exception:
+            except Exception as exc:
+                logger.error(
+                    "dispatch_cleanup_unconfirmed task_id=%s dispatch_id=%s error_type=%s detail=%s",
+                    claim.task_id,
+                    claim.dispatch_id,
+                    type(exc).__name__,
+                    sanitize_log_text(str(exc), max_length=300),
+                    extra={
+                        "event": "dispatch_cleanup_unconfirmed",
+                        "task_id": claim.task_id,
+                        "dispatch_id": claim.dispatch_id,
+                        "phase": "finalize",
+                        "error_type": type(exc).__name__,
+                    },
+                )
                 raise DispatchCleanupUnconfirmedError(
                     "terminal dispatch cleanup unconfirmed; reconcile engine pin"
                 ) from None
@@ -319,7 +334,16 @@ class RunDispatchPassUseCase:
             )
         except Exception as notify_exc:
             logger.warning(
-                "Best-effort owner notification failed for task=%s event=BLOCKED (%s)",
+                "Best-effort owner notification failed for task=%s dispatch=%s event=BLOCKED error_type=%s detail=%s",
                 claim.task_id,
+                claim.dispatch_id,
                 type(notify_exc).__name__,
+                sanitize_log_text(str(notify_exc), max_length=300),
+                extra={
+                    "event": "owner_notification_failed",
+                    "task_id": claim.task_id,
+                    "dispatch_id": claim.dispatch_id,
+                    "phase": "dispatch",
+                    "error_type": type(notify_exc).__name__,
+                },
             )

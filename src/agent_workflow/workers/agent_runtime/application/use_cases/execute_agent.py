@@ -3,6 +3,7 @@ Responsibility: Validate and execute one agent request with deadline and receipt
 Dependencies: Wire DTOs, canonical errors and injected executor and clock.
 """
 
+import logging
 import math
 import time
 from collections.abc import Callable
@@ -17,8 +18,11 @@ from agent_workflow.contracts.agent_runtime import (
 )
 from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     SafeRuntimeExecutionError,
+    sanitize_diagnostic,
 )
 from agent_workflow.workers.agent_runtime.application.ports import IAgentExecutor
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class ExecuteAgent:
@@ -50,7 +54,22 @@ class ExecuteAgent:
             self._check_deadline(request.deadline)
         except SafeRuntimeExecutionError:
             raise
-        except Exception:
+        except Exception as exc:
+            _LOGGER.error(
+                "agent_execution_failed dispatch_id=%s runtime=%s role=%s error_type=%s detail=%s",
+                request.dispatch_id,
+                request.spec.runtime,
+                request.role,
+                type(exc).__name__,
+                sanitize_diagnostic(str(exc)),
+                extra={
+                    "event": "agent_execution_failed",
+                    "dispatch_id": request.dispatch_id,
+                    "runtime": request.spec.runtime,
+                    "phase": request.role,
+                    "error_type": type(exc).__name__,
+                },
+            )
             raise RuntimeExecutionError("agent execution failed") from None
         try:
             if type(response) is not ExecuteAgentResponse:

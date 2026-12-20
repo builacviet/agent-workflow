@@ -5,6 +5,7 @@ Dependencies: Application Review pass use case and canonical resolved settings.
 
 from __future__ import annotations
 
+import logging
 import sys
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -21,6 +22,9 @@ from agent_workflow.application.review.use_cases.run_review_pass import (
     RunReviewPassOutput,
     RunReviewPassUseCase,
 )
+from agent_workflow.observability.redaction import sanitize_log_text
+
+_LOGGER = logging.getLogger(__name__)
 
 ComposeReview = Callable[
     [ResolvedControllerSettings], AbstractContextManager[RunReviewPassUseCase]
@@ -64,17 +68,47 @@ def run_review_command(
     try:
         try:
             config = prepare()
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError) as exc:
+            _LOGGER.error(
+                "review_cli_config_failed phase=review error_type=%s detail=%s",
+                type(exc).__name__,
+                sanitize_log_text(str(exc), max_length=300),
+                extra={
+                    "event": "review_cli_failure",
+                    "phase": "review",
+                    "error_type": type(exc).__name__,
+                },
+            )
             _finish_error(
                 "PostgreSQL review configuration is invalid or unavailable. "
                 "Check PG_RUNTIME_DSN and the controller configuration."
             )
         result = run_review_pass(config, compose=compose)
-    except InvalidApplicationRequestError:
+    except InvalidApplicationRequestError as exc:
+        _LOGGER.error(
+            "review_cli_request_rejected phase=review error_type=%s detail=%s",
+            type(exc).__name__,
+            sanitize_log_text(str(exc), max_length=300),
+            extra={
+                "event": "review_cli_failure",
+                "phase": "review",
+                "error_type": type(exc).__name__,
+            },
+        )
         _finish_error("Invalid PostgreSQL review configuration.")
     except KeyboardInterrupt:
         _finish_error("PostgreSQL review interrupted.", exit_code=130)
-    except Exception:
+    except Exception as exc:
+        _LOGGER.error(
+            "review_cli_failed phase=review error_type=%s detail=%s",
+            type(exc).__name__,
+            sanitize_log_text(str(exc), max_length=300),
+            extra={
+                "event": "review_cli_failure",
+                "phase": "review",
+                "error_type": type(exc).__name__,
+            },
+        )
         _finish_error(
             "PostgreSQL review failed. Inspect review queue and claim state "
             "before retrying."

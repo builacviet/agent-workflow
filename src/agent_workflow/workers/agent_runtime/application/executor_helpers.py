@@ -4,7 +4,9 @@ Dependencies: Standard library and canonical application exceptions.
 """
 
 import json
+import logging
 import re
+import sys
 from collections.abc import Callable, Mapping
 from typing import NoReturn
 
@@ -17,14 +19,29 @@ PLUGIN_EFFORT_ENV = "WFC_PLUGIN_EFFORT"
 _MAX_STDERR_CHARS = 500
 _MAX_DIAGNOSTIC_CHARS = 590
 _SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1[REDACTED]"),
+    (
+        re.compile(
+            r"-----BEGIN [^-]+-----.*?(?:-----END [^-]+-----|$)",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        "[REDACTED_PEM]",
+    ),
+    (
+        re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s:@]+):([^@\s]+)@"),
+        r"\1[REDACTED]@",
+    ),
+    (re.compile(r"(?i)(bearer|basic)\s+[A-Za-z0-9._~+/=-]+"), r"\1 [REDACTED]"),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{16,}\b"), "[REDACTED]"),
     (re.compile(r"\bya29\.[0-9A-Za-z._-]+\b"), "[REDACTED]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b"), "[REDACTED]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{8,}\b"), "[REDACTED]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]+\b"), "[REDACTED]"),
+    (re.compile(r"\bxox[baprs]-[A-Za-z0-9-]+\b"), "[REDACTED]"),
     (
         re.compile(
-            r"(?i)([\"']?(?:api[_-]?key|token|secret|password)[\"']?\s*[=:]\s*)"
+            r"(?i)([\"']?(?:api[_-]?key|apikey|access[_-]?key|private[_-]?key|"
+            r"client[_-]?secret|webhook[_-]?secret|signing[_-]?secret|dsn|"
+            r"token|secret|password|passwd)[\"']?\s*[=:]\s*)"
             r"(?!\[REDACTED\])"
             r"(?:([\"'])(?:\\.|(?!\2).)*\2|[\"'][^\s,;]*|[^\s,;\"'\}\]]+)"
         ),
@@ -104,6 +121,119 @@ class SafeRuntimeExecutionError(RuntimeExecutionError):
         sanitized = sanitize_diagnostic(message)
         self.safe_message = sanitized
         super().__init__(sanitized or "agent runtime failed")
+
+
+def fail_cli_execution(
+    *,
+    logger: logging.Logger,
+    runtime_label: str,
+    runtime_name: str,
+    reason: str,
+    dispatch_id: str | None = None,
+    task_id: str | None = None,
+    phase: str = "code",
+    returncode: int | None = None,
+    duration_ms: float | None = None,
+    stderr_tail: str = "",
+    error_type: str | None = None,
+) -> NoReturn:
+    """Log sanitized container_failed context, emit stderr diagnostic, and raise fail-closed."""
+    safe_tail = sanitize_stderr(stderr_tail)
+    rounded_duration = round(float(duration_ms), 1) if duration_ms is not None else None
+    logger.error(
+        "container_failed task_id=%s dispatch_id=%s phase=%s runtime=%s returncode=%s duration_ms=%s stderr_tail=%s",
+        task_id or "unknown",
+        dispatch_id or "unknown",
+        phase,
+        runtime_name,
+        returncode,
+        rounded_duration,
+        safe_tail or "<empty>",
+        extra={
+            "event": "container_failed",
+            "task_id": task_id,
+            "dispatch_id": dispatch_id,
+            "phase": phase,
+            "runtime": runtime_name,
+            "error_type": error_type,
+            "returncode": returncode,
+            "duration_ms": rounded_duration,
+            "stderr_tail": safe_tail or None,
+        },
+    )
+    message = f"{runtime_label} execution failed: {reason}"
+    print(message, file=sys.stderr, flush=True)
+    raise SafeRuntimeExecutionError(message) from None
+
+
+def check_cli_subprocess_result(
+    result: object,
+    *,
+    logger: logging.Logger,
+    runtime_label: str,
+    runtime_name: str,
+    dispatch_id: str | None,
+    phase: str,
+    duration_ms: float,
+) -> None:
+    """Validate subprocess returncode and fail closed with redacted container_failed log."""
+    returncode = getattr(result, "returncode", None)
+    if type(returncode) is int and returncode == 0:
+        return
+    raw_stderr = getattr(result, "stderr", None)
+    snippet = sanitize_stderr(raw_stderr)
+    if type(returncode) is not int:
+        reason = f"invalid returncode ({type(returncode).__name__})"
+        logged_rc: int | None = None
+        error_type = "InvalidReturnCode"
+    else:
+        reason = f"exit code {returncode}"
+        logged_rc = returncode
+        error_type = "CalledProcessError"
+    if snippet:
+        reason = f"{reason} (stderr: {snippet})"
+    fail_cli_execution(
+        logger=logger,
+        runtime_label=runtime_label,
+        runtime_name=runtime_name,
+        reason=reason,
+        dispatch_id=dispatch_id,
+        phase=phase,
+        returncode=logged_rc,
+        duration_ms=duration_ms,
+        stderr_tail=snippet,
+        error_type=error_type,
+    )
+
+
+def handle_cli_subprocess_timeout(
+    exc: BaseException,
+    *,
+    logger: logging.Logger,
+    runtime_label: str,
+    runtime_name: str,
+    dispatch_id: str | None,
+    phase: str,
+    duration_ms: float,
+) -> NoReturn:
+    """Fail closed on CLI subprocess timeout with redacted container_failed log."""
+    snippet = sanitize_stderr(getattr(exc, "stderr", None))
+    timeout_val = getattr(exc, "timeout", "?")
+    reason = f"timed out after {timeout_val}s"
+    if snippet:
+        reason = f"{reason} (stderr: {snippet})"
+    fail_cli_execution(
+        logger=logger,
+        runtime_label=runtime_label,
+        runtime_name=runtime_name,
+        reason=reason,
+        dispatch_id=dispatch_id,
+        phase=phase,
+        returncode=124,
+        duration_ms=duration_ms,
+        stderr_tail=snippet,
+        error_type="TimeoutExpired",
+    )
 
 
 def extract_verdict_json(

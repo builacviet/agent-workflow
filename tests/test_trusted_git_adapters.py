@@ -89,7 +89,9 @@ def test_http_child_is_adjacent_package_script_runnable_without_project_imports(
         timeout=5,
     )
     assert result.returncode == 1
-    assert result.stdout == result.stderr == b""
+    assert result.stdout == b""
+    assert b"http_transport_failed" in result.stderr
+    assert b"error_type=" in result.stderr
 
 
 def test_prepare_owns_identity_and_verification_before_source_operation():

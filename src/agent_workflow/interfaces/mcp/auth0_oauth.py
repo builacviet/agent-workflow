@@ -20,6 +20,8 @@ import httpx
 import jwt
 from mcp.server.auth.provider import AccessToken
 
+from agent_workflow.observability.redaction import sanitize_log_text
+
 # Preserve the logger category used by existing diagnostics configuration.
 _LOG = logging.getLogger("agent_workflow.auth0_oauth")
 
@@ -31,7 +33,13 @@ _ANTIGRAVITY_CIMD = re.compile(
     r"https://antigravity[.]google/oauth/client-metadata[.]json"
 )
 _AUTH0_RECORD_ID = re.compile(r"tpc_[A-Za-z0-9_-]{6,256}")
+_JWT_LIKE_RE = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?\b")
 _MAX_ALLOWED_CLIENTS = 8
+
+
+def _sanitize_oauth_error(exc: Exception) -> str:
+    cleaned = sanitize_log_text(str(exc), max_length=200)
+    return _JWT_LIKE_RE.sub("[REDACTED_JWT]", cleaned)
 
 
 def _is_cimd_url(value: str) -> bool:
@@ -205,7 +213,18 @@ class Auth0TokenVerifier:
             return self._reject("token_format")
         try:
             header = jwt.get_unverified_header(token)
-        except Exception:
+        except Exception as exc:
+            _LOG.warning(
+                "auth0_oauth_exception code=%s error_type=%s detail=%s",
+                "jwt_header",
+                type(exc).__name__,
+                _sanitize_oauth_error(exc),
+                extra={
+                    "event": "auth0_oauth_exception",
+                    "phase": "auth",
+                    "error_type": type(exc).__name__,
+                },
+            )
             return self._reject("jwt_header")
         if header.get("alg") != "RS256":
             return self._reject("jwt_algorithm")
@@ -214,7 +233,18 @@ class Auth0TokenVerifier:
             return self._reject("jwt_kid")
         try:
             key = await self._get_key(kid)
-        except Exception:
+        except Exception as exc:
+            _LOG.error(
+                "auth0_oauth_exception code=%s error_type=%s detail=%s",
+                "jwks_unavailable",
+                type(exc).__name__,
+                _sanitize_oauth_error(exc),
+                extra={
+                    "event": "auth0_oauth_exception",
+                    "phase": "auth",
+                    "error_type": type(exc).__name__,
+                },
+            )
             return self._reject("jwks_unavailable")
         if key is None:
             return self._reject("jwt_unknown_kid")
@@ -242,7 +272,18 @@ class Auth0TokenVerifier:
             return self._reject("jwt_bad_signature")
         except jwt.PyJWTError:
             return self._reject("jwt_invalid_claims")
-        except Exception:
+        except Exception as exc:
+            _LOG.warning(
+                "auth0_oauth_exception code=%s error_type=%s detail=%s",
+                "jwt_decode_error",
+                type(exc).__name__,
+                _sanitize_oauth_error(exc),
+                extra={
+                    "event": "auth0_oauth_exception",
+                    "phase": "auth",
+                    "error_type": type(exc).__name__,
+                },
+            )
             return self._reject("jwt_decode_error")
 
         subject = claims.get("sub")
@@ -271,7 +312,18 @@ class Auth0TokenVerifier:
                 resource=self.config.resource,
                 subject=subject,
             )
-        except Exception:
+        except Exception as exc:
+            _LOG.warning(
+                "auth0_oauth_exception code=%s error_type=%s detail=%s",
+                "access_token_error",
+                type(exc).__name__,
+                _sanitize_oauth_error(exc),
+                extra={
+                    "event": "auth0_oauth_exception",
+                    "phase": "auth",
+                    "error_type": type(exc).__name__,
+                },
+            )
             return self._reject("access_token_error")
         self._diagnose("verified")
         return verified

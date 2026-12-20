@@ -4,15 +4,19 @@ Dependencies: Standard library and explicit worker Composition/Presentation entr
 """
 
 import json
+import logging
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import TextIO
 
 from agent_workflow.application.exceptions import RuntimeExecutionError
 from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     PLUGIN_RUNTIME_ENV,
+    sanitize_diagnostic,
+    sanitize_stderr,
 )
 from agent_workflow.workers.agent_runtime.composition.dependencies import (
     create_execute_agent,
@@ -25,13 +29,68 @@ from agent_workflow.workers.agent_runtime.interfaces.schemas import (
     decode_request,
 )
 
+_LOGGER = logging.getLogger(__name__)
 
-def run(args: list[str]) -> int:
+
+def run(args: list[str], *, phase: str = "test") -> int:
+    started = time.monotonic()
     try:
-        return subprocess.run(
-            args, timeout=int(os.environ.get("WFC_RUNTIME_SECONDS", "1800"))
-        ).returncode
-    except subprocess.TimeoutExpired:
+        completed = subprocess.run(
+            args,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=int(os.environ.get("WFC_RUNTIME_SECONDS", "1800")),
+        )
+        raw_stderr = getattr(completed, "stderr", None)
+        if isinstance(raw_stderr, str) and raw_stderr:
+            sys.stderr.write(raw_stderr)
+            sys.stderr.flush()
+        if completed.returncode != 0:
+            duration_ms = round((time.monotonic() - started) * 1000, 1)
+            stderr_tail = sanitize_stderr(raw_stderr)
+            _LOGGER.error(
+                "container_failed phase=%s returncode=%s duration_ms=%s stderr_tail=%s",
+                phase,
+                completed.returncode,
+                duration_ms,
+                stderr_tail or "<empty>",
+                extra={
+                    "event": "container_failed",
+                    "phase": phase,
+                    "error_type": "CalledProcessError",
+                    "returncode": completed.returncode,
+                    "duration_ms": duration_ms,
+                    "stderr_tail": stderr_tail or None,
+                },
+            )
+        return completed.returncode
+    except subprocess.TimeoutExpired as exc:
+        duration_ms = round((time.monotonic() - started) * 1000, 1)
+        raw_stderr = getattr(exc, "stderr", None)
+        if isinstance(raw_stderr, bytes):
+            sys.stderr.write(raw_stderr.decode("utf-8", errors="replace"))
+            sys.stderr.flush()
+        elif isinstance(raw_stderr, str) and raw_stderr:
+            sys.stderr.write(raw_stderr)
+            sys.stderr.flush()
+        stderr_tail = sanitize_stderr(raw_stderr)
+        _LOGGER.error(
+            "container_failed phase=%s returncode=%s duration_ms=%s stderr_tail=%s",
+            phase,
+            124,
+            duration_ms,
+            stderr_tail or "<empty>",
+            extra={
+                "event": "container_failed",
+                "phase": phase,
+                "error_type": "TimeoutExpired",
+                "returncode": 124,
+                "duration_ms": duration_ms,
+                "stderr_tail": stderr_tail or None,
+            },
+        )
         return 124
 
 
@@ -99,10 +158,30 @@ def _run_review(
         output.write(verdict_json + "\n")
         return 0
     except RuntimeExecutionError as exc:
+        _LOGGER.error(
+            "review_runtime_failed phase=review error_type=%s detail=%s",
+            type(exc).__name__,
+            sanitize_diagnostic(str(exc)),
+            extra={
+                "event": "review_runtime_failed",
+                "phase": "review",
+                "error_type": type(exc).__name__,
+            },
+        )
         errors.write(f"{exc}\n")
         return 1
     except Exception as exc:
-        detail = " ".join(str(exc).split())[:300]
+        detail = sanitize_diagnostic(str(exc))[:300]
+        _LOGGER.error(
+            "review_runtime_failed phase=review error_type=%s detail=%s",
+            type(exc).__name__,
+            detail,
+            extra={
+                "event": "review_runtime_failed",
+                "phase": "review",
+                "error_type": type(exc).__name__,
+            },
+        )
         suffix = f": {detail}" if detail else ""
         errors.write(f"review runtime failed ({type(exc).__name__}{suffix})\n")
         return 1
@@ -181,7 +260,8 @@ def main() -> int:
                 "python",
                 "-c",
                 PROBE,
-            ]
+            ],
+            phase="probe",
         )
     raise SystemExit("expected code, review, test or probe")
 
