@@ -25,6 +25,8 @@ from agent_workflow.composition.mcp_deps import (
 )
 from agent_workflow.interfaces.mcp.security import TECHLEAD_SCOPE
 from agent_workflow.interfaces.mcp.tools import register_tools
+from agent_workflow.observability.log_context import log_context
+from agent_workflow.observability.structured_logging import service_log_scope
 
 
 def server_bind_host() -> str:
@@ -159,7 +161,8 @@ def build_mcp_server() -> FastMCP:
 
 
 def main() -> None:
-    build_mcp_server().run(transport="streamable-http")
+    with log_context(service="mcp"), service_log_scope(service="mcp"):
+        build_mcp_server().run(transport="streamable-http")
 
 
 if __name__ == "__main__":

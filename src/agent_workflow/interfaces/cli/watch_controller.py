@@ -35,6 +35,8 @@ from agent_workflow.interfaces.cli import (
     review_controller,
 )
 from agent_workflow.observability.correlation import correlation_scope
+from agent_workflow.observability.log_context import log_context
+from agent_workflow.observability.structured_logging import dual_sink_log_scope
 
 _LOGGER = logging.getLogger("agent_workflow.interfaces.cli.watch_controller")
 sleep = time.sleep
@@ -114,7 +116,7 @@ def run_watch_loop(
     def ci_tick() -> bool:
         nonlocal ci_startup
         is_startup = ci_startup
-        with compose_ci(ci_config) as use_case:
+        with log_context(phase="ci"), compose_ci(ci_config) as use_case:
             result = ci_controller.run_ci_pass(
                 use_case, ci_controller.CiRunRequest(startup=is_startup)
             )
@@ -122,7 +124,10 @@ def run_watch_loop(
         return result.observed_count > 0
 
     def review_tick() -> bool:
-        result = review_controller.run_review_pass(ci_config, compose=compose_review)
+        with log_context(phase="review"):
+            result = review_controller.run_review_pass(
+                ci_config, compose=compose_review
+            )
         return result.reviewed
 
     def dispatch_tick() -> bool:
@@ -170,24 +175,25 @@ def run_watch_loop(
                         slot_released=item.slot is None,
                     )
 
-        try:
-            result = dispatch_controller.run_dispatch_pass(
-                dispatch_config, compose=observing_compose
-            )
-        except Exception as exc:
-            notice = getattr(exc, "dispatch_blocked_notice", None)
-            if isinstance(notice, DispatchBlockedNotice):
-                warned_dispatch_ids.add(notice.dispatch_id)
-                _log_blocked_warning(
-                    task_id=notice.task_id,
-                    dispatch_id=notice.dispatch_id,
-                    status=notice.status,
-                    slot_released=notice.slot_released,
+        with log_context(phase="dispatch"):
+            try:
+                result = dispatch_controller.run_dispatch_pass(
+                    dispatch_config, compose=observing_compose
                 )
+            except Exception as exc:
+                notice = getattr(exc, "dispatch_blocked_notice", None)
+                if isinstance(notice, DispatchBlockedNotice):
+                    warned_dispatch_ids.add(notice.dispatch_id)
+                    _log_blocked_warning(
+                        task_id=notice.task_id,
+                        dispatch_id=notice.dispatch_id,
+                        status=notice.status,
+                        slot_released=notice.slot_released,
+                    )
+                emit_blocked_items()
+                raise
             emit_blocked_items()
-            raise
-        emit_blocked_items()
-        return result.worker_completed
+            return result.worker_completed
 
     use_case = RunControllerWatchUseCase(
         ci_tick=ci_tick,
@@ -250,15 +256,24 @@ def run_watch_command(
                     2,
                 )
 
-            summary = run_watch_loop(
-                ci_config=ci_config,
-                dispatch_config=dispatch_config,
-                watch_config=watch_config,
-                compose_ci=compose_ci,
-                compose_review=compose_review,
-                compose_dispatch=compose_dispatch,
-                sleep=sleep,
+            scratch_dir = (
+                dispatch_config.worker.scratch
+                if dispatch_config.worker is not None
+                else None
             )
+            with (
+                log_context(service="controller"),
+                dual_sink_log_scope(scratch_dir=scratch_dir),
+            ):
+                summary = run_watch_loop(
+                    ci_config=ci_config,
+                    dispatch_config=dispatch_config,
+                    watch_config=watch_config,
+                    compose_ci=compose_ci,
+                    compose_review=compose_review,
+                    compose_dispatch=compose_dispatch,
+                    sleep=sleep,
+                )
 
             if summary.stopped_by_interrupt:
                 print(
