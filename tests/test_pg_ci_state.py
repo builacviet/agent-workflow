@@ -1602,10 +1602,8 @@ def test_pg_pr_merge_promotes_queued_children_and_respects_multi_dependencies(se
                 .values(status="APPROVED")
             )
 
-        with (
-            factory.get_scoped_session() as session,
-            SqlAlchemyUnitOfWork(session) as uow,
-        ):
+        with factory.get_scoped_session() as session:
+            uow = SqlAlchemyUnitOfWork(session)
             backlog_repo = PostgresTaskBacklogRepository(session)
             create_uc = CreateTaskUseCase(uow, backlog_repo, clock=lambda: 200.0)
             c1 = create_uc.execute(
@@ -1629,10 +1627,8 @@ def test_pg_pr_merge_promotes_queued_children_and_respects_multi_dependencies(se
             assert c1.status == WorkflowStatus.QUEUED
             assert c1.base_sha is None
 
-        with (
-            factory.get_scoped_session() as session,
-            SqlAlchemyUnitOfWork(session) as uow,
-        ):
+        with factory.get_scoped_session() as session:
+            uow = SqlAlchemyUnitOfWork(session)
             backlog_repo = PostgresTaskBacklogRepository(session)
             create_uc = CreateTaskUseCase(uow, backlog_repo, clock=lambda: 201.0)
             c2 = create_uc.execute(
@@ -1796,10 +1792,8 @@ def test_pg_pr_cancelled_does_not_promote_queued_child(setup):
             conn.execute(
                 update(Task).where(Task.task_id == parent_id).values(status="APPROVED")
             )
-        with (
-            factory.get_scoped_session() as session,
-            SqlAlchemyUnitOfWork(session) as uow,
-        ):
+        with factory.get_scoped_session() as session:
+            uow = SqlAlchemyUnitOfWork(session)
             CreateTaskUseCase(
                 uow, PostgresTaskBacklogRepository(session), clock=lambda: 300.0
             ).execute(
