@@ -16,7 +16,7 @@ from agent_workflow.application.ci.use_cases.request_ci_repair import (
     RequestCiRepairUseCase,
 )
 from agent_workflow.composition.ci_deps import create_ci_reconcile_use_case
-from agent_workflow.domain.ci_evidence import WebhookNotification
+from agent_workflow.domain.ci_evidence import REQUIRED_CI_JOBS, WebhookNotification
 from agent_workflow.domain.states import CiVerdict, WorkflowStatus
 from agent_workflow.domain.workflow_identity import REPOSITORY
 from agent_workflow.infrastructure.ci.repair_repository import (
@@ -183,23 +183,26 @@ def test_ci_failure_auto_repair_then_pass_and_limit_through_ci_controller():
             "head": {"sha": head_sha},
         }
         checks.list_check_runs.return_value = {
-            "total_count": 1,
+            "total_count": len(REQUIRED_CI_JOBS),
             "check_runs": [
                 {
-                    "id": 10,
-                    "name": "Python tests",
+                    "id": 10 + idx,
+                    "name": job_name,
                     "head_sha": head_sha,
                     "app": {"slug": "github-actions"},
                     "status": "completed",
-                    "conclusion": conclusion,
+                    "conclusion": conclusion if idx == 0 else "success",
                     "completed_at": "2026-12-16T10:00:00Z",
                     "event": "push",
                     "workflow_path": ".github/workflows/v1-ci.yml",
                     "tested_sha": head_sha,
                     "workflow_run_id": 44,
                     "run_attempt": 1,
-                    "failed_steps": ["Run pytest"] if conclusion == "failure" else [],
+                    "failed_steps": (
+                        ["Run pytest"] if idx == 0 and conclusion == "failure" else []
+                    ),
                 }
+                for idx, job_name in enumerate(REQUIRED_CI_JOBS)
             ],
         }
         return checks

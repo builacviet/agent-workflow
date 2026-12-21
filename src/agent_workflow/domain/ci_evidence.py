@@ -9,6 +9,17 @@ from agent_workflow.domain.states import CiVerdict
 
 Verdict = Literal["SUCCESS", "FAILURE", "BLOCKED"]
 
+REQUIRED_CI_WORKFLOW_NAME = "V1 CI"
+REQUIRED_CI_JOBS: tuple[str, ...] = (
+    "Python tests",
+    "PostgreSQL Alembic migration",
+    "PostgreSQL dev Compose smoke",
+)
+REQUIRED_CI_JOB_SET: frozenset[str] = frozenset(REQUIRED_CI_JOBS)
+REQUIRED_CI_CHECK_NAMES: frozenset[str] = REQUIRED_CI_JOB_SET | frozenset(
+    {REQUIRED_CI_WORKFLOW_NAME}
+)
+
 
 @dataclass(frozen=True, slots=True)
 class CiEvidence:
@@ -76,7 +87,7 @@ def validate_evidence(evidence: CiEvidence) -> None:
     if type(evidence) is not CiEvidence:
         raise BusinessRuleError("untrusted CI evidence type")
     if (
-        evidence.check_name != "Python tests"
+        evidence.check_name not in REQUIRED_CI_CHECK_NAMES
         or evidence.check_app_slug != "github-actions"
         or type(evidence.installation_id) is not int
         or evidence.installation_id <= 0

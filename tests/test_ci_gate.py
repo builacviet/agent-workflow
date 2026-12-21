@@ -7,6 +7,7 @@ import pytest
 from agent_workflow.application.ci.dtos import CiRequest
 from agent_workflow.application.ci.verification import verify_ci
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
+from agent_workflow.domain.ci_evidence import REQUIRED_CI_JOBS
 
 REPO = "builacviet/agent-workflow"
 HEAD = "a" * 40
@@ -47,11 +48,18 @@ def run(conclusion="success", **changes):
     } | changes
 
 
+def all_runs(conclusion="success", **changes):
+    return [
+        run(conclusion=conclusion, id=19 + idx, name=job_name, **changes)
+        for idx, job_name in enumerate(REQUIRED_CI_JOBS)
+    ]
+
+
 class FakeGitHub:
     installation_id = 17
 
     def __init__(self, runs=None, head=HEAD):
-        self.runs = [run()] if runs is None else runs
+        self.runs = all_runs() if runs is None else runs
         self.head = head
         self.calls = []
 
@@ -84,7 +92,7 @@ def test_c01_true_head_success_and_serializable_evidence():
     client = FakeGitHub()
     ev = verdict(client)
     assert ev.verdict == "SUCCESS" and ev.tested_sha == HEAD
-    assert ev.check_run_id == 19 and ev.check_name == "Python tests"
+    assert ev.check_run_id == 21 and ev.check_name == "Python tests"
     assert ev.as_dict()["observed_at"] == WHEN.isoformat()
     assert client.calls == ["pr", ("checks", HEAD), "pr"]
 
@@ -93,17 +101,66 @@ def test_c01_true_head_success_and_serializable_evidence():
     "runs,reason",
     [
         ([], "REQUIRED_CHECK_MISSING"),
+        (
+            [
+                run(id=19, name="Python tests"),
+                run(id=20, name="PostgreSQL Alembic migration"),
+            ],
+            "REQUIRED_CHECK_MISSING",
+        ),
         ([run(status="queued", conclusion=None)], "CHECK_PENDING"),
         ([run(status="in_progress", conclusion=None)], "CHECK_PENDING"),
-        ([run(conclusion="cancelled")], "CHECK_CONCLUSION_UNVERIFIED"),
-        ([run(conclusion="timed_out")], "CHECK_CONCLUSION_UNVERIFIED"),
-        ([run(conclusion="neutral")], "CHECK_CONCLUSION_UNVERIFIED"),
-        ([run(conclusion=None)], "CHECK_CONCLUSION_UNVERIFIED"),
+        (
+            [
+                run(id=19, name="Python tests"),
+                run(
+                    id=20,
+                    name="PostgreSQL Alembic migration",
+                    status="in_progress",
+                    conclusion=None,
+                ),
+                run(id=21, name="PostgreSQL dev Compose smoke"),
+            ],
+            "CHECK_PENDING",
+        ),
+        (
+            [
+                run(id=19, name="Python tests"),
+                run(id=20, name="PostgreSQL Alembic migration", conclusion="neutral"),
+                run(id=21, name="PostgreSQL dev Compose smoke"),
+            ],
+            "CHECK_CONCLUSION_UNVERIFIED",
+        ),
+        (
+            [
+                run(id=19, name="Python tests"),
+                run(id=20, name="PostgreSQL Alembic migration", conclusion=None),
+                run(id=21, name="PostgreSQL dev Compose smoke"),
+            ],
+            "CHECK_CONCLUSION_UNVERIFIED",
+        ),
     ],
 )
 def test_c02_c07_missing_pending_unaccepted_conclusion(runs, reason):
     ev = verdict(FakeGitHub(runs))
     assert (ev.verdict, ev.reason) == ("BLOCKED", reason)
+
+
+@pytest.mark.parametrize("bad_conclusion", ["failure", "cancelled", "timed_out"])
+@pytest.mark.parametrize("failing_job", REQUIRED_CI_JOBS)
+def test_any_required_job_failure_cancelled_or_timed_out_returns_failure(
+    bad_conclusion, failing_job
+):
+    runs = [
+        run(
+            id=19 + idx,
+            name=job_name,
+            conclusion=bad_conclusion if job_name == failing_job else "success",
+        )
+        for idx, job_name in enumerate(REQUIRED_CI_JOBS)
+    ]
+    ev = verdict(FakeGitHub(runs))
+    assert (ev.verdict, ev.reason) == ("FAILURE", "REQUIRED_CHECK_FAILED")
 
 
 def test_c03_stale_pr_head_blocks_before_check_query():
@@ -125,9 +182,19 @@ def test_c05_completed_failure_returned_without_review_count():
 
 
 def test_c06_failed_then_passed_rerun_on_same_sha_requires_owner():
-    ev = verdict(FakeGitHub([run("success")]), previous_failure_for_sha=True)
+    ev = verdict(FakeGitHub(all_runs("success")), previous_failure_for_sha=True)
     assert ev.verdict == "BLOCKED" and ev.reason == "SAME_SHA_FAILURE_CONFLICT"
-    ev2 = verdict(FakeGitHub([run("failure"), run("success", id=20)]))
+    ev2 = verdict(
+        FakeGitHub(
+            [
+                *all_runs("failure"),
+                *[
+                    run(conclusion="success", id=30 + idx, name=job_name)
+                    for idx, job_name in enumerate(REQUIRED_CI_JOBS)
+                ],
+            ]
+        )
+    )
     assert ev2.verdict == "BLOCKED" and ev2.reason == "SAME_SHA_FAILURE_CONFLICT"
 
 
@@ -145,7 +212,7 @@ def test_c08_webhook_says_success_but_api_evidence_missing():
 
 
 def test_enriched_actions_provenance_is_recorded():
-    ev = verdict(FakeGitHub([run(workflow_run_id=123, run_attempt=2)]))
+    ev = verdict(FakeGitHub(all_runs(workflow_run_id=123, run_attempt=2)))
     assert ev.verdict == "SUCCESS"
     assert (ev.workflow_run_id, ev.run_attempt) == (123, 2)
 
@@ -156,7 +223,7 @@ def test_partial_actions_provenance_blocks():
 
 
 def test_pull_request_check_with_matching_head_passes_and_enforces_strict_binding():
-    ev = verdict(FakeGitHub([run(event="pull_request", tested_sha=None)]))
+    ev = verdict(FakeGitHub(all_runs(event="pull_request", tested_sha=None)))
     assert (ev.verdict, ev.reason) == ("SUCCESS", "REQUIRED_CHECK_PASSED")
     assert ev.tested_sha == HEAD
 
@@ -186,7 +253,7 @@ def test_pull_request_check_with_matching_head_passes_and_enforces_strict_bindin
     )
 
     ev_conflict = verdict(
-        FakeGitHub([run(event="pull_request", conclusion="success")]),
+        FakeGitHub(all_runs(event="pull_request", conclusion="success")),
         previous_failure_for_sha=True,
     )
     assert (ev_conflict.verdict, ev_conflict.reason) == (

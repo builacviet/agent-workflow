@@ -4,6 +4,7 @@ import pytest
 
 from agent_workflow.application.ci.dtos import CiRequest
 from agent_workflow.application.ci.verification import verify_ci
+from agent_workflow.domain.ci_evidence import REQUIRED_CI_JOBS
 from agent_workflow.infrastructure.ci.github_checks import ControllerChecksClient
 from agent_workflow.infrastructure.ci.github_ci_types import (
     DECISIVE_CONCLUSIONS,
@@ -65,38 +66,90 @@ def test_app_adapter_paginates_all_checks_before_verdict():
         page = int(path.split("page=")[-1])
         chunk = list(range(100)) if page == 1 else [100]
         if "/actions/runs/456/jobs?" in path:
-            return {
-                "total_count": 101,
-                "jobs": [
-                    {
-                        "id": n + 1,
-                        "name": "Python tests",
-                        "head_sha": SHA,
-                        "run_id": 456,
-                        "run_attempt": 1,
-                        "workflow_name": "V1 CI",
-                        "status": "completed",
-                        "conclusion": "success",
-                    }
-                    for n in chunk
-                ],
-            }
-        assert "/check-runs?" in path and "filter=all" in path
-        return {
-            "total_count": 101,
-            "check_runs": [
+            jobs = [
                 {
                     "id": n + 1,
-                    "name": "Python tests",
+                    "name": "Python tests" if n == 0 else f"Extra job {n}",
                     "head_sha": SHA,
-                    "check_suite": {"id": 456},
-                    "app": {"slug": "github-actions"},
+                    "run_id": 456,
+                    "run_attempt": 1,
+                    "workflow_name": "V1 CI",
                     "status": "completed",
                     "conclusion": "success",
-                    "completed_at": "2026-11-10T00:00:00Z",
                 }
                 for n in chunk
-            ],
+            ]
+            if page == 2:
+                jobs.extend(
+                    [
+                        {
+                            "id": 201,
+                            "name": "PostgreSQL Alembic migration",
+                            "head_sha": SHA,
+                            "run_id": 456,
+                            "run_attempt": 1,
+                            "workflow_name": "V1 CI",
+                            "status": "completed",
+                            "conclusion": "success",
+                        },
+                        {
+                            "id": 202,
+                            "name": "PostgreSQL dev Compose smoke",
+                            "head_sha": SHA,
+                            "run_id": 456,
+                            "run_attempt": 1,
+                            "workflow_name": "V1 CI",
+                            "status": "completed",
+                            "conclusion": "success",
+                        },
+                    ]
+                )
+            return {
+                "total_count": 103,
+                "jobs": jobs,
+            }
+        assert "/check-runs?" in path and "filter=all" in path
+        check_runs = [
+            {
+                "id": n + 1,
+                "name": "Python tests" if n == 0 else f"Extra job {n}",
+                "head_sha": SHA,
+                "check_suite": {"id": 456},
+                "app": {"slug": "github-actions"},
+                "status": "completed",
+                "conclusion": "success",
+                "completed_at": "2026-11-10T00:00:00Z",
+            }
+            for n in chunk
+        ]
+        if page == 2:
+            check_runs.extend(
+                [
+                    {
+                        "id": 201,
+                        "name": "PostgreSQL Alembic migration",
+                        "head_sha": SHA,
+                        "check_suite": {"id": 456},
+                        "app": {"slug": "github-actions"},
+                        "status": "completed",
+                        "conclusion": "success",
+                        "completed_at": "2026-11-10T00:00:00Z",
+                    },
+                    {
+                        "id": 202,
+                        "name": "PostgreSQL dev Compose smoke",
+                        "head_sha": SHA,
+                        "check_suite": {"id": 456},
+                        "app": {"slug": "github-actions"},
+                        "status": "completed",
+                        "conclusion": "success",
+                        "completed_at": "2026-11-10T00:00:00Z",
+                    },
+                ]
+            )
+        return {
+            "total_count": 103,
+            "check_runs": check_runs,
         }
 
     checks = ControllerChecksClient(
@@ -233,18 +286,19 @@ def _n1_history_verdict(history):
             checks = []
             for run in history:
                 for job_id, job_attempt, conclusion in run["jobs"]:
-                    checks.append(
-                        {
-                            "id": job_id,
-                            "name": "Python tests",
-                            "head_sha": SHA,
-                            "check_suite": {"id": run["id"] + 1000},
-                            "app": {"slug": "github-actions"},
-                            "status": "completed",
-                            "conclusion": conclusion,
-                            "completed_at": "2026-11-11T00:00:00Z",
-                        }
-                    )
+                    for idx, job_name in enumerate(REQUIRED_CI_JOBS):
+                        checks.append(
+                            {
+                                "id": job_id * 10 + idx,
+                                "name": job_name,
+                                "head_sha": SHA,
+                                "check_suite": {"id": run["id"] + 1000},
+                                "app": {"slug": "github-actions"},
+                                "status": "completed",
+                                "conclusion": conclusion,
+                                "completed_at": "2026-11-11T00:00:00Z",
+                            }
+                        )
             return {"total_count": len(checks), "check_runs": checks}
         if "/actions/runs?" in path:
             runs = []
@@ -269,8 +323,8 @@ def _n1_history_verdict(history):
             run = next(r for r in history if r["id"] == run_id)
             jobs = [
                 {
-                    "id": job_id,
-                    "name": "Python tests",
+                    "id": job_id * 10 + idx,
+                    "name": job_name,
                     "head_sha": SHA,
                     "run_id": run_id,
                     "run_attempt": job_attempt,
@@ -279,6 +333,7 @@ def _n1_history_verdict(history):
                     "conclusion": conclusion,
                 }
                 for job_id, job_attempt, conclusion in run["jobs"]
+                for idx, job_name in enumerate(REQUIRED_CI_JOBS)
             ]
             return {"total_count": len(jobs), "jobs": jobs}
         raise AssertionError("unexpected trusted API path: " + path)
@@ -314,7 +369,7 @@ def test_n1_cancelled_or_timed_out_job_recovers_on_green_rerun(cancel_conclusion
     run["jobs"].append((602, 2, "success"))
     recovered = _n1_history_verdict([run])
     assert (recovered.verdict, recovered.reason) == ("SUCCESS", "REQUIRED_CHECK_PASSED")
-    assert (recovered.check_run_id, recovered.run_attempt) == (602, 2)
+    assert (recovered.check_run_id, recovered.run_attempt) == (6022, 2)
 
 
 def test_n1_cancelled_run_without_allocated_job_does_not_wedge_other_run():
@@ -439,11 +494,11 @@ def test_app_adapter_accepts_pull_request_event_with_exact_head_and_ignores_othe
             }
         if "/commits/" in path and "/check-runs?" in path:
             return {
-                "total_count": 1,
+                "total_count": 3,
                 "check_runs": [
                     {
-                        "id": 701,
-                        "name": "Python tests",
+                        "id": 701 + idx,
+                        "name": job_name,
                         "head_sha": SHA,
                         "check_suite": {"id": 801},
                         "app": {"slug": "github-actions"},
@@ -451,6 +506,7 @@ def test_app_adapter_accepts_pull_request_event_with_exact_head_and_ignores_othe
                         "conclusion": "success",
                         "completed_at": "2026-11-11T00:00:00Z",
                     }
+                    for idx, job_name in enumerate(REQUIRED_CI_JOBS)
                 ],
             }
         if "/actions/runs?" in path:
@@ -485,11 +541,11 @@ def test_app_adapter_accepts_pull_request_event_with_exact_head_and_ignores_othe
             }
         if "/actions/runs/901/jobs?" in path:
             return {
-                "total_count": 1,
+                "total_count": 3,
                 "jobs": [
                     {
-                        "id": 701,
-                        "name": "Python tests",
+                        "id": 701 + idx,
+                        "name": job_name,
                         "head_sha": SHA,
                         "run_id": 901,
                         "run_attempt": 1,
@@ -497,6 +553,7 @@ def test_app_adapter_accepts_pull_request_event_with_exact_head_and_ignores_othe
                         "status": "completed",
                         "conclusion": "success",
                     }
+                    for idx, job_name in enumerate(REQUIRED_CI_JOBS)
                 ],
             }
         raise AssertionError("unexpected trusted API path: " + path)
@@ -517,3 +574,182 @@ def test_app_adapter_accepts_pull_request_event_with_exact_head_and_ignores_othe
     assert (ev.verdict, ev.reason) == ("SUCCESS", "REQUIRED_CHECK_PASSED")
     assert ev.tested_sha == SHA
     assert (ev.workflow_run_id, ev.run_attempt) == (901, 1)
+
+
+def test_app_adapter_reports_failure_when_postgres_job_fails_and_other_jobs_pass():
+    conclusions = {
+        "Python tests": "success",
+        "PostgreSQL Alembic migration": "failure",
+        "PostgreSQL dev Compose smoke": "success",
+    }
+
+    def api(method, path, token):
+        assert method == "GET" and token == "tok"
+        if "/pulls/" in path:
+            return {
+                "number": 3,
+                "base": {"repo": {"full_name": REPO}},
+                "head": {"sha": SHA},
+            }
+        if "/commits/" in path and "/check-runs?" in path:
+            return {
+                "total_count": 3,
+                "check_runs": [
+                    {
+                        "id": 701 + idx,
+                        "name": job_name,
+                        "head_sha": SHA,
+                        "check_suite": {"id": 801},
+                        "app": {"slug": "github-actions"},
+                        "status": "completed",
+                        "conclusion": conclusions[job_name],
+                        "completed_at": "2026-11-11T00:00:00Z",
+                    }
+                    for idx, job_name in enumerate(REQUIRED_CI_JOBS)
+                ],
+            }
+        if "/actions/runs?" in path:
+            return {
+                "total_count": 1,
+                "workflow_runs": [
+                    {
+                        "id": 901,
+                        "check_suite_id": 801,
+                        "run_attempt": 1,
+                        "event": "pull_request",
+                        "head_sha": SHA,
+                        "name": "V1 CI",
+                        "path": ".github/workflows/v1-ci.yml",
+                        "repository": {"full_name": REPO},
+                        "status": "completed",
+                        "conclusion": "failure",
+                    }
+                ],
+            }
+        if "/actions/runs/901/jobs?" in path:
+            return {
+                "total_count": 3,
+                "jobs": [
+                    {
+                        "id": 701 + idx,
+                        "name": job_name,
+                        "head_sha": SHA,
+                        "run_id": 901,
+                        "run_attempt": 1,
+                        "workflow_name": "V1 CI",
+                        "status": "completed",
+                        "conclusion": conclusions[job_name],
+                        "steps": (
+                            [
+                                {
+                                    "name": "Apply Alembic migrations",
+                                    "conclusion": "failure",
+                                }
+                            ]
+                            if conclusions[job_name] == "failure"
+                            else [{"name": "Run", "conclusion": "success"}]
+                        ),
+                    }
+                    for idx, job_name in enumerate(REQUIRED_CI_JOBS)
+                ],
+            }
+        raise AssertionError("unexpected trusted API path: " + path)
+
+    client = ControllerChecksClient(
+        installation_id=17,
+        token_provider=lambda: "tok",
+        request_json=api,
+    )
+    ev = verify_ci(
+        CiRequest("task-pg-fail", REPO, 17, 3, SHA, "Python tests"),
+        client,
+        allowed_repository=REPO,
+        allowed_check_names=frozenset({"Python tests"}),
+        failure_history_complete=True,
+        previous_failure_for_sha=False,
+    )
+    assert (ev.verdict, ev.reason) == ("FAILURE", "REQUIRED_CHECK_FAILED")
+    listed = client.list_check_runs(REPO, SHA)["check_runs"]
+    failed = [r for r in listed if r["name"] == "PostgreSQL Alembic migration"]
+    assert len(failed) == 1
+    assert failed[0]["failed_steps"] == ["Apply Alembic migrations"]
+
+
+def test_app_adapter_blocks_when_required_job_missing_from_success_workflow():
+    partial_jobs = ("Python tests", "PostgreSQL Alembic migration")
+
+    def api(method, path, token):
+        if "/pulls/" in path:
+            return {
+                "number": 3,
+                "base": {"repo": {"full_name": REPO}},
+                "head": {"sha": SHA},
+            }
+        if "/commits/" in path and "/check-runs?" in path:
+            return {
+                "total_count": 2,
+                "check_runs": [
+                    {
+                        "id": 701 + idx,
+                        "name": job_name,
+                        "head_sha": SHA,
+                        "check_suite": {"id": 801},
+                        "app": {"slug": "github-actions"},
+                        "status": "completed",
+                        "conclusion": "success",
+                        "completed_at": "2026-11-11T00:00:00Z",
+                    }
+                    for idx, job_name in enumerate(partial_jobs)
+                ],
+            }
+        if "/actions/runs?" in path:
+            return {
+                "total_count": 1,
+                "workflow_runs": [
+                    {
+                        "id": 901,
+                        "check_suite_id": 801,
+                        "run_attempt": 1,
+                        "event": "push",
+                        "head_sha": SHA,
+                        "name": "V1 CI",
+                        "path": ".github/workflows/v1-ci.yml",
+                        "repository": {"full_name": REPO},
+                        "status": "completed",
+                        "conclusion": "success",
+                    }
+                ],
+            }
+        if "/actions/runs/901/jobs?" in path:
+            return {
+                "total_count": 2,
+                "jobs": [
+                    {
+                        "id": 701 + idx,
+                        "name": job_name,
+                        "head_sha": SHA,
+                        "run_id": 901,
+                        "run_attempt": 1,
+                        "workflow_name": "V1 CI",
+                        "status": "completed",
+                        "conclusion": "success",
+                    }
+                    for idx, job_name in enumerate(partial_jobs)
+                ],
+            }
+        raise AssertionError("unexpected trusted API path: " + path)
+
+    client = ControllerChecksClient(
+        installation_id=17,
+        token_provider=lambda: "tok",
+        request_json=api,
+    )
+    ev = verify_ci(
+        CiRequest("task-missing", REPO, 17, 3, SHA, "Python tests"),
+        client,
+        allowed_repository=REPO,
+        allowed_check_names=frozenset({"Python tests"}),
+        failure_history_complete=True,
+        previous_failure_for_sha=False,
+    )
+    assert (ev.verdict, ev.reason) == ("BLOCKED", "GITHUB_READ_UNAVAILABLE")

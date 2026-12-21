@@ -6,7 +6,7 @@ Dependencies: Application CI contracts, notification text sanitizer, standard li
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 
 from agent_workflow.application.ci.dtos import CiRequest
 from agent_workflow.application.ci.ports import ICiChecksReader
@@ -70,20 +70,27 @@ def _extract_run_detail(run: Mapping) -> str:
     return " - ".join(parts)
 
 
+_FAILURE_CONCLUSIONS: frozenset[str] = frozenset({"failure", "cancelled", "timed_out"})
+
+
 def extract_ci_failure_summary(
     check_runs: Sequence[Mapping],
     *,
     check_name: str,
+    check_names: Collection[str] | None = None,
     check_app_slug: str = "github-actions",
     max_length: int = MAX_CI_FAILURE_SUMMARY_LENGTH,
 ) -> str:
     """Build a bounded, sanitized failure summary from failed GitHub check runs."""
+    target_names = (
+        frozenset(check_names) if check_names is not None else frozenset({check_name})
+    )
     failed = [
         run
         for run in check_runs
         if isinstance(run, Mapping)
-        and run.get("name") == check_name
-        and run.get("conclusion") == "failure"
+        and run.get("name") in target_names
+        and run.get("conclusion") in _FAILURE_CONCLUSIONS
         and (
             not isinstance(run.get("app"), Mapping)
             or run["app"].get("slug") in (None, check_app_slug)
@@ -101,8 +108,13 @@ def extract_ci_failure_summary(
             int(r["id"]) if type(r.get("id")) is int else 0,
         ),
     )
+    failed_name = (
+        latest["name"]
+        if isinstance(latest.get("name"), str) and latest["name"].strip()
+        else check_name
+    )
     detail = _extract_run_detail(latest)
-    base = f"CI check '{check_name}' failed"
+    base = f"CI check '{failed_name}' failed"
     raw = f"{base}: {detail}" if detail else base
     return sanitize_ci_failure_summary(raw, max_length=max_length)
 
@@ -112,6 +124,7 @@ def extract_failure_summary_for_check(
     request: CiRequest,
     *,
     reason: str,
+    check_names: Collection[str] | None = None,
     max_length: int = MAX_CI_FAILURE_SUMMARY_LENGTH,
 ) -> str:
     """Safely fetch check-run details and return a sanitized failure summary."""
@@ -121,6 +134,7 @@ def extract_failure_summary_for_check(
             return extract_ci_failure_summary(
                 result["check_runs"],
                 check_name=request.check_name,
+                check_names=check_names,
                 check_app_slug=request.check_app_slug,
                 max_length=max_length,
             )

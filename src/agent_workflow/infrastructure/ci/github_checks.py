@@ -7,6 +7,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 
+from agent_workflow.domain.ci_evidence import (
+    REQUIRED_CI_JOB_SET,
+    REQUIRED_CI_WORKFLOW_NAME,
+)
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
 from agent_workflow.infrastructure.ci.github_ci_types import (
@@ -19,7 +23,7 @@ _MAX_CHECKS = 2_000
 _MAX_ACTIONS_RUNS = 2_000
 _MAX_ACTIONS_JOBS = 2_000
 _REQUIRED_WORKFLOW = ".github/workflows/v1-ci.yml"
-_REQUIRED_JOB = "Python tests"
+_REQUIRED_JOBS = REQUIRED_CI_JOB_SET
 _ALLOWED_EVENTS = frozenset({"push", "pull_request"})
 
 
@@ -155,9 +159,10 @@ class ControllerChecksClient:
                 "jobs",
                 _MAX_ACTIONS_JOBS,
             )
-            latest_required_job = False
+            latest_required_jobs: dict[str, str | None] = {}
             for job in jobs:
-                if job.get("name") != _REQUIRED_JOB:
+                job_name = job.get("name")
+                if job_name not in _REQUIRED_JOBS:
                     continue
                 job_id, job_attempt = job.get("id"), job.get("run_attempt")
                 if (
@@ -168,7 +173,7 @@ class ControllerChecksClient:
                     or not 0 < job_attempt <= attempt
                     or job.get("run_id") != run_id
                     or job.get("head_sha") != sha
-                    or job.get("workflow_name") != "V1 CI"
+                    or job.get("workflow_name") != REQUIRED_CI_WORKFLOW_NAME
                 ):
                     raise OSError("trusted push job provenance unavailable")
                 seen_jobs.add(job_id)
@@ -181,7 +186,7 @@ class ControllerChecksClient:
                     or check_suite.get("id") != suite
                     or not isinstance(check_app, Mapping)
                     or check_app.get("slug") != "github-actions"
-                    or check.get("name") != _REQUIRED_JOB
+                    or check.get("name") != job_name
                     or check.get("head_sha") != sha
                     or check.get("status") != job.get("status")
                     or check.get("conclusion") != job.get("conclusion")
@@ -191,12 +196,13 @@ class ControllerChecksClient:
                     raise OSError("trusted push job not completed")
                 conclusion = job.get("conclusion")
                 if job_attempt == attempt:
-                    latest_required_job = True
-                    # The latest run must not reuse an older successful job.
-                    # Check before skipping cancelled/timed-out/skipped jobs.
+                    if job_name in latest_required_jobs:
+                        raise OSError("trusted push job duplicate in latest attempt")
+                    latest_required_jobs[job_name] = conclusion
+                    # A 'success' workflow run cannot contain a non-success latest job.
                     if (
-                        run["conclusion"] in DECISIVE_CONCLUSIONS
-                        and conclusion != run["conclusion"]
+                        run["conclusion"] == GitHubCheckConclusion.SUCCESS
+                        and conclusion != GitHubCheckConclusion.SUCCESS
                     ):
                         raise OSError("latest push job/workflow verdict mismatch")
                 if conclusion not in DECISIVE_CONCLUSIONS:
@@ -233,6 +239,17 @@ class ControllerChecksClient:
                 if failed_steps:
                     entry["failed_steps"] = failed_steps
                 verified.append(entry)
-            if run["conclusion"] in DECISIVE_CONCLUSIONS and not latest_required_job:
-                raise OSError("trusted push workflow missing latest required job")
+            if run["conclusion"] in DECISIVE_CONCLUSIONS:
+                if set(latest_required_jobs) != _REQUIRED_JOBS:
+                    raise OSError("trusted push workflow missing latest required job")
+                if run["conclusion"] == GitHubCheckConclusion.SUCCESS and any(
+                    c != GitHubCheckConclusion.SUCCESS
+                    for c in latest_required_jobs.values()
+                ):
+                    raise OSError("latest push job/workflow verdict mismatch")
+                if run["conclusion"] == GitHubCheckConclusion.FAILURE and not any(
+                    c == GitHubCheckConclusion.FAILURE
+                    for c in latest_required_jobs.values()
+                ):
+                    raise OSError("latest push job/workflow verdict mismatch")
         return {"total_count": len(verified), "check_runs": verified}

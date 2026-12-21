@@ -49,6 +49,7 @@ from agent_workflow.composition.ci_deps import (
 from agent_workflow.composition.mcp_deps import review_writes_provider
 from agent_workflow.composition.task_handoff_deps import PostgresHandoffProvider
 from agent_workflow.domain.ci_evidence import (
+    REQUIRED_CI_JOBS,
     CiEvidence,
     PrClosureTarget,
     WebhookNotification,
@@ -135,11 +136,11 @@ class FakeChecks:
     def list_check_runs(self, repo, sha):
         self.calls += 1
         return {
-            "total_count": 1,
+            "total_count": len(REQUIRED_CI_JOBS),
             "check_runs": [
                 {
-                    "id": 3,
-                    "name": "Python tests",
+                    "id": 3 + idx,
+                    "name": job_name,
                     "head_sha": sha,
                     "app": {"slug": "github-actions"},
                     "status": "completed",
@@ -151,6 +152,7 @@ class FakeChecks:
                     "workflow_run_id": 44,
                     "run_attempt": 1,
                 }
+                for idx, job_name in enumerate(REQUIRED_CI_JOBS)
             ],
         }
 

@@ -28,7 +28,12 @@ from agent_workflow.application.ci.use_cases.request_ci_repair import (
 from agent_workflow.application.ci.verification import _head, verify_ci
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
 from agent_workflow.application.notifications import IOwnerNotifier, OwnerNotification
-from agent_workflow.domain.ci_evidence import CiEvidence, PrClosureTarget
+from agent_workflow.domain.ci_evidence import (
+    REQUIRED_CI_CHECK_NAMES,
+    REQUIRED_CI_JOB_SET,
+    CiEvidence,
+    PrClosureTarget,
+)
 from agent_workflow.domain.exceptions import DomainError
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
@@ -49,6 +54,7 @@ class ReconcileCiUseCase:
         leadership: ICiLeadershipScope,
         installation_id: int,
         check_name: str = "Python tests",
+        required_check_names: frozenset[str] = REQUIRED_CI_JOB_SET,
         repair_requester: RequestCiRepairUseCase | None = None,
         notifier: IOwnerNotifier | None = None,
     ):
@@ -58,8 +64,14 @@ class ReconcileCiUseCase:
             raise InvalidApplicationRequestError(
                 "Controller checks installation differs from App"
             )
-        if check_name != "Python tests":
+        if check_name not in REQUIRED_CI_CHECK_NAMES:
             raise InvalidApplicationRequestError("only approved V1 check may pass CI")
+        if (
+            not isinstance(required_check_names, frozenset)
+            or not required_check_names
+            or not required_check_names <= REQUIRED_CI_JOB_SET
+        ):
+            raise InvalidApplicationRequestError("only approved V1 jobs may pass CI")
         self.reader = reader
         self.checks = checks
         self.recorder = recorder
@@ -67,6 +79,7 @@ class ReconcileCiUseCase:
         self.leadership = leadership
         self.installation_id = installation_id
         self.check_name = check_name
+        self.required_check_names = required_check_names
         self.repair_requester = repair_requester
         self.notifier = notifier
 
@@ -77,7 +90,10 @@ class ReconcileCiUseCase:
             return
         if tracked.repair_heads < MAX_CI_REPAIR_ROUNDS:
             summary = extract_failure_summary_for_check(
-                self.checks, request, reason=evidence.reason
+                self.checks,
+                request,
+                reason=evidence.reason,
+                check_names=self.required_check_names,
             )
             self.leadership.require_owner()
             self.repair_requester.execute(
@@ -143,12 +159,13 @@ class ReconcileCiUseCase:
                 request,
                 self.checks,
                 allowed_repository=REPOSITORY,
-                allowed_check_names=frozenset({self.check_name}),
+                allowed_check_names=REQUIRED_CI_CHECK_NAMES,
                 failure_history_complete=True,
                 previous_failure_for_sha=self.reader.previous_failure(
                     request.task_id,
                     request.expected_head_sha,
                 ),
+                required_check_names=self.required_check_names,
             )
             self.leadership.require_owner()
             self.recorder.execute(evidence)
