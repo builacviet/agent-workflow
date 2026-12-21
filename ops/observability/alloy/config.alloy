@@ -1,0 +1,71 @@
+// Grafana Alloy configuration for agent-workflow local observability.
+// Collects Host Controller JSONL logs and Docker container JSON logs without
+// mounting the Docker engine socket.
+
+local.file_match "controller_logs" {
+  path_targets = [
+    {
+      __path__ = "/var/log/agent-workflow/logs/controller.jsonl",
+      job      = "agent-workflow-controller",
+      source   = "controller_jsonl",
+    },
+  ]
+  sync_period = "5s"
+}
+
+loki.source.file "controller_logs" {
+  targets    = local.file_match.controller_logs.targets
+  forward_to = [loki.process.agent_workflow_jsonl.receiver]
+}
+
+local.file_match "docker_containers" {
+  path_targets = [
+    {
+      __path__ = "/var/lib/docker/containers/*/*-json.log",
+      job      = "agent-workflow-docker",
+      source   = "docker_json",
+    },
+  ]
+  sync_period = "10s"
+}
+
+loki.source.file "docker_containers" {
+  targets    = local.file_match.docker_containers.targets
+  forward_to = [loki.process.docker_unwrap.receiver]
+}
+
+loki.process "docker_unwrap" {
+  stage.docker {}
+
+  forward_to = [loki.process.agent_workflow_jsonl.receiver]
+}
+
+loki.process "agent_workflow_jsonl" {
+  stage.json {
+    expressions = {
+      level      = "level",
+      service    = "service",
+      task_id    = "task_id",
+      phase      = "phase",
+      event      = "event",
+      error_type = "error_type",
+      runtime    = "runtime",
+    }
+  }
+
+  stage.labels {
+    values = {
+      level   = "",
+      service = "",
+      phase   = "",
+    }
+  }
+
+  forward_to = [loki.write.local_loki.receiver]
+}
+
+loki.write "local_loki" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
