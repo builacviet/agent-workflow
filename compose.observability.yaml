@@ -96,7 +96,7 @@ services:
     volumes:
       - ./ops/observability/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
       - ./ops/observability/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
-      - ./ops/observability/grafana/dashboards:/etc/grafana/provisioning/dashboards/json:ro
+      - ./ops/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafana_data:/var/lib/grafana
     mem_limit: 256m
     cpus: 0.5

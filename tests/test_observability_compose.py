@@ -115,9 +115,7 @@ def test_grafana_provisioning_and_dashboard_valid() -> None:
     )
     providers = dash_prov["providers"]
     assert len(providers) == 1
-    assert (
-        providers[0]["options"]["path"] == "/etc/grafana/provisioning/dashboards/json"
-    )
+    assert providers[0]["options"]["path"] == "/var/lib/grafana/dashboards"
 
     dashboard = json.loads(
         (OBS_DIR / "grafana" / "dashboards" / "agent-workflow-overview.json").read_text(
