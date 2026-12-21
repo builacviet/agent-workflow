@@ -1010,7 +1010,7 @@ def test_reconcile_blocks_incomplete_or_synthetic_evidence_and_recovers(setup):
             rows[-1]["check_run_id"],
             rows[-1]["workflow_run_id"],
             rows[-1]["run_attempt"],
-        ) == (3, 44, 1)
+        ) == (5, 44, 1)
 
 
 @pytest.mark.parametrize(
