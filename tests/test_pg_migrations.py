@@ -97,7 +97,7 @@ def test_postgres_baseline_tables_and_version():
                 conn.execute(
                     sa.text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "pg02i_pre_publish_blocked"
+                == "pg02j_queued_promotion"
             )
     finally:
         engine.dispose()
@@ -726,21 +726,15 @@ def test_pr_terminal_states_migration_matches_model_and_factory():
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
-    from agent_workflow.infrastructure.database.models import Task
-
     config = Config()
     config.set_main_option(
         "script_location", str(Path(__file__).resolve().parents[1] / "alembic")
     )
     graph = ScriptDirectory.from_config(config)
     revision = graph.get_revision("pg02h_pr_terminal_states")
+    successor = graph.get_revision("pg02j_queued_promotion")
     assert revision.down_revision == "pg02g_partial_dispatch_replay"
-    model_constraint = next(
-        constraint
-        for constraint in Task.__table__.constraints
-        if constraint.name == "task_status_set"
-    )
-    assert str(model_constraint.sqltext) == revision.module._CURRENT
+    assert successor.module._PREVIOUS_STATUS_SET == revision.module._CURRENT
     assert (
         "MERGED" in revision.module._CURRENT and "CANCELLED" in revision.module._CURRENT
     )
@@ -755,15 +749,14 @@ def test_pre_publish_blocked_migration_matches_model_and_factory():
     from alembic.script import ScriptDirectory
 
     from agent_workflow.infrastructure.database.models import AgentDispatch
-    from agent_workflow.infrastructure.database.session_factory import EXPECTED_REVISION
 
     config = Config()
     config.set_main_option(
         "script_location", str(Path(__file__).resolve().parents[1] / "alembic")
     )
     graph = ScriptDirectory.from_config(config)
-    assert graph.get_current_head() == EXPECTED_REVISION == "pg02i_pre_publish_blocked"
-    revision = graph.get_revision(EXPECTED_REVISION)
+    revision = graph.get_revision("pg02i_pre_publish_blocked")
+    assert revision is not None
     assert revision.down_revision == "pg02h_pr_terminal_states"
     constraints = {
         constraint.name: str(constraint.sqltext)
@@ -774,3 +767,144 @@ def test_pre_publish_blocked_migration_matches_model_and_factory():
     assert constraints["agent_slot_state"] == revision.module._CURRENT_SLOT_STATE
     assert "PRE_PUBLISH_BLOCKED" in revision.module._CURRENT_STATUS_SET
     assert "PRE_PUBLISH_BLOCKED" not in revision.module._PREVIOUS_STATUS_SET
+
+
+def test_queued_dependency_promotion_migration_matches_model_and_factory():
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    from agent_workflow.infrastructure.database.models import Task
+    from agent_workflow.infrastructure.database.session_factory import EXPECTED_REVISION
+
+    config = Config()
+    config.set_main_option(
+        "script_location", str(Path(__file__).resolve().parents[1] / "alembic")
+    )
+    graph = ScriptDirectory.from_config(config)
+    assert all(len(rev.revision) <= 32 for rev in graph.walk_revisions())
+    assert graph.get_current_head() == EXPECTED_REVISION == "pg02j_queued_promotion"
+    revision = graph.get_revision(EXPECTED_REVISION)
+    assert revision is not None
+    assert revision.down_revision == "pg02i_pre_publish_blocked"
+    constraints = {
+        constraint.name: str(constraint.sqltext)
+        for constraint in Task.__table__.constraints
+        if isinstance(constraint, sa.CheckConstraint) and constraint.name is not None
+    }
+    assert constraints["task_status_set"] == revision.module._CURRENT_STATUS_SET
+    assert (
+        constraints["task_branch_base_sha_when_authorized"]
+        == revision.module._CURRENT_BRANCH_BASE_SHA
+    )
+    assert "QUEUED" in revision.module._CURRENT_STATUS_SET
+    assert "QUEUED" not in revision.module._PREVIOUS_STATUS_SET
+
+
+def test_queued_dependency_promotion_upgrade_and_downgrade():
+    import uuid
+
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+
+    config = Config()
+    config.set_main_option(
+        "script_location", str(Path(__file__).resolve().parents[1] / "alembic")
+    )
+    revision = ScriptDirectory.from_config(config).get_revision(
+        "pg02j_queued_promotion"
+    )
+    assert revision is not None
+    assert revision.down_revision == "pg02i_pre_publish_blocked"
+
+    engine = _test_engine()
+    assert engine.url.database in {"workflow_test", "workflow_ci"}
+    schema = "pg02j_" + uuid.uuid4().hex
+    sha = "a" * 40
+    try:
+        with engine.connect() as conn, conn.begin() as transaction:
+            conn.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
+            conn.execute(sa.text(f'SET LOCAL search_path TO "{schema}"'))
+            conn.execute(
+                sa.text(
+                    "CREATE TABLE tasks ("
+                    "task_id TEXT PRIMARY KEY, "
+                    "metadata TEXT NOT NULL, "
+                    "repository TEXT NOT NULL, "
+                    "branch TEXT, "
+                    "base_sha TEXT, "
+                    "requested_effort TEXT NOT NULL, "
+                    "require_verified_effort INTEGER NOT NULL, "
+                    "status TEXT NOT NULL, "
+                    "created_at DOUBLE PRECISION NOT NULL, "
+                    "updated_at DOUBLE PRECISION NOT NULL, "
+                    "CONSTRAINT task_status_set CHECK ("
+                    "status IN ('DRAFT','AWAITING_HANDOFF','READY_IN_REVIEW',"
+                    "'IN_REVIEW','CHANGES_REQUESTED','APPROVED','ESCALATED',"
+                    "'MERGED','CANCELLED')), "
+                    "CONSTRAINT task_branch_base_sha_when_authorized CHECK ("
+                    "status = 'DRAFT' OR (branch IS NOT NULL AND base_sha IS NOT NULL))"
+                    ")"
+                )
+            )
+            conn.execute(
+                sa.text(
+                    "INSERT INTO tasks VALUES "
+                    "('parent-1', '{}', 'builacviet/agent-workflow', 'codex/p1', "
+                    ":sha, 'medium', 1, 'AWAITING_HANDOFF', 1.0, 1.0)"
+                ),
+                {"sha": sha},
+            )
+            with Operations.context(MigrationContext.configure(conn)):
+                revision.module.upgrade()
+
+            # QUEUED allows NULL base_sha when branch is present.
+            conn.execute(
+                sa.text(
+                    "INSERT INTO tasks VALUES "
+                    "('queued-1', '{}', 'builacviet/agent-workflow', 'codex/q1', "
+                    "NULL, 'medium', 1, 'QUEUED', 2.0, 2.0)"
+                )
+            )
+
+            # QUEUED still rejects NULL branch; AWAITING_HANDOFF still rejects NULL base_sha.
+            for bad_id, bad_branch, bad_sha, bad_status in (
+                ("bad-q-no-branch", None, None, "QUEUED"),
+                ("bad-auth-no-sha", "codex/b2", None, "AWAITING_HANDOFF"),
+            ):
+                with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+                    conn.execute(
+                        sa.text(
+                            "INSERT INTO tasks VALUES "
+                            "(:tid, '{}', 'builacviet/agent-workflow', :branch, "
+                            ":sha, 'medium', 1, :status, 3.0, 3.0)"
+                        ),
+                        {
+                            "tid": bad_id,
+                            "branch": bad_branch,
+                            "sha": bad_sha,
+                            "status": bad_status,
+                        },
+                    )
+
+            # Downgrade fails atomically if QUEUED rows exist.
+            with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+                with Operations.context(MigrationContext.configure(conn)):
+                    revision.module.downgrade()
+
+            conn.execute(sa.text("DELETE FROM tasks WHERE task_id = 'queued-1'"))
+            with Operations.context(MigrationContext.configure(conn)):
+                revision.module.downgrade()
+
+            with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+                conn.execute(
+                    sa.text(
+                        "INSERT INTO tasks VALUES "
+                        "('queued-after-downgrade', '{}', 'builacviet/agent-workflow', "
+                        "'codex/q2', NULL, 'medium', 1, 'QUEUED', 4.0, 4.0)"
+                    )
+                )
+            transaction.rollback()
+    finally:
+        engine.dispose()

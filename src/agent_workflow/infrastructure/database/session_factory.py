@@ -22,7 +22,7 @@ from agent_workflow.observability.correlation import (
 )
 
 CONNECT_TIMEOUT_SECONDS = 5
-EXPECTED_REVISION = "pg02i_pre_publish_blocked"
+EXPECTED_REVISION = "pg02j_queued_promotion"
 _CORRELATION_COMMENT = re.compile(
     r"\A(?:/\* correlation_id=[A-Za-z0-9_-]{1,128} \*/ )+"
 )

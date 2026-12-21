@@ -15,6 +15,7 @@ from agent_workflow.domain.states import WorkflowStatus
 
 REPO = "builacviet/agent-workflow"
 HEAD = "a" * 40
+MERGE_SHA = "b" * 40
 DELIVERY = "12345678-1234-1234-1234-123456789abc"
 
 
@@ -219,6 +220,7 @@ def closure(reconciliation):
         "number": 21,
         "state": "closed",
         "merged": True,
+        "merge_commit_sha": MERGE_SHA,
         "base": {"ref": "main", "repo": {"full_name": REPO}},
         "head": {"sha": HEAD, "ref": target.branch, "repo": {"full_name": REPO}},
     }
@@ -227,16 +229,23 @@ def closure(reconciliation):
 
 
 @pytest.mark.parametrize(
-    ("merged", "status"),
-    [(True, WorkflowStatus.MERGED), (False, WorkflowStatus.CANCELLED)],
+    ("merged", "status", "expected_merge_sha"),
+    [
+        (True, WorkflowStatus.MERGED, MERGE_SHA),
+        (False, WorkflowStatus.CANCELLED, None),
+    ],
 )
 def test_closed_event_requires_fresh_api_state_and_records_before_ack(
-    closure, merged, status
+    closure, merged, status, expected_merge_sha
 ):
     ctx, target, response = closure
     response["merged"] = merged
+    if not merged:
+        response["merge_commit_sha"] = None
     assert ctx.use_case.execute() == ()
-    ctx.recorder.record_pr_closure.assert_called_once_with(target, status)
+    ctx.recorder.record_pr_closure.assert_called_once_with(
+        target, status, merge_commit_sha=expected_merge_sha
+    )
     ctx.acknowledger.execute.assert_called_once_with(DELIVERY)
     ctx.checks.list_check_runs.assert_not_called()
 
@@ -250,6 +259,10 @@ def test_closed_event_requires_fresh_api_state_and_records_before_ack(
         "wrong-base",
         "wrong-repo",
         "malformed",
+        "missing-merge-sha",
+        "null-merge-sha",
+        "invalid-merge-sha",
+        "uppercase-merge-sha",
         "raced-binding",
     ],
 )
@@ -267,6 +280,14 @@ def test_unverified_closure_retains_delivery(closure, case):
         response["head"]["repo"]["full_name"] = "other/repo"
     elif case == "malformed":
         response["merged"] = "true"
+    elif case == "missing-merge-sha":
+        del response["merge_commit_sha"]
+    elif case == "null-merge-sha":
+        response["merge_commit_sha"] = None
+    elif case == "invalid-merge-sha":
+        response["merge_commit_sha"] = "not-a-40-hex-sha"
+    elif case == "uppercase-merge-sha":
+        response["merge_commit_sha"] = "B" * 40
     else:
         ctx.recorder.record_pr_closure.return_value = False
     assert ctx.use_case.execute() == ()
@@ -294,7 +315,7 @@ def test_startup_reconciles_missing_webhook_and_retries_unavailable_api(closure)
     ctx.recorder.record_pr_closure.assert_not_called()
     assert ctx.use_case.execute() == ()
     ctx.recorder.record_pr_closure.assert_called_once_with(
-        target, WorkflowStatus.MERGED
+        target, WorkflowStatus.MERGED, merge_commit_sha=MERGE_SHA
     )
     ctx.acknowledger.execute.assert_not_called()
 
@@ -304,7 +325,7 @@ def test_periodic_pr_reconcile_recovers_missed_webhook_without_ci_polling(closur
     ctx.reader.pending_events.return_value = []
     assert ctx.use_case.execute() == ()
     ctx.recorder.record_pr_closure.assert_called_once_with(
-        target, WorkflowStatus.MERGED
+        target, WorkflowStatus.MERGED, merge_commit_sha=MERGE_SHA
     )
     ctx.checks.list_check_runs.assert_not_called()
     ctx.acknowledger.execute.assert_not_called()

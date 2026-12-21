@@ -60,7 +60,10 @@ class RecordCiEvidenceUseCase:
             return recorded
 
     def record_pr_closure(
-        self, target: PrClosureTarget, status: WorkflowStatus
+        self,
+        target: PrClosureTarget,
+        status: WorkflowStatus,
+        merge_commit_sha: str | None = None,
     ) -> bool:
         """Commit an API-confirmed terminal transition, if its binding is current."""
         self._validate_pr_target(target)
@@ -69,8 +72,23 @@ class RecordCiEvidenceUseCase:
             WorkflowStatus.CANCELLED,
         }:
             raise InvalidApplicationRequestError("invalid PR closure")
+        if status == WorkflowStatus.MERGED:
+            if not isinstance(merge_commit_sha, str):
+                raise InvalidApplicationRequestError("invalid PR merge_commit_sha")
+            try:
+                validate_sha(merge_commit_sha)
+            except DomainError:
+                raise InvalidApplicationRequestError(
+                    "invalid PR merge_commit_sha"
+                ) from None
+        elif merge_commit_sha is not None:
+            raise InvalidApplicationRequestError(
+                "cancelled PR closure must not supply merge_commit_sha"
+            )
         with self._scope() as (uow, repository), uow:
-            recorded = repository.record_pr_closure(target, status)
+            recorded = repository.record_pr_closure(
+                target, status, merge_commit_sha=merge_commit_sha
+            )
             if recorded:
                 uow.commit()
             return recorded

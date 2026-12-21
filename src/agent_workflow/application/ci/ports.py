@@ -29,7 +29,10 @@ class ICiBusinessWriteRepository(Protocol):
     def record(self, evidence: CiEvidence, verdict: str) -> None: ...
 
     def record_pr_closure(
-        self, target: PrClosureTarget, status: WorkflowStatus
+        self,
+        target: PrClosureTarget,
+        status: WorkflowStatus,
+        merge_commit_sha: str | None = None,
     ) -> bool: ...
 
     def record_pr_open(self, target: PrClosureTarget) -> bool: ...
