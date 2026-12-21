@@ -201,26 +201,86 @@ def test_orm_queued_children_promote_atomically_across_single_and_multi_deps():
         )
         assert c2.status == WorkflowStatus.QUEUED
 
+        # Second QUEUED child (lexicographically first) and a DRAFT sibling depending on PARENT-A.
+        c0 = create_uc.execute(
+            CreateTaskInput(
+                task_id="CHILD-0",
+                title="Child 0",
+                description="Second single dependency child",
+                acceptance_criteria=("AC-1",),
+                definition_of_done="Done",
+                repository=REPO,
+                requested_effort="medium",
+                risk_level="medium",
+                require_verified_effort=True,
+                context_paths=("src/agent_workflow/domain/states.py",),
+                depends_on=("PARENT-A",),
+                branch="codex/child-0",
+                base_sha=None,
+                authorize=True,
+            )
+        )
+        assert c0.status == WorkflowStatus.QUEUED
+        draft_child = create_uc.execute(
+            CreateTaskInput(
+                task_id="CHILD-DRAFT",
+                title="Child Draft",
+                description="Un-authorized draft child",
+                acceptance_criteria=("AC-1",),
+                definition_of_done="Done",
+                repository=REPO,
+                requested_effort="medium",
+                risk_level="medium",
+                require_verified_effort=True,
+                context_paths=("src/agent_workflow/domain/states.py",),
+                depends_on=("PARENT-A",),
+            )
+        )
+        assert draft_child.status == WorkflowStatus.DRAFT
+
         @contextmanager
         def ci_scope():
             yield _SqliteUoW(session), SqlAlchemyCiStateRepository(session)
 
         recorder = RecordCiEvidenceUseCase(ci_scope)
 
-        # Merge PARENT-A: CHILD-1 promotes with MERGE_SHA_A; CHILD-2 stays QUEUED.
+        # Merge PARENT-A: CHILD-0 & CHILD-1 promote with MERGE_SHA_A in task_id order; CHILD-2 stays QUEUED; CHILD-DRAFT stays DRAFT.
         assert recorder.record_pr_closure(
             PrClosureTarget("PARENT-A", 10, HEAD_A, "codex/parent-a"),
             WorkflowStatus.MERGED,
             merge_commit_sha=MERGE_SHA_A,
         )
         session.expire_all()
+        child0_row = session.get(Task, "CHILD-0")
         child1_row = session.get(Task, "CHILD-1")
         child2_row = session.get(Task, "CHILD-2")
-        assert child1_row is not None and child2_row is not None
+        draft_row = session.get(Task, "CHILD-DRAFT")
+        assert (
+            child0_row is not None
+            and child1_row is not None
+            and child2_row is not None
+            and draft_row is not None
+        )
+        assert child0_row.status == WorkflowStatus.AWAITING_HANDOFF
+        assert child0_row.base_sha == MERGE_SHA_A
         assert child1_row.status == WorkflowStatus.AWAITING_HANDOFF
         assert child1_row.base_sha == MERGE_SHA_A
         assert child2_row.status == WorkflowStatus.QUEUED
         assert child2_row.base_sha is None
+        assert draft_row.status == WorkflowStatus.DRAFT
+        assert draft_row.base_sha is None
+
+        promoted_order = list(
+            session.scalars(
+                select(TaskEvent.task_id)
+                .where(
+                    TaskEvent.action == "TASK_PROMOTED_FROM_QUEUED",
+                    TaskEvent.sha == MERGE_SHA_A,
+                )
+                .order_by(TaskEvent.event_id.asc())
+            )
+        )
+        assert promoted_order == ["CHILD-0", "CHILD-1"]
 
         # Replaying PARENT-A closure is idempotent and does not duplicate events.
         assert recorder.record_pr_closure(

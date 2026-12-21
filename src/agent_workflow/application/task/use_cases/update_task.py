@@ -151,23 +151,6 @@ class UpdateTaskUseCase:
                     request.phase_assignments
                 )
 
-            if request.authorize:
-                resolve_authorized_status(
-                    task_id=task_id,
-                    title=title,
-                    description=description,
-                    acceptance_criteria=acceptance_criteria,
-                    definition_of_done=definition_of_done,
-                    repository=existing.repository,
-                    branch=branch,
-                    base_sha=base_sha,
-                    requested_effort=requested_effort,
-                    risk_level=risk_level,
-                    require_verified_effort=existing.require_verified_effort,
-                    context_paths=context_paths,
-                    dependencies_met=not depends_on,
-                )
-
             referenced_ids: list[str] = []
             if parent_task_id is not None:
                 referenced_ids.append(parent_task_id)

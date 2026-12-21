@@ -69,7 +69,7 @@ def test_update_task_authorizes_into_queued_and_locks_further_edits():
 
     uow = FakeUoW()
     repo = InMemoryBacklogRepo()
-    now = iter([100.0, 200.0, 300.0, 400.0, 500.0])
+    now = iter([100.0, 200.0, 300.0, 400.0, 500.0, 600.0])
     create_uc = CreateTaskUseCase(uow, repo, clock=lambda: next(now))
     update_uc = UpdateTaskUseCase(uow, repo, clock=lambda: next(now))
 
@@ -123,3 +123,9 @@ def test_update_task_authorizes_into_queued_and_locks_further_edits():
     assert ready.status == WorkflowStatus.AWAITING_HANDOFF
     assert ready.dependencies_met is True
     assert repo.events[-1] == ("C-2", "DRAFT", "AWAITING_HANDOFF", "TASK_AUTHORIZED")
+
+    create_uc.execute(_create_input(task_id="C-3", branch=None, base_sha=None))
+    with pytest.raises(BusinessRuleError, match="does not exist"):
+        update_uc.execute(
+            UpdateTaskInput(task_id="C-3", depends_on=("MISSING",), authorize=True)
+        )
