@@ -17,6 +17,7 @@ from enum import StrEnum
 
 class WorkflowStatus(StrEnum):
     DRAFT = "DRAFT"
+    QUEUED = "QUEUED"
     AWAITING_HANDOFF = "AWAITING_HANDOFF"
     READY_IN_REVIEW = "READY_IN_REVIEW"
     IN_REVIEW = "IN_REVIEW"

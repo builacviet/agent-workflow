@@ -16,8 +16,9 @@ from sqlalchemy.orm import Session
 from agent_workflow.application.exceptions import PersistenceUnavailableError
 from agent_workflow.domain.ci_evidence import CiEvidence, PrClosureTarget
 from agent_workflow.domain.ci_tracking import CiRecordSnapshot, CiTrackingSnapshot
+from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import CiVerdict, WorkflowStatus
-from agent_workflow.domain.workflow_identity import REPOSITORY
+from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
 from agent_workflow.infrastructure.database import transaction_options
 from agent_workflow.infrastructure.database.models import (
     CIObservation,
@@ -25,6 +26,7 @@ from agent_workflow.infrastructure.database.models import (
     CITask,
     ReviewAttempt,
     Task,
+    TaskDependency,
     TaskEvent,
     WebhookInboxRow,
 )
@@ -155,10 +157,77 @@ class SqlAlchemyCiStateRepository:
             binding.pr_checked_at = time.time()
         return True
 
+    def _promote_queued_children(
+        self,
+        parent_task_id: str,
+        pr_number: int,
+        merge_commit_sha: str,
+        now: float,
+    ) -> None:
+        session = self._session
+        queued_children = list(
+            session.scalars(
+                select(Task)
+                .join(TaskDependency, TaskDependency.task_id == Task.task_id)
+                .where(
+                    TaskDependency.depends_on_task_id == parent_task_id,
+                    Task.status == WorkflowStatus.QUEUED.value,
+                )
+                .order_by(Task.task_id.asc())
+                .with_for_update(of=Task)
+            )
+        )
+        if not queued_children:
+            return
+        child_ids = [child.task_id for child in queued_children]
+        unmerged_dep_child_ids = set(
+            session.scalars(
+                select(TaskDependency.task_id)
+                .join(Task, Task.task_id == TaskDependency.depends_on_task_id)
+                .where(
+                    TaskDependency.task_id.in_(child_ids),
+                    Task.status != WorkflowStatus.MERGED.value,
+                )
+                .distinct()
+            )
+        )
+        for child in queued_children:
+            if child.task_id in unmerged_dep_child_ids:
+                continue
+            child.base_sha = merge_commit_sha
+            child.status = WorkflowStatus.AWAITING_HANDOFF
+            child.updated_at = now
+            session.add(
+                TaskEvent(
+                    task_id=child.task_id,
+                    previous_status=WorkflowStatus.QUEUED,
+                    next_status=WorkflowStatus.AWAITING_HANDOFF,
+                    action="TASK_PROMOTED_FROM_QUEUED",
+                    sha=merge_commit_sha,
+                    timestamp=now,
+                    metadata_text=json.dumps(
+                        {
+                            "parent_task_id": parent_task_id,
+                            "pr_number": pr_number,
+                            "source": "github_api",
+                        }
+                    ),
+                )
+            )
+
     def record_pr_closure(
-        self, target: PrClosureTarget, status: WorkflowStatus
+        self,
+        target: PrClosureTarget,
+        status: WorkflowStatus,
+        merge_commit_sha: str | None = None,
     ) -> bool:
         """Lock the task and binding in the standard order; settle once."""
+        if status == WorkflowStatus.MERGED:
+            if not isinstance(merge_commit_sha, str):
+                raise BusinessRuleError(
+                    "merge_commit_sha is required when status is MERGED"
+                )
+            validate_sha(merge_commit_sha)
         session = self._session
         task, binding = self._locked_pr_binding(target)
         if task is None or binding is None:
@@ -198,6 +267,12 @@ class SqlAlchemyCiStateRepository:
         )
         task.status = status
         task.updated_at = now
+        if status == WorkflowStatus.MERGED:
+            assert merge_commit_sha is not None
+            session.flush()
+            self._promote_queued_children(
+                task.task_id, target.pr_number, merge_commit_sha, now
+            )
         return True
 
 

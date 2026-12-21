@@ -64,6 +64,7 @@ from agent_workflow.infrastructure.database.models import (
     CITask,
     ReviewAttempt,
     Task,
+    TaskDependency,
     TaskEvent,
     WebhookInboxRow,
 )
@@ -1425,9 +1426,10 @@ def test_pr_closure_persists_one_terminal_event_and_replay_is_idempotent(status)
     session = MagicMock(spec=Session)
     session.get.side_effect = [task, binding, task, binding]
     target = PrClosureTarget("sample", PR, HEAD, "task/test")
+    merge_sha = NEXT if status == WorkflowStatus.MERGED else None
     repository = SqlAlchemyCiStateRepository(session)
-    assert repository.record_pr_closure(target, status)
-    assert repository.record_pr_closure(target, status)
+    assert repository.record_pr_closure(target, status, merge_commit_sha=merge_sha)
+    assert repository.record_pr_closure(target, status, merge_commit_sha=merge_sha)
     assert task.status == status
     session.add.assert_called_once()
     audit = session.add.call_args.args[0]
@@ -1437,6 +1439,19 @@ def test_pr_closure_persists_one_terminal_event_and_replay_is_idempotent(status)
         HEAD,
     )
     session.execute.assert_called_once()
+
+
+def test_pr_closure_merged_requires_valid_merge_commit_sha():
+    session = MagicMock(spec=Session)
+    target = PrClosureTarget("sample", PR, HEAD, "task/test")
+    repository = SqlAlchemyCiStateRepository(session)
+    for invalid_sha in (None, "", "short", "A" * 40):
+        with pytest.raises(BusinessRuleError, match="(?i)sha"):
+            repository.record_pr_closure(
+                target, WorkflowStatus.MERGED, merge_commit_sha=invalid_sha
+            )
+    session.get.assert_not_called()
+    session.add.assert_not_called()
 
 
 def test_stale_closure_binding_never_mutates_task():
@@ -1452,7 +1467,7 @@ def test_stale_closure_binding_never_mutates_task():
     session.get.side_effect = [task, binding]
     target = PrClosureTarget("sample", PR, HEAD, "task/test")
     assert not SqlAlchemyCiStateRepository(session).record_pr_closure(
-        target, WorkflowStatus.MERGED
+        target, WorkflowStatus.MERGED, merge_commit_sha=NEXT
     )
     assert task.status == "APPROVED"
     session.add.assert_not_called()
@@ -1482,7 +1497,11 @@ def test_pg_pr_close_wakeup_and_startup_reconciliation(setup, merged):
     class ClosedChecks(FakeChecks):
         def get_pull_request(self, repo, number):
             pr = super().get_pull_request(repo, number)
-            pr.update(state="closed", merged=merged)
+            pr.update(
+                state="closed",
+                merged=merged,
+                merge_commit_sha=NEXT if merged else None,
+            )
             pr["base"]["ref"] = "main"
             pr["head"].update(ref="task/test", repo={"full_name": REPO})
             return pr
@@ -1541,6 +1560,7 @@ def test_pg_missed_closure_recovers_across_fresh_watch_compositions(setup):
         "number": PR,
         "state": "closed",
         "merged": True,
+        "merge_commit_sha": NEXT,
         "base": {"ref": "main", "repo": {"full_name": REPO}},
         "head": {"sha": HEAD, "ref": "task/test", "repo": {"full_name": REPO}},
     }
@@ -1552,3 +1572,288 @@ def test_pg_missed_closure_recovers_across_fresh_watch_compositions(setup):
         assert (
             conn.scalar(select(Task.status).where(Task.task_id == task_id)) == "MERGED"
         )
+
+
+def test_pg_pr_merge_promotes_queued_children_and_respects_multi_dependencies(setup):
+    from agent_workflow.application.task.backlog_dtos import CreateTaskInput
+    from agent_workflow.application.task.use_cases.create_task import CreateTaskUseCase
+    from agent_workflow.infrastructure.database.repositories.task_backlog_repository import (
+        PostgresTaskBacklogRepository,
+    )
+
+    config, factory, parent_a, deliveries = setup
+    parent_b = f"{parent_a}-B"
+    child_single = f"{parent_a}-C1"
+    child_multi = f"{parent_a}-C2"
+    merge_sha_a = "c" * 40
+    merge_sha_b = "d" * 40
+    pr_b = PR + 1
+
+    try:
+        authorize_task(factory, spec(parent_b))
+        handoff(factory, parent_a, HEAD)
+        handoff(factory, parent_b, HEAD)
+        TrackCiTaskUseCase(PostgresCiWriteScope(factory)).execute(parent_a, PR, HEAD)
+        TrackCiTaskUseCase(PostgresCiWriteScope(factory)).execute(parent_b, pr_b, HEAD)
+        with factory.transaction() as conn:
+            conn.execute(
+                update(Task)
+                .where(Task.task_id.in_([parent_a, parent_b]))
+                .values(status="APPROVED")
+            )
+
+        with (
+            factory.get_scoped_session() as session,
+            SqlAlchemyUnitOfWork(session) as uow,
+        ):
+            backlog_repo = PostgresTaskBacklogRepository(session)
+            create_uc = CreateTaskUseCase(uow, backlog_repo, clock=lambda: 200.0)
+            c1 = create_uc.execute(
+                CreateTaskInput(
+                    task_id=child_single,
+                    title="Child single",
+                    description="Depends on parent_a",
+                    acceptance_criteria=("AC-1",),
+                    definition_of_done="Done",
+                    repository=REPO,
+                    requested_effort="medium",
+                    risk_level="medium",
+                    require_verified_effort=True,
+                    context_paths=("src/agent_workflow/domain/states.py",),
+                    depends_on=(parent_a,),
+                    branch="codex/c1",
+                    base_sha=None,
+                    authorize=True,
+                )
+            )
+            assert c1.status == WorkflowStatus.QUEUED
+            assert c1.base_sha is None
+
+        with (
+            factory.get_scoped_session() as session,
+            SqlAlchemyUnitOfWork(session) as uow,
+        ):
+            backlog_repo = PostgresTaskBacklogRepository(session)
+            create_uc = CreateTaskUseCase(uow, backlog_repo, clock=lambda: 201.0)
+            c2 = create_uc.execute(
+                CreateTaskInput(
+                    task_id=child_multi,
+                    title="Child multi",
+                    description="Depends on parent_a and parent_b",
+                    acceptance_criteria=("AC-1",),
+                    definition_of_done="Done",
+                    repository=REPO,
+                    requested_effort="medium",
+                    risk_level="medium",
+                    require_verified_effort=True,
+                    context_paths=("src/agent_workflow/domain/states.py",),
+                    depends_on=(parent_a, parent_b),
+                    branch="codex/c2",
+                    base_sha=None,
+                    authorize=True,
+                )
+            )
+            assert c2.status == WorkflowStatus.QUEUED
+            assert c2.base_sha is None
+
+        closed_a = replace(
+            deliveries[0],
+            event="pull_request",
+            action="closed",
+            subject_id=PR,
+            head_sha=HEAD,
+        )
+        add_delivery(factory, closed_a)
+
+        class MultiPrChecks(FakeChecks):
+            def __init__(self, *, merge_sha_for_a: str | None = merge_sha_a):
+                super().__init__()
+                self.merge_sha_for_a = merge_sha_for_a
+
+            def get_pull_request(self, repo, number):
+                pr = super().get_pull_request(repo, number)
+                pr.update(
+                    state="closed",
+                    merged=True,
+                    merge_commit_sha=self.merge_sha_for_a
+                    if number == PR
+                    else merge_sha_b,
+                )
+                pr["base"]["ref"] = "main"
+                pr["head"].update(ref="task/test", repo={"full_name": REPO})
+                return pr
+
+        # Fail-closed when merge_commit_sha is missing from GitHub API.
+        with compose_ci_execution(
+            ci_settings(CONTROLLER_CONFIG, config),
+            checks=MultiPrChecks(merge_sha_for_a=None),
+        ) as uc:
+            uc.execute(startup=False)
+        with factory.transaction() as conn:
+            assert (
+                conn.scalar(select(Task.status).where(Task.task_id == parent_a))
+                == "APPROVED"
+            )
+            assert (
+                conn.scalar(select(Task.status).where(Task.task_id == child_single))
+                == "QUEUED"
+            )
+        reader, _ = create_ci_state_adapters(factory)
+        assert reader.pending_events() == [closed_a]
+
+        # Valid merge_commit_sha for parent_a: promotes child_single, keeps child_multi QUEUED.
+        with compose_ci_execution(
+            ci_settings(CONTROLLER_CONFIG, config),
+            checks=MultiPrChecks(merge_sha_for_a=merge_sha_a),
+        ) as uc:
+            uc.execute(startup=False)
+
+        with factory.transaction() as conn:
+            assert (
+                conn.scalar(select(Task.status).where(Task.task_id == parent_a))
+                == "MERGED"
+            )
+            c1_row = conn.execute(
+                select(Task.status, Task.base_sha).where(Task.task_id == child_single)
+            ).one()
+            assert tuple(c1_row) == ("AWAITING_HANDOFF", merge_sha_a)
+            c2_row = conn.execute(
+                select(Task.status, Task.base_sha).where(Task.task_id == child_multi)
+            ).one()
+            assert tuple(c2_row) == ("QUEUED", None)
+
+        # Merge parent_b -> promotes child_multi with merge_sha_b.
+        closed_b = replace(
+            deliveries[1],
+            event="pull_request",
+            action="closed",
+            subject_id=pr_b,
+            head_sha=HEAD,
+        )
+        add_delivery(factory, closed_b)
+        with compose_ci_execution(
+            ci_settings(CONTROLLER_CONFIG, config),
+            checks=MultiPrChecks(merge_sha_for_a=merge_sha_a),
+        ) as uc:
+            uc.execute(startup=False)
+
+        with factory.transaction() as conn:
+            c2_row = conn.execute(
+                select(Task.status, Task.base_sha).where(Task.task_id == child_multi)
+            ).one()
+            assert tuple(c2_row) == ("AWAITING_HANDOFF", merge_sha_b)
+            for child_id, expected_sha in (
+                (child_single, merge_sha_a),
+                (child_multi, merge_sha_b),
+            ):
+                events = conn.execute(
+                    select(
+                        TaskEvent.previous_status,
+                        TaskEvent.next_status,
+                        TaskEvent.action,
+                        TaskEvent.sha,
+                    ).where(
+                        TaskEvent.task_id == child_id,
+                        TaskEvent.action == "TASK_PROMOTED_FROM_QUEUED",
+                    )
+                ).all()
+                assert events == [
+                    (
+                        "QUEUED",
+                        "AWAITING_HANDOFF",
+                        "TASK_PROMOTED_FROM_QUEUED",
+                        expected_sha,
+                    )
+                ]
+    finally:
+        with factory.transaction() as conn:
+            conn.execute(
+                delete(TaskDependency).where(
+                    TaskDependency.task_id.in_([child_single, child_multi])
+                )
+            )
+            for model in (ReviewAttempt, CIObservation, CITask, TaskEvent, Task):
+                conn.execute(
+                    delete(model).where(
+                        model.task_id.in_([child_single, child_multi, parent_b])
+                    )
+                )
+
+
+def test_pg_pr_cancelled_does_not_promote_queued_child(setup):
+    from agent_workflow.application.task.backlog_dtos import CreateTaskInput
+    from agent_workflow.application.task.use_cases.create_task import CreateTaskUseCase
+    from agent_workflow.infrastructure.database.repositories.task_backlog_repository import (
+        PostgresTaskBacklogRepository,
+    )
+
+    config, factory, parent_id, _ = setup
+    child_id = f"{parent_id}-C-CANCEL"
+    try:
+        handoff(factory, parent_id, HEAD)
+        TrackCiTaskUseCase(PostgresCiWriteScope(factory)).execute(parent_id, PR, HEAD)
+        with factory.transaction() as conn:
+            conn.execute(
+                update(Task).where(Task.task_id == parent_id).values(status="APPROVED")
+            )
+        with (
+            factory.get_scoped_session() as session,
+            SqlAlchemyUnitOfWork(session) as uow,
+        ):
+            CreateTaskUseCase(
+                uow, PostgresTaskBacklogRepository(session), clock=lambda: 300.0
+            ).execute(
+                CreateTaskInput(
+                    task_id=child_id,
+                    title="Child of cancelled",
+                    description="Stays QUEUED when parent cancelled",
+                    acceptance_criteria=("AC-1",),
+                    definition_of_done="Done",
+                    repository=REPO,
+                    requested_effort="medium",
+                    risk_level="medium",
+                    require_verified_effort=True,
+                    context_paths=("src/agent_workflow/domain/states.py",),
+                    depends_on=(parent_id,),
+                    branch="codex/c-cancel",
+                    base_sha=None,
+                    authorize=True,
+                )
+            )
+
+        class CancelledChecks(FakeChecks):
+            def get_pull_request(self, repo, number):
+                pr = super().get_pull_request(repo, number)
+                pr.update(state="closed", merged=False, merge_commit_sha=None)
+                pr["base"]["ref"] = "main"
+                pr["head"].update(ref="task/test", repo={"full_name": REPO})
+                return pr
+
+        with compose_ci_execution(
+            ci_settings(CONTROLLER_CONFIG, config), checks=CancelledChecks()
+        ) as uc:
+            uc.execute(startup=True)
+
+        with factory.transaction() as conn:
+            assert (
+                conn.scalar(select(Task.status).where(Task.task_id == parent_id))
+                == "CANCELLED"
+            )
+            child_row = conn.execute(
+                select(Task.status, Task.base_sha).where(Task.task_id == child_id)
+            ).one()
+            assert tuple(child_row) == ("QUEUED", None)
+            promoted = conn.execute(
+                select(TaskEvent).where(
+                    TaskEvent.task_id == child_id,
+                    TaskEvent.action == "TASK_PROMOTED_FROM_QUEUED",
+                )
+            ).all()
+            assert promoted == []
+    finally:
+        with factory.transaction() as conn:
+            conn.execute(
+                delete(TaskDependency).where(TaskDependency.task_id == child_id)
+            )
+            for model in (TaskEvent, Task):
+                conn.execute(delete(model).where(model.task_id == child_id))

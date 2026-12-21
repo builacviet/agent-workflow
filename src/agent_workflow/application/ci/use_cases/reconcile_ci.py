@@ -29,8 +29,9 @@ from agent_workflow.application.ci.verification import _head, verify_ci
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
 from agent_workflow.application.notifications import IOwnerNotifier, OwnerNotification
 from agent_workflow.domain.ci_evidence import CiEvidence, PrClosureTarget
+from agent_workflow.domain.exceptions import DomainError
 from agent_workflow.domain.states import WorkflowStatus
-from agent_workflow.domain.workflow_identity import REPOSITORY
+from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
 from agent_workflow.observability.redaction import sanitize_log_text
 
 _LOGGER = logging.getLogger(__name__)
@@ -184,12 +185,24 @@ class ReconcileCiUseCase:
             raise
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return False
+        merge_commit_sha: str | None = None
+        if not is_open and pr["merged"]:
+            raw_merge_sha = pr.get("merge_commit_sha")
+            if not isinstance(raw_merge_sha, str):
+                return False
+            try:
+                validate_sha(raw_merge_sha)
+            except DomainError:
+                return False
+            merge_commit_sha = raw_merge_sha
         status = WorkflowStatus.MERGED if pr["merged"] else WorkflowStatus.CANCELLED
         self.leadership.require_owner()
         recorded = (
             self.recorder.record_pr_open(target)
             if is_open
-            else self.recorder.record_pr_closure(target, status)
+            else self.recorder.record_pr_closure(
+                target, status, merge_commit_sha=merge_commit_sha
+            )
         )
         self.leadership.require_owner()
         return recorded

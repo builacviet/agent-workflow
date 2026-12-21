@@ -148,3 +148,89 @@ def test_create_task_rejects_duplicate_and_missing_references():
 
     with pytest.raises(BusinessRuleError, match="does not exist"):
         create_uc.execute(_create_input(task_id="T-2", depends_on=("MISSING",)))
+
+
+def test_create_task_authorize_routes_to_queued_when_dependencies_unmerged():
+    from dataclasses import replace
+
+    uow = FakeUoW()
+    repo = InMemoryBacklogRepo()
+    create_uc = CreateTaskUseCase(uow, repo, clock=lambda: 100.0)
+
+    # Parent P1 starts in AWAITING_HANDOFF (unmerged).
+    create_uc.execute(
+        _create_input(
+            task_id="P-1", branch="codex/p1", base_sha=BASE_SHA, authorize=True
+        )
+    )
+    # Parent P2 is MERGED.
+    create_uc.execute(
+        _create_input(
+            task_id="P-2", branch="codex/p2", base_sha=BASE_SHA, authorize=True
+        )
+    )
+    repo.tasks["P-2"] = replace(repo.tasks["P-2"], status=WorkflowStatus.MERGED)
+
+    # Unmerged dep requires valid branch, rejects missing branch or invalid contract.
+    with pytest.raises(BusinessRuleError, match="branch is required"):
+        create_uc.execute(
+            _create_input(
+                task_id="C-BAD-BRANCH",
+                depends_on=("P-1",),
+                branch=None,
+                base_sha=None,
+                authorize=True,
+            )
+        )
+    with pytest.raises(BusinessRuleError, match="context_paths"):
+        create_uc.execute(
+            _create_input(
+                task_id="C-BAD-CTX",
+                depends_on=("P-1",),
+                branch="codex/c-bad",
+                base_sha=None,
+                context_paths=(),
+                authorize=True,
+            )
+        )
+
+    # Mixed MERGED + unmerged dep -> QUEUED with base_sha=None allowed.
+    queued = create_uc.execute(
+        _create_input(
+            task_id="C-1",
+            depends_on=("P-1", "P-2"),
+            branch="codex/c1",
+            base_sha=None,
+            authorize=True,
+        )
+    )
+    assert queued.status == WorkflowStatus.QUEUED
+    assert queued.base_sha is None
+    assert queued.branch == "codex/c1"
+    assert queued.dependencies_met is False
+    assert repo.events[-1] == ("C-1", None, "QUEUED", "TASK_QUEUED")
+
+    # All dependencies MERGED -> still requires base_sha and routes to AWAITING_HANDOFF.
+    with pytest.raises(BusinessRuleError, match="branch and base_sha"):
+        create_uc.execute(
+            _create_input(
+                task_id="C-2",
+                depends_on=("P-2",),
+                branch="codex/c2",
+                base_sha=None,
+                authorize=True,
+            )
+        )
+    ready = create_uc.execute(
+        _create_input(
+            task_id="C-2",
+            depends_on=("P-2",),
+            branch="codex/c2",
+            base_sha=BASE_SHA,
+            authorize=True,
+        )
+    )
+    assert ready.status == WorkflowStatus.AWAITING_HANDOFF
+    assert ready.base_sha == BASE_SHA
+    assert ready.dependencies_met is True
+    assert repo.events[-1] == ("C-2", None, "AWAITING_HANDOFF", "TASK_AUTHORIZED")

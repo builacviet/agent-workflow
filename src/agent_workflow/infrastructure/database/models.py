@@ -41,12 +41,12 @@ class Task(Base):
             "completed_review_rounds BETWEEN 0 AND 2", name="completed_rounds_range"
         ),
         CheckConstraint(
-            "status IN ('DRAFT','AWAITING_HANDOFF','READY_IN_REVIEW','IN_REVIEW','CHANGES_REQUESTED','APPROVED','ESCALATED','MERGED','CANCELLED')",
+            "status IN ('DRAFT','QUEUED','AWAITING_HANDOFF','READY_IN_REVIEW','IN_REVIEW','CHANGES_REQUESTED','APPROVED','ESCALATED','MERGED','CANCELLED')",
             name="task_status_set",
         ),
         CheckConstraint("parent_task_id <> task_id", name="task_parent_not_self"),
         CheckConstraint(
-            "status = 'DRAFT' OR (branch IS NOT NULL AND base_sha IS NOT NULL)",
+            "status = 'DRAFT' OR (status = 'QUEUED' AND branch IS NOT NULL) OR (branch IS NOT NULL AND base_sha IS NOT NULL)",
             name="task_branch_base_sha_when_authorized",
         ),
     )

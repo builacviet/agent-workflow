@@ -8,10 +8,12 @@ from agent_workflow.application.ci.ports import ICiBusinessWriteRepository
 from agent_workflow.application.ci.use_cases.record_ci_evidence import (
     RecordCiEvidenceUseCase,
 )
+from agent_workflow.application.exceptions import InvalidApplicationRequestError
 from agent_workflow.application.shared.unit_of_work import IUnitOfWork
-from agent_workflow.domain.ci_evidence import CiEvidence
+from agent_workflow.domain.ci_evidence import CiEvidence, PrClosureTarget
 from agent_workflow.domain.ci_tracking import CiRecordSnapshot
 from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.domain.states import WorkflowStatus
 
 HEAD = "a" * 40
 OTHER = "b" * 40
@@ -86,4 +88,53 @@ def test_record_rejects_stale_head_before_inserting():
     with pytest.raises(BusinessRuleError, match="mismatched"):
         RecordCiEvidenceUseCase(provider).execute(evidence())
     operation.record.assert_not_called()
+    uow.commit.assert_not_called()
+
+
+def test_record_pr_closure_validates_merge_commit_sha_and_commits():
+    operation = Mock(spec=ICiBusinessWriteRepository)
+    operation.record_pr_closure.return_value = True
+    provider, uow, _ = scope_with(operation)
+    target = PrClosureTarget("task-1", 21, HEAD, "codex/task-1")
+    use_case = RecordCiEvidenceUseCase(provider)
+
+    assert use_case.record_pr_closure(
+        target, WorkflowStatus.MERGED, merge_commit_sha=OTHER
+    )
+    operation.record_pr_closure.assert_called_once_with(
+        target, WorkflowStatus.MERGED, merge_commit_sha=OTHER
+    )
+    uow.commit.assert_called_once_with()
+
+    operation.reset_mock()
+    uow.reset_mock()
+    assert use_case.record_pr_closure(target, WorkflowStatus.CANCELLED)
+    operation.record_pr_closure.assert_called_once_with(
+        target, WorkflowStatus.CANCELLED, merge_commit_sha=None
+    )
+    uow.commit.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    ("status", "merge_commit_sha"),
+    [
+        (WorkflowStatus.MERGED, None),
+        (WorkflowStatus.MERGED, ""),
+        (WorkflowStatus.MERGED, "short"),
+        (WorkflowStatus.MERGED, "A" * 40),
+        (WorkflowStatus.CANCELLED, OTHER),
+    ],
+)
+def test_record_pr_closure_rejects_invalid_merge_commit_sha(status, merge_commit_sha):
+    operation = Mock(spec=ICiBusinessWriteRepository)
+    provider, uow, _ = scope_with(operation)
+    target = PrClosureTarget("task-1", 21, HEAD, "codex/task-1")
+
+    with pytest.raises(InvalidApplicationRequestError):
+        RecordCiEvidenceUseCase(provider).record_pr_closure(
+            target, status, merge_commit_sha=merge_commit_sha
+        )
+
+    provider.assert_not_called()
+    operation.record_pr_closure.assert_not_called()
     uow.commit.assert_not_called()

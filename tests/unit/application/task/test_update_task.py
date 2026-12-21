@@ -62,3 +62,64 @@ def test_update_task_rejects_parent_and_dependency_cycles():
 
     with pytest.raises(BusinessRuleError, match="cycle"):
         update_uc.execute(UpdateTaskInput(task_id="T-1", depends_on=("T-2",)))
+
+
+def test_update_task_authorizes_into_queued_and_locks_further_edits():
+    from dataclasses import replace
+
+    uow = FakeUoW()
+    repo = InMemoryBacklogRepo()
+    now = iter([100.0, 200.0, 300.0, 400.0, 500.0])
+    create_uc = CreateTaskUseCase(uow, repo, clock=lambda: next(now))
+    update_uc = UpdateTaskUseCase(uow, repo, clock=lambda: next(now))
+
+    create_uc.execute(
+        _create_input(
+            task_id="P-1", branch="codex/p1", base_sha=BASE_SHA, authorize=True
+        )
+    )
+    create_uc.execute(
+        _create_input(task_id="C-1", branch=None, base_sha=None, depends_on=("P-1",))
+    )
+
+    with pytest.raises(BusinessRuleError, match="branch is required"):
+        update_uc.execute(UpdateTaskInput(task_id="C-1", authorize=True))
+
+    queued = update_uc.execute(
+        UpdateTaskInput(
+            task_id="C-1",
+            branch="codex/c1",
+            base_sha=None,
+            authorize=True,
+        )
+    )
+    assert queued.status == WorkflowStatus.QUEUED
+    assert queued.branch == "codex/c1"
+    assert queued.base_sha is None
+    assert queued.dependencies_met is False
+    assert repo.events[-1] == ("C-1", "DRAFT", "QUEUED", "TASK_QUEUED")
+
+    # QUEUED tasks are locked against update_task edits just like AWAITING_HANDOFF.
+    with pytest.raises(BusinessRuleError, match="only DRAFT"):
+        update_uc.execute(UpdateTaskInput(task_id="C-1", priority=5))
+    with pytest.raises(BusinessRuleError, match="only DRAFT"):
+        update_uc.execute(
+            UpdateTaskInput(task_id="C-1", base_sha=BASE_SHA, authorize=True)
+        )
+
+    # Once all deps are MERGED, update_task(authorize=True) still requires base_sha.
+    create_uc.execute(
+        _create_input(
+            task_id="C-2", branch="codex/c2", base_sha=None, depends_on=("P-1",)
+        )
+    )
+    repo.tasks["P-1"] = replace(repo.tasks["P-1"], status=WorkflowStatus.MERGED)
+    with pytest.raises(BusinessRuleError, match="branch and base_sha"):
+        update_uc.execute(UpdateTaskInput(task_id="C-2", authorize=True))
+
+    ready = update_uc.execute(
+        UpdateTaskInput(task_id="C-2", base_sha=BASE_SHA, authorize=True)
+    )
+    assert ready.status == WorkflowStatus.AWAITING_HANDOFF
+    assert ready.dependencies_met is True
+    assert repo.events[-1] == ("C-2", "DRAFT", "AWAITING_HANDOFF", "TASK_AUTHORIZED")

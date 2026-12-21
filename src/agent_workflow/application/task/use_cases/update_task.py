@@ -1,5 +1,5 @@
 """Layer: Application
-Responsibility: Update mutable backlog fields on DRAFT tasks and optionally authorize to AWAITING_HANDOFF.
+Responsibility: Update mutable backlog fields on DRAFT tasks and optionally authorize to AWAITING_HANDOFF or QUEUED.
 Dependencies: Unit of Work port, task backlog port/DTOs, and Domain task backlog rules.
 """
 
@@ -17,10 +17,12 @@ from agent_workflow.application.task.backlog_dtos import (
     UpdateTaskInput,
 )
 from agent_workflow.application.task.backlog_ports import ITaskBacklogRepository
+from agent_workflow.application.task.use_cases.create_task import (
+    resolve_authorized_status,
+)
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.backlog import (
-    validate_authorization_contract,
     validate_branch,
     validate_depends_on,
     validate_no_dependency_cycle,
@@ -150,7 +152,7 @@ class UpdateTaskUseCase:
                 )
 
             if request.authorize:
-                validate_authorization_contract(
+                resolve_authorized_status(
                     task_id=task_id,
                     title=title,
                     description=description,
@@ -163,12 +165,8 @@ class UpdateTaskUseCase:
                     risk_level=risk_level,
                     require_verified_effort=existing.require_verified_effort,
                     context_paths=context_paths,
+                    dependencies_met=not depends_on,
                 )
-                next_status = WorkflowStatus.AWAITING_HANDOFF
-                event_action = "TASK_AUTHORIZED"
-            else:
-                next_status = WorkflowStatus.DRAFT
-                event_action = "TASK_UPDATED"
 
             referenced_ids: list[str] = []
             if parent_task_id is not None:
@@ -195,6 +193,33 @@ class UpdateTaskUseCase:
                 dep_edges[task_id] = depends_on
                 validate_no_dependency_cycle(task_id, depends_on, dep_edges)
 
+            dep_statuses = (
+                self._repository.get_task_statuses(depends_on) if depends_on else {}
+            )
+            dependencies_met = all(
+                dep_statuses.get(dep_id) == WorkflowStatus.MERGED
+                for dep_id in depends_on
+            )
+            if request.authorize:
+                next_status, event_action = resolve_authorized_status(
+                    task_id=task_id,
+                    title=title,
+                    description=description,
+                    acceptance_criteria=acceptance_criteria,
+                    definition_of_done=definition_of_done,
+                    repository=existing.repository,
+                    branch=branch,
+                    base_sha=base_sha,
+                    requested_effort=requested_effort,
+                    risk_level=risk_level,
+                    require_verified_effort=existing.require_verified_effort,
+                    context_paths=context_paths,
+                    dependencies_met=dependencies_met,
+                )
+            else:
+                next_status = WorkflowStatus.DRAFT
+                event_action = "TASK_UPDATED"
+
             now = self._clock()
             updated = TaskBacklogRecord(
                 task_id=existing.task_id,
@@ -220,14 +245,8 @@ class UpdateTaskUseCase:
                 phase_assignments=phase_assignments,
             )
             self._repository.update(updated, existing.status, event_action, now)
-            dep_statuses = (
-                self._repository.get_task_statuses(depends_on) if depends_on else {}
-            )
             self._uow.commit()
 
-        dependencies_met = all(
-            dep_statuses.get(dep_id) == WorkflowStatus.MERGED for dep_id in depends_on
-        )
         return TaskSummary(
             task_id=updated.task_id,
             title=updated.title,

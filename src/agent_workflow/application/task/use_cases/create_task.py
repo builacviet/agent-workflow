@@ -6,7 +6,7 @@ Dependencies: Unit of Work port, task backlog port/DTOs, and Domain task backlog
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
 from agent_workflow.application.shared.unit_of_work import IUnitOfWork
@@ -33,6 +33,61 @@ from agent_workflow.domain.task.backlog import (
     validate_repository_and_effort,
     validate_storage_text,
 )
+
+_PLACEHOLDER_BASE_SHA = "0" * 40
+
+
+def resolve_authorized_status(
+    *,
+    task_id: str,
+    title: str,
+    description: str,
+    acceptance_criteria: Sequence[str],
+    definition_of_done: str,
+    repository: str,
+    branch: str | None,
+    base_sha: str | None,
+    requested_effort: str,
+    risk_level: str,
+    require_verified_effort: bool,
+    context_paths: Sequence[str],
+    dependencies_met: bool,
+) -> tuple[WorkflowStatus, str]:
+    """Validate authorization contract and return (status, event_action)."""
+    if dependencies_met:
+        validate_authorization_contract(
+            task_id=task_id,
+            title=title,
+            description=description,
+            acceptance_criteria=acceptance_criteria,
+            definition_of_done=definition_of_done,
+            repository=repository,
+            branch=branch,
+            base_sha=base_sha,
+            requested_effort=requested_effort,
+            risk_level=risk_level,
+            require_verified_effort=require_verified_effort,
+            context_paths=context_paths,
+        )
+        return WorkflowStatus.AWAITING_HANDOFF, "TASK_AUTHORIZED"
+
+    if branch is None:
+        raise BusinessRuleError("branch is required when authorizing a queued task")
+    validate_authorization_contract(
+        task_id=task_id,
+        title=title,
+        description=description,
+        acceptance_criteria=acceptance_criteria,
+        definition_of_done=definition_of_done,
+        repository=repository,
+        branch=branch,
+        base_sha=base_sha if base_sha is not None else _PLACEHOLDER_BASE_SHA,
+        requested_effort=requested_effort,
+        risk_level=risk_level,
+        require_verified_effort=require_verified_effort,
+        context_paths=context_paths,
+    )
+    return WorkflowStatus.QUEUED, "TASK_QUEUED"
 
 
 def _validate_acceptance_criteria(criteria: tuple[str, ...]) -> tuple[str, ...]:
@@ -90,7 +145,7 @@ class CreateTaskUseCase:
         phase_assignments = validate_phase_assignments(request.phase_assignments)
 
         if request.authorize:
-            validate_authorization_contract(
+            resolve_authorized_status(
                 task_id=task_id,
                 title=title,
                 description=description,
@@ -103,12 +158,8 @@ class CreateTaskUseCase:
                 risk_level=risk_level,
                 require_verified_effort=request.require_verified_effort,
                 context_paths=context_paths,
+                dependencies_met=not depends_on,
             )
-            status = WorkflowStatus.AWAITING_HANDOFF
-            event_action = "TASK_AUTHORIZED"
-        else:
-            status = WorkflowStatus.DRAFT
-            event_action = "TASK_CREATED"
 
         with self._uow:
             self._repository.acquire_backlog_lock()
@@ -140,6 +191,33 @@ class CreateTaskUseCase:
                     task_id, depends_on, self._repository.list_dependency_edges()
                 )
 
+            dep_statuses = (
+                self._repository.get_task_statuses(depends_on) if depends_on else {}
+            )
+            dependencies_met = all(
+                dep_statuses.get(dep_id) == WorkflowStatus.MERGED
+                for dep_id in depends_on
+            )
+            if request.authorize:
+                status, event_action = resolve_authorized_status(
+                    task_id=task_id,
+                    title=title,
+                    description=description,
+                    acceptance_criteria=acceptance_criteria,
+                    definition_of_done=definition_of_done,
+                    repository=request.repository,
+                    branch=branch,
+                    base_sha=base_sha,
+                    requested_effort=request.requested_effort,
+                    risk_level=risk_level,
+                    require_verified_effort=request.require_verified_effort,
+                    context_paths=context_paths,
+                    dependencies_met=dependencies_met,
+                )
+            else:
+                status = WorkflowStatus.DRAFT
+                event_action = "TASK_CREATED"
+
             now = self._clock()
             record = TaskBacklogRecord(
                 task_id=task_id,
@@ -164,14 +242,8 @@ class CreateTaskUseCase:
                 phase_assignments=phase_assignments,
             )
             self._repository.create(record, event_action, now)
-            dep_statuses = (
-                self._repository.get_task_statuses(depends_on) if depends_on else {}
-            )
             self._uow.commit()
 
-        dependencies_met = all(
-            dep_statuses.get(dep_id) == WorkflowStatus.MERGED for dep_id in depends_on
-        )
         return TaskSummary(
             task_id=record.task_id,
             title=record.title,
