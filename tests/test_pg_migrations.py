@@ -97,7 +97,7 @@ def test_postgres_baseline_tables_and_version():
                 conn.execute(
                     sa.text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "pg02j_queued_dependency_promotion"
+                == "pg02j_queued_promotion"
             )
     finally:
         engine.dispose()
@@ -732,7 +732,7 @@ def test_pr_terminal_states_migration_matches_model_and_factory():
     )
     graph = ScriptDirectory.from_config(config)
     revision = graph.get_revision("pg02h_pr_terminal_states")
-    successor = graph.get_revision("pg02j_queued_dependency_promotion")
+    successor = graph.get_revision("pg02j_queued_promotion")
     assert revision.down_revision == "pg02g_partial_dispatch_replay"
     assert successor.module._PREVIOUS_STATUS_SET == revision.module._CURRENT
     assert (
@@ -781,11 +781,7 @@ def test_queued_dependency_promotion_migration_matches_model_and_factory():
         "script_location", str(Path(__file__).resolve().parents[1] / "alembic")
     )
     graph = ScriptDirectory.from_config(config)
-    assert (
-        graph.get_current_head()
-        == EXPECTED_REVISION
-        == "pg02j_queued_dependency_promotion"
-    )
+    assert graph.get_current_head() == EXPECTED_REVISION == "pg02j_queued_promotion"
     revision = graph.get_revision(EXPECTED_REVISION)
     assert revision is not None
     assert revision.down_revision == "pg02i_pre_publish_blocked"
@@ -816,7 +812,7 @@ def test_queued_dependency_promotion_upgrade_and_downgrade():
         "script_location", str(Path(__file__).resolve().parents[1] / "alembic")
     )
     revision = ScriptDirectory.from_config(config).get_revision(
-        "pg02j_queued_dependency_promotion"
+        "pg02j_queued_promotion"
     )
     assert revision is not None
     assert revision.down_revision == "pg02i_pre_publish_blocked"

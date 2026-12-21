@@ -2,7 +2,7 @@
 
 from alembic import op
 
-revision = "pg02j_queued_dependency_promotion"
+revision = "pg02j_queued_promotion"
 down_revision = "pg02i_pre_publish_blocked"
 branch_labels = None
 depends_on = None
