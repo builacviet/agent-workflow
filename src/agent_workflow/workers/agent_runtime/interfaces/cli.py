@@ -141,6 +141,52 @@ def _run_scoped_tests(
     return run(["python", "-m", "pytest", "-q", "--", *targets])
 
 
+def _emit_usage_telemetry(executor: object, errors: TextIO) -> None:
+    usage = getattr(executor, "last_usage", None)
+    if isinstance(usage, CliUsageMetrics):
+        telemetry_line = encode_telemetry_line(usage)
+        if telemetry_line is not None:
+            errors.write(telemetry_line + "\n")
+            errors.flush()
+
+
+def _run_code(
+    *,
+    runtime_name: str | None = None,
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
+    workspace: Path = Path("/workspace"),
+) -> int:
+    selected_runtime = (
+        os.environ.get(PLUGIN_RUNTIME_ENV) if runtime_name is None else runtime_name
+    )
+    errors = sys.stderr if stderr is None else stderr
+    try:
+        factory = get_code_executor_factory(selected_runtime)
+    except KeyError:
+        errors.write("unsupported plugin runtime\n")
+        return 1
+    executor = factory()
+    before = _snapshot_python_files(workspace)
+    io_kwargs: dict[str, TextIO] = {}
+    if stdin is not None:
+        io_kwargs["stdin"] = stdin
+    if stdout is not None:
+        io_kwargs["stdout"] = stdout
+    if stderr is not None:
+        io_kwargs["stderr"] = stderr
+    exit_code = execute_main(
+        use_case=create_execute_agent(executor),
+        **io_kwargs,
+    )
+    if exit_code == 0:
+        after = _snapshot_python_files(workspace)
+        _format_modified_python_files(workspace, before, after)
+        _emit_usage_telemetry(executor, errors)
+    return exit_code
+
+
 def _run_review(
     *,
     stdin: TextIO | None = None,
@@ -167,11 +213,7 @@ def _run_review(
         executor = factory()
         verdict_json = executor.execute_review(request, bundle_path)
         output.write(verdict_json + "\n")
-        usage = getattr(executor, "last_usage", None)
-        if isinstance(usage, CliUsageMetrics):
-            telemetry_line = encode_telemetry_line(usage)
-            if telemetry_line is not None:
-                errors.write(telemetry_line + "\n")
+        _emit_usage_telemetry(executor, errors)
         return 0
     except RuntimeExecutionError as exc:
         detail = sanitize_diagnostic(str(exc))
@@ -248,19 +290,7 @@ def _format_modified_python_files(
 
 def main() -> int:
     if sys.argv[1:] == ["code"]:
-        runtime_name = os.environ.get(PLUGIN_RUNTIME_ENV)
-        try:
-            factory = get_code_executor_factory(runtime_name)
-        except KeyError:
-            sys.stderr.write("unsupported plugin runtime\n")
-            return 1
-        workspace = Path("/workspace")
-        before = _snapshot_python_files(workspace)
-        exit_code = execute_main(use_case=create_execute_agent(factory()))
-        if exit_code == 0:
-            after = _snapshot_python_files(workspace)
-            _format_modified_python_files(workspace, before, after)
-        return exit_code
+        return _run_code()
     if sys.argv[1:] == ["review"]:
         return _run_review()
     if sys.argv[1:] == ["test"]:

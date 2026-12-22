@@ -70,6 +70,19 @@ def build_approved_plan_values(
     return frozenset(pairs)
 
 
+_TELEMETRY_PREFIX = "WFC_TELEMETRY:"
+
+
+def _strip_telemetry_lines(output_text: str) -> str:
+    """Remove WFC_TELEMETRY stderr lines merged into combined container output."""
+    lines = [
+        line
+        for line in output_text.splitlines()
+        if not line.strip().startswith(_TELEMETRY_PREFIX)
+    ]
+    return "\n".join(lines)
+
+
 def validate_worker_receipt(
     request: RuntimeRequest,
     output: bytes,
@@ -80,7 +93,7 @@ def validate_worker_receipt(
     try:
         if not isinstance(output, bytes) or len(output) > MAX_RESPONSE_CHARS * 4:
             raise ValueError("invalid receipt size")
-        receipt = decode_response(output.decode("utf-8"))
+        receipt = decode_response(_strip_telemetry_lines(output.decode("utf-8")))
         if (
             receipt.dispatch_id != request.dispatch_id
             or receipt.input_sha != request.input_sha

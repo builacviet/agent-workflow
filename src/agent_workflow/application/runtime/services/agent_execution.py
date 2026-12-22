@@ -40,6 +40,7 @@ from agent_workflow.application.runtime.phase_telemetry import (
     emit_phase_completed,
     emit_phase_started,
     measure_workspace_diff,
+    parse_telemetry_from_stderr,
     snapshot_workspace_files,
 )
 from agent_workflow.application.runtime.ports import (
@@ -267,6 +268,13 @@ def _track_phase_telemetry(
                 bundle_chars=bundle_chars,
                 diff_chars=metrics["diff_chars"],
                 files_changed_count=metrics["files_changed_count"],
+                input_tokens=metrics.get("input_tokens"),
+                output_tokens=metrics.get("output_tokens"),
+                cached_tokens=metrics.get("cached_tokens"),
+                total_tokens=metrics.get("total_tokens"),
+                turns_count=metrics.get("turns_count"),
+                tool_calls_count=metrics.get("tool_calls_count"),
+                tool_error_count=metrics.get("tool_error_count"),
             ),
         )
 
@@ -520,6 +528,12 @@ class AgentExecutionService:
                     runtime_result = self._registry.result(
                         request, output, observed_image_id=observed_image_id
                     )
+                    if isinstance(output, bytes):
+                        usage = parse_telemetry_from_stderr(
+                            output.decode("utf-8", errors="replace")
+                        )
+                        for key, val in usage.items():
+                            code_metrics[key] = val
                     last_diff_chars, last_files_changed_count = measure_workspace_diff(
                         before_snapshot, source
                     )

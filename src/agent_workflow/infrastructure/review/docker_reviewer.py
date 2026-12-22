@@ -144,6 +144,46 @@ def _read_bundle_metrics(
     return bundle_chars, diff_chars, files_changed_count
 
 
+def _emit_review_completed(
+    *,
+    request: ReviewExecutionRequest,
+    dispatch_id: str,
+    duration_ms: float,
+    outcome: str,
+    prompt_chars: int,
+    bundle_chars: int | None,
+    diff_chars: int | None,
+    files_changed_count: int | None,
+    usage: Mapping[str, int] | None = None,
+) -> None:
+    usage_map = usage or {}
+    emit_phase_completed(
+        _LOGGER,
+        PhaseTelemetryPayload(
+            task_id=request.task_id,
+            dispatch_id=dispatch_id,
+            phase="review",
+            round=request.review_round,
+            runtime=request.runtime_spec.runtime,
+            model=request.runtime_spec.model,
+            effort=request.runtime_spec.effort,
+            duration_ms=duration_ms,
+            outcome=outcome,
+            prompt_chars=prompt_chars,
+            bundle_chars=bundle_chars,
+            diff_chars=diff_chars,
+            files_changed_count=files_changed_count,
+            input_tokens=usage_map.get("input_tokens"),
+            output_tokens=usage_map.get("output_tokens"),
+            cached_tokens=usage_map.get("cached_tokens"),
+            total_tokens=usage_map.get("total_tokens"),
+            turns_count=usage_map.get("turns_count"),
+            tool_calls_count=usage_map.get("tool_calls_count"),
+            tool_error_count=usage_map.get("tool_error_count"),
+        ),
+    )
+
+
 class EphemeralDockerReviewExecutor:
     """Launch an ephemeral --rm container with review_bundle.json mounted read-only."""
 
@@ -394,23 +434,15 @@ class EphemeralDockerReviewExecutor:
             )
         except subprocess.TimeoutExpired as exc:
             duration_ms = round((time.monotonic() - started) * 1000, 1)
-            emit_phase_completed(
-                _LOGGER,
-                PhaseTelemetryPayload(
-                    task_id=request.task_id,
-                    dispatch_id=dispatch_id,
-                    phase="review",
-                    round=request.review_round,
-                    runtime=request.runtime_spec.runtime,
-                    model=request.runtime_spec.model,
-                    effort=request.runtime_spec.effort,
-                    duration_ms=duration_ms,
-                    outcome="timeout",
-                    prompt_chars=prompt_chars,
-                    bundle_chars=bundle_chars,
-                    diff_chars=diff_chars,
-                    files_changed_count=files_changed_count,
-                ),
+            _emit_review_completed(
+                request=request,
+                dispatch_id=dispatch_id,
+                duration_ms=duration_ms,
+                outcome="timeout",
+                prompt_chars=prompt_chars,
+                bundle_chars=bundle_chars,
+                diff_chars=diff_chars,
+                files_changed_count=files_changed_count,
             )
             raw_stderr = getattr(exc, "stderr", None)
             record_container_failure(
@@ -433,23 +465,15 @@ class EphemeralDockerReviewExecutor:
             ) from None
         except OSError as exc:
             duration_ms = round((time.monotonic() - started) * 1000, 1)
-            emit_phase_completed(
-                _LOGGER,
-                PhaseTelemetryPayload(
-                    task_id=request.task_id,
-                    dispatch_id=dispatch_id,
-                    phase="review",
-                    round=request.review_round,
-                    runtime=request.runtime_spec.runtime,
-                    model=request.runtime_spec.model,
-                    effort=request.runtime_spec.effort,
-                    duration_ms=duration_ms,
-                    outcome="failed",
-                    prompt_chars=prompt_chars,
-                    bundle_chars=bundle_chars,
-                    diff_chars=diff_chars,
-                    files_changed_count=files_changed_count,
-                ),
+            _emit_review_completed(
+                request=request,
+                dispatch_id=dispatch_id,
+                duration_ms=duration_ms,
+                outcome="failed",
+                prompt_chars=prompt_chars,
+                bundle_chars=bundle_chars,
+                diff_chars=diff_chars,
+                files_changed_count=files_changed_count,
             )
             record_container_failure(
                 _LOGGER,
@@ -470,23 +494,15 @@ class EphemeralDockerReviewExecutor:
 
         if completed.returncode != 0:
             duration_ms = round((time.monotonic() - started) * 1000, 1)
-            emit_phase_completed(
-                _LOGGER,
-                PhaseTelemetryPayload(
-                    task_id=request.task_id,
-                    dispatch_id=dispatch_id,
-                    phase="review",
-                    round=request.review_round,
-                    runtime=request.runtime_spec.runtime,
-                    model=request.runtime_spec.model,
-                    effort=request.runtime_spec.effort,
-                    duration_ms=duration_ms,
-                    outcome="failed",
-                    prompt_chars=prompt_chars,
-                    bundle_chars=bundle_chars,
-                    diff_chars=diff_chars,
-                    files_changed_count=files_changed_count,
-                ),
+            _emit_review_completed(
+                request=request,
+                dispatch_id=dispatch_id,
+                duration_ms=duration_ms,
+                outcome="failed",
+                prompt_chars=prompt_chars,
+                bundle_chars=bundle_chars,
+                diff_chars=diff_chars,
+                files_changed_count=files_changed_count,
             )
             record_container_failure(
                 _LOGGER,
@@ -510,73 +526,58 @@ class EphemeralDockerReviewExecutor:
         try:
             parsed = json.loads(completed.stdout)
         except (TypeError, ValueError):
-            emit_phase_completed(
-                _LOGGER,
-                PhaseTelemetryPayload(
-                    task_id=request.task_id,
-                    dispatch_id=dispatch_id,
-                    phase="review",
-                    round=request.review_round,
-                    runtime=request.runtime_spec.runtime,
-                    model=request.runtime_spec.model,
-                    effort=request.runtime_spec.effort,
-                    duration_ms=duration_ms,
-                    outcome="failed",
-                    prompt_chars=prompt_chars,
-                    bundle_chars=bundle_chars,
-                    diff_chars=diff_chars,
-                    files_changed_count=files_changed_count,
-                ),
+            _emit_review_completed(
+                request=request,
+                dispatch_id=dispatch_id,
+                duration_ms=duration_ms,
+                outcome="failed",
+                prompt_chars=prompt_chars,
+                bundle_chars=bundle_chars,
+                diff_chars=diff_chars,
+                files_changed_count=files_changed_count,
             )
             raise RuntimeContractError(
                 "ephemeral reviewer returned non-JSON verdict payload"
             ) from None
         if not isinstance(parsed, Mapping):
-            emit_phase_completed(
-                _LOGGER,
-                PhaseTelemetryPayload(
-                    task_id=request.task_id,
-                    dispatch_id=dispatch_id,
-                    phase="review",
-                    round=request.review_round,
-                    runtime=request.runtime_spec.runtime,
-                    model=request.runtime_spec.model,
-                    effort=request.runtime_spec.effort,
-                    duration_ms=duration_ms,
-                    outcome="failed",
-                    prompt_chars=prompt_chars,
-                    bundle_chars=bundle_chars,
-                    diff_chars=diff_chars,
-                    files_changed_count=files_changed_count,
-                ),
+            _emit_review_completed(
+                request=request,
+                dispatch_id=dispatch_id,
+                duration_ms=duration_ms,
+                outcome="failed",
+                prompt_chars=prompt_chars,
+                bundle_chars=bundle_chars,
+                diff_chars=diff_chars,
+                files_changed_count=files_changed_count,
             )
             raise RuntimeContractError(
                 "ephemeral reviewer verdict payload must be a JSON object"
             )
         usage = parse_telemetry_from_stderr(getattr(completed, "stderr", None))
-        emit_phase_completed(
-            _LOGGER,
-            PhaseTelemetryPayload(
-                task_id=request.task_id,
+        try:
+            verdict = ReviewVerdictPayload.from_mapping(parsed)
+        except Exception:
+            _emit_review_completed(
+                request=request,
                 dispatch_id=dispatch_id,
-                phase="review",
-                round=request.review_round,
-                runtime=request.runtime_spec.runtime,
-                model=request.runtime_spec.model,
-                effort=request.runtime_spec.effort,
                 duration_ms=duration_ms,
-                outcome="success",
+                outcome="failed",
                 prompt_chars=prompt_chars,
                 bundle_chars=bundle_chars,
                 diff_chars=diff_chars,
                 files_changed_count=files_changed_count,
-                input_tokens=usage.get("input_tokens"),
-                output_tokens=usage.get("output_tokens"),
-                cached_tokens=usage.get("cached_tokens"),
-                total_tokens=usage.get("total_tokens"),
-                turns_count=usage.get("turns_count"),
-                tool_calls_count=usage.get("tool_calls_count"),
-                tool_error_count=usage.get("tool_error_count"),
-            ),
+                usage=usage,
+            )
+            raise
+        _emit_review_completed(
+            request=request,
+            dispatch_id=dispatch_id,
+            duration_ms=duration_ms,
+            outcome="success",
+            prompt_chars=prompt_chars,
+            bundle_chars=bundle_chars,
+            diff_chars=diff_chars,
+            files_changed_count=files_changed_count,
+            usage=usage,
         )
-        return ReviewVerdictPayload.from_mapping(parsed)
+        return verdict

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import subprocess
@@ -16,13 +17,17 @@ from agent_workflow.application.exceptions import (
     RuntimeContractError,
     RuntimeExecutionError,
 )
-from agent_workflow.application.review.bundle import ReviewExecutionRequest
+from agent_workflow.application.review.bundle import (
+    ReviewExecutionRequest,
+    ReviewVerdictPayload,
+)
 from agent_workflow.application.review.dtos import ReviewTask
 from agent_workflow.application.review.use_cases.get_review_context import (
     GetReviewContextOutput,
 )
 from agent_workflow.application.runtime.dtos import (
     RuntimePlan,
+    RuntimeRequest,
     RuntimeSpec,
     WorkerResult,
 )
@@ -32,6 +37,14 @@ from agent_workflow.application.runtime.services.agent_execution import (
 )
 from agent_workflow.application.task.use_cases.get_coder_assignment import (
     CoderAssignmentOutput,
+)
+from agent_workflow.contracts.agent_runtime import (
+    WIRE_VERSION,
+    AgentSpec,
+    ExecuteAgentRequest,
+    ExecuteAgentResponse,
+    decode_response,
+    encode_request,
 )
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.states import WorkflowStatus
@@ -43,6 +56,13 @@ from agent_workflow.infrastructure.logging.structured_logger import JsonlFormatt
 from agent_workflow.infrastructure.review.docker_reviewer import (
     EphemeralDockerReviewExecutor,
 )
+from agent_workflow.infrastructure.runtime.plugin_helpers import (
+    validate_worker_receipt,
+)
+from agent_workflow.workers.agent_runtime.application.cli_usage_parser import (
+    CliUsageMetrics,
+)
+from agent_workflow.workers.agent_runtime.interfaces import cli as worker_cli
 
 SECRET_PROMPT = "SUPER_SECRET_PROMPT_CANARY ghp_SecretCanary123456"
 
@@ -87,7 +107,12 @@ def _assignment(claim: DispatchClaim) -> dict[str, object]:
     }
 
 
-def _build_service(tmp_path: Path, *, fail_test_timeout: bool = False):
+def _build_service(
+    tmp_path: Path,
+    *,
+    fail_test_timeout: bool = False,
+    code_output: bytes = b"{}",
+):
     source = tmp_path / "source"
     tests_dir = source / "tests"
     tests_dir.mkdir(parents=True)
@@ -109,7 +134,7 @@ def _build_service(tmp_path: Path, *, fail_test_timeout: bool = False):
 
     def _run_code(*args, **kwargs):
         (source / "changed.py").write_text("x = 1\n", encoding="utf-8")
-        return b"{}", "sha256:" + ("c" * 64)
+        return code_output, "sha256:" + ("c" * 64)
 
     def _run_stage(claim_arg, stage_arg, mode: str, payload: str):
         if mode == "test" and fail_test_timeout:
@@ -243,6 +268,12 @@ def test_agent_execution_emits_phase_started_and_completed_without_secrets(
         assert "ghp_SecretCanary123456" not in line
         parsed = json.loads(line)
         assert parsed["event"] in {"phase_started", "phase_completed"}
+        assert parsed["task_id"] == "SH-06-4"
+        assert parsed["phase"] in {"prepare", "code", "test", "publish"}
+        assert parsed["round"] == 1
+        assert parsed["runtime"] == "agy"
+        if parsed["event"] == "phase_completed":
+            assert isinstance(parsed["duration_ms"], (int, float))
 
 
 def test_agent_execution_classifies_timeout_outcome(
@@ -447,3 +478,189 @@ def test_grafana_dashboard_contains_logql_unwrap_telemetry_panels() -> None:
     assert "| unwrap prompt_chars" in joined
     assert "| unwrap tool_error_count" in joined
     assert "quantile_over_time(0.95" in joined
+
+
+def test_worker_cli_code_emits_telemetry_without_breaking_wire_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = AgentSpec("agy", "google", "gemini-4-hydrogen-medium", "medium")
+    req = ExecuteAgentRequest(
+        version=WIRE_VERSION,
+        dispatch_id="a" * 32,
+        input_sha="b" * 40,
+        spec=spec,
+        role="dev",
+        prompt="implement feature",
+        deadline=9_999_999_999.0,
+    )
+
+    class _FakeCodeExecutor:
+        def __init__(self) -> None:
+            self.last_usage = CliUsageMetrics(
+                input_tokens=320,
+                output_tokens=85,
+                cached_tokens=40,
+                total_tokens=405,
+                turns_count=3,
+                tool_calls_count=7,
+                tool_error_count=1,
+            )
+
+        def execute(self, request: ExecuteAgentRequest) -> ExecuteAgentResponse:
+            return ExecuteAgentResponse(
+                version=WIRE_VERSION,
+                dispatch_id=request.dispatch_id,
+                input_sha=request.input_sha,
+                spec=request.spec,
+                declared_runtime_version="1.5.28",
+                exit_code=0,
+            )
+
+    monkeypatch.setattr(
+        worker_cli,
+        "get_code_executor_factory",
+        lambda _runtime: _FakeCodeExecutor,
+    )
+    stdin = io.StringIO(encode_request(req))
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+
+    exit_code = worker_cli._run_code(
+        runtime_name="agy",
+        stdin=stdin,
+        stdout=stdout,
+        stderr=stderr,
+        workspace=tmp_path,
+    )
+
+    assert exit_code == 0
+    decoded = decode_response(stdout.getvalue().strip())
+    assert decoded.dispatch_id == req.dispatch_id
+    assert stderr.getvalue().startswith("WFC_TELEMETRY:")
+    combined = (stdout.getvalue() + stderr.getvalue()).encode("utf-8")
+    runtime_req = RuntimeRequest(
+        dispatch_id=req.dispatch_id,
+        input_sha=req.input_sha,
+        spec=RuntimeSpec("agy", "google", "gemini-4-hydrogen-medium", "medium"),
+        role="dev",
+        phase="code",
+    )
+    result = validate_worker_receipt(runtime_req, combined, "1.5.28", "Agy")
+    assert result.exit_code == 0
+
+    with pytest.raises(RuntimeContractError):
+        validate_worker_receipt(
+            runtime_req,
+            stdout.getvalue().encode("utf-8") + b"unexpected trailing text\n",
+            "1.5.28",
+            "Agy",
+        )
+
+
+def test_agent_execution_logs_code_usage_metrics_from_worker_output(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    claim = _claim()
+    assignment = _assignment(claim)
+    telemetry_bytes = (
+        b"{}\n"
+        b'WFC_TELEMETRY:{"input_tokens":500,"output_tokens":150,"cached_tokens":100,'
+        b'"total_tokens":650,"turns_count":4,"tool_calls_count":9,"tool_error_count":2}\n'
+    )
+    service = _build_service(tmp_path, code_output=telemetry_bytes)
+
+    with caplog.at_level(
+        logging.INFO,
+        logger="agent_workflow.application.runtime.services.agent_execution",
+    ):
+        service.execute(claim, assignment, lambda: None)
+
+    code_done = next(
+        rec
+        for rec in caplog.records
+        if getattr(rec, "event", None) == "phase_completed"
+        and getattr(rec, "phase", None) == "code"
+    )
+    assert code_done.outcome == "success"
+    assert code_done.input_tokens == 500
+    assert code_done.output_tokens == 150
+    assert code_done.cached_tokens == 100
+    assert code_done.total_tokens == 650
+    assert code_done.turns_count == 4
+    assert code_done.tool_calls_count == 9
+    assert code_done.tool_error_count == 2
+
+
+def test_docker_reviewer_emits_failed_outcome_when_verdict_schema_invalid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+    bundle_path = tmp_path / "review_bundle.json"
+    bundle_path.write_text("{}", encoding="utf-8")
+
+    def _invalid_verdict_runner(*args, **kwargs):
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({"verdict": "NOT_A_VALID_VERDICT"}),
+            stderr='WFC_TELEMETRY:{"input_tokens":110,"output_tokens":20,"total_tokens":130}\n',
+        )
+
+    executor = EphemeralDockerReviewExecutor(
+        agents=(
+            AgentSettings(
+                id="agy-review",
+                runtime="agy",
+                provider="google",
+                model="gemini-4-neon-medium",
+                effort="medium",
+                image="sha256:" + ("d" * 64),
+                credential="cred-agy",
+            ),
+        ),
+        credentials=(
+            CredentialSettings(
+                id="cred-agy",
+                kind="agent-auth",
+                env="AGY_API_KEY",
+                purpose="reviewer",
+            ),
+        ),
+        runner=_invalid_verdict_runner,
+    )
+    executor._inspect_volume = lambda *a, **kw: "ok"  # type: ignore[method-assign]
+    executor.build_docker_command = lambda *a, **kw: ["docker", "run", "dummy"]  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        ReviewVerdictPayload,
+        "from_mapping",
+        staticmethod(lambda _raw: (_ for _ in ()).throw(ValueError("invalid schema"))),
+    )
+
+    req = ReviewExecutionRequest(
+        attempt_id="attempt-3",
+        task_id="SH-06-4",
+        reviewed_head_sha="c" * 40,
+        review_round=1,
+        bundle_path=bundle_path,
+        runtime_spec=RuntimeSpec("agy", "google", "gemini-4-neon-medium", "medium"),
+    )
+
+    with caplog.at_level(
+        logging.INFO,
+        logger="agent_workflow.infrastructure.review.docker_reviewer",
+    ):
+        with pytest.raises(ValueError, match="invalid schema"):
+            executor.execute(req)
+
+    completed_records = [
+        rec
+        for rec in caplog.records
+        if getattr(rec, "event", None) == "phase_completed"
+    ]
+    assert len(completed_records) == 1
+    assert completed_records[0].outcome == "failed"
+    assert completed_records[0].input_tokens == 110
+    assert completed_records[0].output_tokens == 20
+    assert completed_records[0].total_tokens == 130
