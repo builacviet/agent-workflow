@@ -158,6 +158,13 @@ def test_cross_platform_path_aliases_are_rejected(path):
         safe_path(path)
 
 
+def test_root_env_example_is_allowed_but_other_env_files_rejected():
+    assert safe_path(".env.example") == ".env.example"
+    for rejected in (".env", ".env.local", ".env.production", "sub/.env.example"):
+        with pytest.raises(InvalidApplicationRequestError):
+            safe_path(rejected)
+
+
 def test_documented_yaml_configuration(config, tmp_path):
     from pathlib import Path
 
