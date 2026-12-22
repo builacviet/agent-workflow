@@ -5,6 +5,7 @@ Dependencies: Runtime operation ports, typed assignments, handoff and dispatch b
 
 import json
 import logging
+import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -44,6 +45,13 @@ from agent_workflow.application.runtime.ports import (
 from agent_workflow.application.runtime.prompts import (
     CODE_PROMPT_HEADER,
     load_and_format_instructions,
+)
+from agent_workflow.application.runtime.services.test_retry import (
+    MAX_LOCAL_TEST_RETRIES,
+    build_test_retry_prompt,
+    is_retryable_test_failure,
+    sanitize_test_failure_summary,
+    test_failure_fingerprint,
 )
 from agent_workflow.application.task.use_cases.get_coder_assignment import (
     CoderAssignmentOutput,
@@ -177,6 +185,13 @@ class AgentExecutionResult:
     engine: IRuntimeEngine
 
 
+def _resolve_duration_ms(exc: BaseException, started: float) -> float:
+    raw = getattr(exc, "container_duration_ms", None)
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return round(float(raw), 1)
+    return round((time.monotonic() - started) * 1000, 1)
+
+
 @contextmanager
 def _phase(engine: IRuntimeEngine, dispatch_id: str) -> Iterator[None]:
     engine.require_leadership()
@@ -204,9 +219,14 @@ class AgentExecutionService:
         dev_instruction_paths: tuple[str, str] | None = None,
         repo_root: Path | None = None,
         corrective_commenter: ICorrectivePrCommenter | None = None,
+        max_test_retries: int = MAX_LOCAL_TEST_RETRIES,
     ) -> None:
         if type(require_ci_tracking) is not bool:
             raise InvalidApplicationRequestError("explicit boolean CI policy required")
+        if type(max_test_retries) is not int or max_test_retries < 0:
+            raise InvalidApplicationRequestError(
+                "max_test_retries must be a non-negative integer"
+            )
         if dev_instruction_paths is not None and (
             not isinstance(dev_instruction_paths, tuple)
             or len(dev_instruction_paths) != 2
@@ -251,6 +271,7 @@ class AgentExecutionService:
         self._dev_instruction_paths = dev_instruction_paths
         self._repo_root = repo_root
         self._corrective_commenter = corrective_commenter
+        self._max_test_retries = max_test_retries
 
     def execute(
         self,
@@ -388,37 +409,113 @@ class AgentExecutionService:
                 else CODE_PROMPT_HEADER
             )
             prompt = prompt_prefix + brief_note + "\n" + json.dumps(context)
-            phase_name = "code"
-            engine.require_leadership()
-            engine.assert_engine(dispatch_id)
-            with _phase(engine, dispatch_id):
-                before_digest = workspace.source_digest(source)
-                output, observed_image_id = engine.run_code(
-                    claim, source, plan, request, prompt, approved_image_id
+            retry_round = 0
+            max_retries = self._max_test_retries
+            current_prompt = prompt
+            previous_fingerprint: str | None = None
+
+            while True:
+                phase_name = "code"
+                engine.require_leadership()
+                engine.assert_engine(dispatch_id)
+                with _phase(engine, dispatch_id):
+                    before_digest = workspace.source_digest(source)
+                    output, observed_image_id = engine.run_code(
+                        claim, source, plan, request, current_prompt, approved_image_id
+                    )
+                    runtime_result = self._registry.result(
+                        request, output, observed_image_id=observed_image_id
+                    )
+                tested_digest = workspace.source_digest(source)
+                if tested_digest == before_digest:
+                    raise RuntimeContractError("coder completed without source changes")
+
+                phase_name = "test"
+                test_targets = _select_scoped_test_targets(
+                    source,
+                    write_paths,
+                    context.get("context_paths") or (),
+                    mapped_test_paths,
                 )
-                runtime_result = self._registry.result(
-                    request, output, observed_image_id=observed_image_id
+                if not test_targets:
+                    raise RuntimeContractError(
+                        "no scoped test targets resolved for dispatch"
+                    )
+                test_payload = json.dumps(
+                    {"targets": list(test_targets)}, ensure_ascii=True
                 )
-            tested_digest = workspace.source_digest(source)
-            if tested_digest == before_digest:
-                raise RuntimeContractError("coder completed without source changes")
-            phase_name = "test"
-            test_targets = _select_scoped_test_targets(
-                source,
-                write_paths,
-                context.get("context_paths") or (),
-                mapped_test_paths,
-            )
-            if not test_targets:
-                raise RuntimeContractError(
-                    "no scoped test targets resolved for dispatch"
-                )
-            test_payload = json.dumps(
-                {"targets": list(test_targets)}, ensure_ascii=True
-            )
-            with _phase(engine, dispatch_id):
-                engine.run_stage(claim, source, "test", test_payload)
-            workspace.check_source_digest(source, tested_digest)
+                test_started = time.monotonic()
+                try:
+                    with _phase(engine, dispatch_id):
+                        engine.run_stage(claim, source, "test", test_payload)
+                except Exception as exc:
+                    if not is_retryable_test_failure(exc):
+                        raise
+                    returncode = int(getattr(exc, "container_returncode"))
+                    duration_ms = _resolve_duration_ms(exc, test_started)
+                    summary = sanitize_test_failure_summary(exc, returncode=returncode)
+                    fingerprint = test_failure_fingerprint(returncode, summary)
+                    if (
+                        previous_fingerprint is not None
+                        and fingerprint == previous_fingerprint
+                    ):
+                        self._log_test_retry_event(
+                            level=logging.ERROR,
+                            event="local_test_retry_same_error",
+                            claim=claim,
+                            retry_round=retry_round,
+                            returncode=returncode,
+                            duration_ms=duration_ms,
+                            runtime=request.spec.runtime,
+                        )
+                        raise
+                    if retry_round >= max_retries:
+                        self._log_test_retry_event(
+                            level=logging.ERROR,
+                            event="local_test_retry_exhausted",
+                            claim=claim,
+                            retry_round=retry_round,
+                            returncode=returncode,
+                            duration_ms=duration_ms,
+                            runtime=request.spec.runtime,
+                        )
+                        raise
+                    previous_fingerprint = fingerprint
+                    retry_round += 1
+                    engine.require_leadership()
+                    check_deadline()
+                    self._log_test_retry_event(
+                        level=logging.WARNING,
+                        event="local_test_retry",
+                        claim=claim,
+                        retry_round=retry_round,
+                        returncode=returncode,
+                        duration_ms=duration_ms,
+                        runtime=request.spec.runtime,
+                    )
+                    current_prompt = build_test_retry_prompt(
+                        base_prompt=prompt,
+                        retry_round=retry_round,
+                        max_retries=max_retries,
+                        returncode=returncode,
+                        test_targets=test_targets,
+                        write_paths=write_paths,
+                        failure_summary=summary,
+                    )
+                    continue
+
+                workspace.check_source_digest(source, tested_digest)
+                if retry_round > 0:
+                    self._log_test_retry_event(
+                        level=logging.INFO,
+                        event="local_test_retry_passed",
+                        claim=claim,
+                        retry_round=retry_round,
+                        returncode=0,
+                        duration_ms=round((time.monotonic() - test_started) * 1000, 1),
+                        runtime=request.spec.runtime,
+                    )
+                break
             test_summary = (
                 f"python -m pytest -q -- {' '.join(test_targets)}: "
                 "exit 0 in credential-free network-disabled test container"
@@ -516,6 +613,40 @@ class AgentExecutionService:
                 head_sha,
                 exc,
             )
+
+    def _log_test_retry_event(
+        self,
+        *,
+        level: int,
+        event: str,
+        claim: DispatchClaim,
+        retry_round: int,
+        returncode: int,
+        duration_ms: float,
+        runtime: str,
+    ) -> None:
+        logger.log(
+            level,
+            "%s task_id=%s dispatch_id=%s phase=%s retry_round=%s returncode=%s duration_ms=%s",
+            event,
+            claim.task_id,
+            claim.dispatch_id,
+            "test",
+            retry_round,
+            returncode,
+            duration_ms,
+            extra={
+                "event": event,
+                "phase": "test",
+                "task_id": claim.task_id,
+                "dispatch_id": claim.dispatch_id,
+                "round": retry_round,
+                "retry_round": retry_round,
+                "returncode": returncode,
+                "duration_ms": duration_ms,
+                "runtime": runtime,
+            },
+        )
 
     def release_engine(self, dispatch_id: str, execution: AgentExecutionResult) -> None:
         """Clear only the pin for this successful, now terminal dispatch."""

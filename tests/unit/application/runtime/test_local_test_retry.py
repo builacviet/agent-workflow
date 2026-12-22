@@ -1,0 +1,420 @@
+from __future__ import annotations
+
+import logging
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from agent_workflow.application.dispatch.ports import DispatchClaim
+from agent_workflow.application.dispatch.run_dispatch_pass import RunDispatchPassUseCase
+from agent_workflow.application.exceptions import (
+    InvalidApplicationRequestError,
+    RuntimeContractError,
+    RuntimeExecutionError,
+)
+from agent_workflow.application.review.dtos import ReviewTask
+from agent_workflow.application.review.use_cases.get_review_context import (
+    GetReviewContextOutput,
+)
+from agent_workflow.application.runtime.dtos import (
+    RuntimePlan,
+    RuntimeSpec,
+)
+from agent_workflow.application.runtime.ports import IRuntimeEngine
+from agent_workflow.application.runtime.services.agent_execution import (
+    AgentExecutionService,
+)
+from agent_workflow.application.runtime.services.test_retry import (
+    sanitize_test_failure_summary,
+)
+from agent_workflow.application.runtime.services.test_retry import (
+    test_failure_fingerprint as compute_failure_fingerprint,
+)
+from agent_workflow.application.task.use_cases.get_coder_assignment import (
+    CoderAssignmentOutput,
+)
+from agent_workflow.domain.dispatch.identity import DispatchIdentity
+from agent_workflow.domain.states import DispatchStatus, WorkflowStatus
+
+TASK_ID = "SH-04E-7"
+DISPATCH_ID = "a" * 32
+INPUT_SHA = "b" * 40
+HEAD_SHA = "c" * 40
+IDENTITY = DispatchIdentity(1, 2, "agent-bot", 3)
+CLAIM = DispatchClaim(
+    DISPATCH_ID,
+    TASK_ID,
+    INPUT_SHA,
+    9_999_999_999.0,
+    0,
+    identity=IDENTITY,
+)
+
+TASK = ReviewTask(
+    task_id=TASK_ID,
+    repository="builacviet/agent-workflow",
+    branch="codex/sh-04e-7",
+    base_sha=INPUT_SHA,
+    current_head_sha=None,
+    requested_effort="medium",
+    require_verified_effort=0,
+    max_review_rounds=2,
+    completed_review_rounds=0,
+    status=WorkflowStatus.AWAITING_HANDOFF,
+    created_at=0,
+    updated_at=0,
+    context_paths=(),
+    spec_json="{}",
+)
+DETAILS = CoderAssignmentOutput(
+    GetReviewContextOutput(TASK, 1, 2, None, None, (), ()), ()
+)
+CONTEXT = {
+    "task_id": TASK_ID,
+    "repository": TASK.repository,
+    "branch": TASK.branch,
+    "base_sha": INPUT_SHA,
+    "current_head_sha": None,
+    "status": WorkflowStatus.AWAITING_HANDOFF,
+    "completed_review_rounds": 0,
+    "allowed_write_paths": [
+        "src/agent_workflow/application/runtime",
+        "tests/unit/application/runtime",
+    ],
+    "context_paths": [],
+    "handoff_path": f".handoff/{TASK_ID}.md",
+}
+ASSIGNMENT = {
+    "task_id": TASK_ID,
+    "status": WorkflowStatus.AWAITING_HANDOFF,
+    "completed_review_rounds": 0,
+    "base_sha": INPUT_SHA,
+    "current_head_sha": None,
+    "details": DETAILS,
+}
+
+
+def _make_test_failure(
+    *,
+    returncode: int | None = 1,
+    excerpt: str = "FAILED tests/unit/test_sample.py::test_ok - AssertionError: 1 != 2",
+    duration_ms: float = 123.4,
+    timed_out: bool = False,
+    message: str | None = None,
+) -> RuntimeExecutionError:
+    exc = RuntimeExecutionError(
+        message or f"coder/test container failed (exit {returncode})"
+    )
+    setattr(exc, "container_returncode", returncode)
+    setattr(exc, "container_duration_ms", duration_ms)
+    setattr(exc, "container_output_excerpt", excerpt)
+    setattr(exc, "container_stderr_tail", excerpt)
+    setattr(exc, "container_timed_out", timed_out)
+    return exc
+
+
+def _build_harness(test_outcomes: list[object]):
+    code_prompts: list[str] = []
+    stages_run: list[str] = []
+    digest_counter = {"n": 0}
+    outcomes = list(test_outcomes)
+
+    engine = Mock(spec=IRuntimeEngine)
+    engine.require_leadership.return_value = None
+    engine.validate_image.return_value = None
+    engine.assert_engine.return_value = None
+    engine.stop.return_value = None
+    engine.release_engine.return_value = None
+
+    @contextmanager
+    def _bind_engine(_dispatch_id: str):
+        yield
+
+    engine.bind_engine.side_effect = _bind_engine
+
+    def _run_code(claim, source, plan, request, prompt, approved_image_id):
+        stages_run.append("code")
+        code_prompts.append(prompt)
+        return b"{}", "sha256:" + "d" * 64
+
+    engine.run_code.side_effect = _run_code
+
+    def _run_stage(claim, stage_or_source, mode, payload=""):
+        stages_run.append(mode)
+        if mode == "test":
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+        return b"{}"
+
+    engine.run_stage.side_effect = _run_stage
+
+    workspace = Mock()
+    stage_path = Path("/tmp/stage")
+    source_path = Path("/tmp/stage/source")
+    envelope = {
+        "write_paths": list(CONTEXT["allowed_write_paths"]),
+        "handoff_path": CONTEXT["handoff_path"],
+    }
+    workspace.prepare_stage.return_value = (stage_path, envelope)
+    workspace.source.return_value = source_path
+
+    def _source_digest(_source):
+        digest_counter["n"] += 1
+        return f"digest-{digest_counter['n']}"
+
+    workspace.source_digest.side_effect = _source_digest
+    workspace.check_source_digest.return_value = None
+    workspace.validated_result.return_value = SimpleNamespace(
+        head_sha=HEAD_SHA,
+        pr_url="https://github.com/builacviet/agent-workflow/pull/42",
+    )
+
+    adapters = SimpleNamespace(engine=engine, workspace=workspace)
+    registry = Mock()
+    registry.plan.return_value = RuntimePlan(command=("codex",), env=())
+    registry.approved_image_id.return_value = "sha256:" + "d" * 64
+    registry.result.return_value = SimpleNamespace(
+        declared_runtime_version="1.0.0",
+        observed_image_id="sha256:" + "d" * 64,
+        telemetry="{}",
+    )
+    dispatch = Mock()
+    handoff = Mock()
+    handoff_cm = Mock()
+    handoff_cm.__enter__ = Mock(return_value=handoff)
+    handoff_cm.__exit__ = Mock(return_value=False)
+    ci = Mock()
+
+    service = AgentExecutionService(
+        adapter_factory=lambda _guard: adapters,
+        runtime_spec=lambda: RuntimeSpec(
+            runtime="codex", provider="openai", model="gpt-5", effort="medium"
+        ),
+        registry=registry,
+        assignment_payload=lambda _details: dict(CONTEXT),
+        dispatch=dispatch,
+        handoff_provider=lambda: handoff_cm,
+        require_ci_tracking=True,
+        ci=ci,
+    )
+    return service, stages_run, code_prompts, dispatch, handoff, ci
+
+
+def test_pass_on_first_run_does_not_retry(caplog):
+    caplog.set_level(logging.INFO)
+    service, stages_run, code_prompts, _dispatch, handoff, ci = _build_harness([b"ok"])
+
+    result = service.execute(CLAIM, ASSIGNMENT, lambda: None)
+
+    assert result.head_sha == HEAD_SHA
+    assert stages_run == ["prepare", "code", "test", "publish"]
+    assert len(code_prompts) == 1
+    handoff.execute.assert_called_once()
+    ci.execute.assert_called_once_with(TASK_ID, 42, HEAD_SHA)
+    assert not any(
+        getattr(rec, "event", None) == "local_test_retry" for rec in caplog.records
+    )
+
+
+def test_fail_once_then_coder_fixes_and_passes_continues_to_publish(caplog):
+    caplog.set_level(logging.INFO)
+    failure = _make_test_failure(
+        returncode=2,
+        excerpt="FAILED tests/unit/application/runtime/test_x.py::test_a - AssertionError: expected 1",
+        duration_ms=250.5,
+    )
+    service, stages_run, code_prompts, _dispatch, handoff, ci = _build_harness(
+        [failure, b"ok"]
+    )
+
+    result = service.execute(CLAIM, ASSIGNMENT, lambda: None)
+
+    assert result.head_sha == HEAD_SHA
+    assert stages_run == ["prepare", "code", "test", "code", "test", "publish"]
+    assert len(code_prompts) == 2
+    retry_prompt = code_prompts[1]
+    assert "[LOCAL TEST FAILURE - RETRY ROUND 1/2]" in retry_prompt
+    assert "exit code 2" in retry_prompt
+    assert "FAILED tests/unit/application/runtime/test_x.py::test_a" in retry_prompt
+    assert "allowed_write_paths" in retry_prompt
+    handoff.execute.assert_called_once()
+    ci.execute.assert_called_once()
+
+    retry_records = [
+        rec
+        for rec in caplog.records
+        if getattr(rec, "event", None) == "local_test_retry"
+    ]
+    assert len(retry_records) == 1
+    rec = retry_records[0]
+    assert rec.phase == "test"
+    assert rec.task_id == TASK_ID
+    assert rec.dispatch_id == DISPATCH_ID
+    assert rec.retry_round == 1
+    assert rec.returncode == 2
+    assert rec.duration_ms == 250.5
+
+    passed_records = [
+        rec
+        for rec in caplog.records
+        if getattr(rec, "event", None) == "local_test_retry_passed"
+    ]
+    assert len(passed_records) == 1
+    assert passed_records[0].retry_round == 1
+    assert passed_records[0].returncode == 0
+
+
+def test_fail_three_times_exhausts_retries_and_blocks_pre_publish_releasing_slot(
+    caplog,
+):
+    caplog.set_level(logging.INFO)
+    failures = [
+        _make_test_failure(returncode=1, excerpt="FAILED test_one", duration_ms=101.0),
+        _make_test_failure(returncode=1, excerpt="FAILED test_two", duration_ms=102.0),
+        _make_test_failure(
+            returncode=1, excerpt="FAILED test_three", duration_ms=103.0
+        ),
+    ]
+    service, stages_run, code_prompts, _dispatch, handoff, ci = _build_harness(failures)
+
+    leadership = Mock()
+    leadership.try_acquire.return_value = True
+    leadership.is_held.return_value = True
+    dispatch_repo = Mock()
+    dispatch_repo.claim.return_value = CLAIM
+    assignment_reader = Mock()
+    assignment_reader.get_coder_assignment.return_value = dict(ASSIGNMENT)
+
+    use_case = RunDispatchPassUseCase(
+        leadership,
+        dispatch_repo,
+        assignment_reader,
+        service,
+    )
+
+    with pytest.raises(RuntimeExecutionError) as exc_info:
+        use_case.execute({TASK_ID})
+
+    assert stages_run == [
+        "prepare",
+        "code",
+        "test",
+        "code",
+        "test",
+        "code",
+        "test",
+    ]
+    assert len(code_prompts) == 3
+    handoff.execute.assert_not_called()
+    ci.execute.assert_not_called()
+    assert getattr(exc_info.value, "dispatch_stage", None) == "test"
+    notice = getattr(exc_info.value, "dispatch_blocked_notice", None)
+    assert notice is not None
+    assert notice.status == DispatchStatus.PRE_PUBLISH_BLOCKED.value
+    assert notice.slot_released is True
+    dispatch_repo.block.assert_called_once()
+    assert dispatch_repo.block.call_args.kwargs.get("pre_publish") is True
+
+    retry_events = [
+        (getattr(rec, "event", None), getattr(rec, "retry_round", None))
+        for rec in caplog.records
+        if str(getattr(rec, "event", "")).startswith("local_test_retry")
+    ]
+    assert retry_events == [
+        ("local_test_retry", 1),
+        ("local_test_retry", 2),
+        ("local_test_retry_exhausted", 2),
+    ]
+
+
+@pytest.mark.parametrize(
+    "infra_exc",
+    [
+        TimeoutError("test container timed out"),
+        _make_test_failure(returncode=124, timed_out=True, excerpt="timed out"),
+        _make_test_failure(returncode=None, timed_out=False, excerpt="docker error"),
+        RuntimeContractError("worker image differs from approved pin"),
+    ],
+)
+def test_infra_or_timeout_failure_fails_closed_without_retry(infra_exc):
+    service, stages_run, code_prompts, _dispatch, handoff, _ci = _build_harness(
+        [infra_exc]
+    )
+
+    with pytest.raises(type(infra_exc)):
+        service.execute(CLAIM, ASSIGNMENT, lambda: None)
+
+    assert stages_run == ["prepare", "code", "test"]
+    assert len(code_prompts) == 1
+    handoff.execute.assert_not_called()
+
+
+def test_same_error_on_retry_fails_closed_early(caplog):
+    caplog.set_level(logging.INFO)
+    err1 = _make_test_failure(
+        returncode=1,
+        excerpt="FAILED tests/unit/test_a.py::test_x - AssertionError: boom\n1 failed in 0.12s\nobj at 0x7f1234",
+        duration_ms=120.0,
+    )
+    err2 = _make_test_failure(
+        returncode=1,
+        excerpt="FAILED tests/unit/test_a.py::test_x - AssertionError: boom\n1 failed in 0.99s\nobj at 0x7f9999",
+        duration_ms=990.0,
+    )
+    service, stages_run, code_prompts, _dispatch, _handoff, _ci = _build_harness(
+        [err1, err2]
+    )
+
+    with pytest.raises(RuntimeExecutionError):
+        service.execute(CLAIM, ASSIGNMENT, lambda: None)
+
+    assert stages_run == ["prepare", "code", "test", "code", "test"]
+    assert len(code_prompts) == 2
+    assert any(
+        getattr(rec, "event", None) == "local_test_retry_same_error"
+        for rec in caplog.records
+    )
+
+
+def test_sanitize_test_failure_summary_redacts_secrets_env_and_dsn():
+    raw = (
+        "DATABASE_URL=postgresql://admin:supersecret@db.internal:5432/prod\n"
+        "REDIS_URL=redis://:redispass@cache.internal:6379/0\n"
+        "OPENAI_API_KEY=sk-testsecretvalue123456\n"
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig\n"
+        "-----BEGIN RSA PRIVATE KEY-----\nabc123\n-----END RSA PRIVATE KEY-----\n"
+        "FAILED tests/test_ok.py::test_fail - AssertionError: expected 1 got 2"
+    )
+    exc = _make_test_failure(returncode=1, excerpt=raw)
+    summary = sanitize_test_failure_summary(exc, returncode=1)
+
+    assert "supersecret" not in summary
+    assert "redispass" not in summary
+    assert "sk-testsecretvalue123456" not in summary
+    assert "eyJhbGciOiJIUzI1NiJ9" not in summary
+    assert "abc123" not in summary
+    assert "db.internal" not in summary
+    assert "FAILED tests/test_ok.py::test_fail" in summary
+
+    fp1 = compute_failure_fingerprint(1, "1 failed in 0.11s at 0xabc1")
+    fp2 = compute_failure_fingerprint(1, "1 failed in 2.34s at 0xdef9")
+    assert fp1 == fp2
+
+
+def test_invalid_max_test_retries_rejected():
+    with pytest.raises(InvalidApplicationRequestError, match="max_test_retries"):
+        AgentExecutionService(
+            adapter_factory=lambda _g: Mock(),
+            runtime_spec=lambda: Mock(),
+            registry=Mock(plan=Mock(), approved_image_id=Mock(), result=Mock()),
+            assignment_payload=lambda _d: {},
+            dispatch=Mock(record_runtime_evidence=Mock()),
+            handoff_provider=lambda: Mock(),
+            require_ci_tracking=False,
+            max_test_retries=-1,
+        )
