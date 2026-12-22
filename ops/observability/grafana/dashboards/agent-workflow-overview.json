@@ -192,6 +192,128 @@
       ],
       "title": "Agent Workflow Logs (by service / level / task_id / phase)",
       "type": "logs"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "id": 6,
+      "targets": [
+        {
+          "expr": "avg by (phase) (avg_over_time({job=~\"agent-workflow.*\", service=~\"$service\", phase=~\"$phase\"} | json | event=\"phase_completed\" | task_id=~\"$task_id\" | unwrap duration_ms [$__interval]))",
+          "legendFormat": "{{phase}} avg",
+          "refId": "A"
+        },
+        {
+          "expr": "quantile_over_time(0.95, {job=~\"agent-workflow.*\", service=~\"$service\", phase=~\"$phase\"} | json | event=\"phase_completed\" | task_id=~\"$task_id\" | unwrap duration_ms [$__interval]) by (phase)",
+          "legendFormat": "{{phase}} p95",
+          "refId": "B"
+        }
+      ],
+      "title": "Phase Duration (Avg & P95)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "id": 7,
+      "targets": [
+        {
+          "expr": "sum by (task_id, model) (sum_over_time({job=~\"agent-workflow.*\", service=~\"$service\", phase=~\"$phase\"} | json | event=\"phase_completed\" | task_id=~\"$task_id\" | line_format \"{{.message}}\" | logfmt | unwrap total_tokens [$__interval]))",
+          "legendFormat": "{{task_id}} / {{model}} tokens",
+          "refId": "A"
+        }
+      ],
+      "title": "Total Tokens by Task & Model",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "id": 8,
+      "targets": [
+        {
+          "expr": "sum by (task_id, model) (sum_over_time({job=~\"agent-workflow.*\", service=~\"$service\", phase=~\"$phase\"} | json | event=\"phase_completed\" | task_id=~\"$task_id\" | line_format \"{{.message}}\" | logfmt | unwrap prompt_chars [$__interval]))",
+          "legendFormat": "{{task_id}} / {{model}} prompt_chars",
+          "refId": "A"
+        }
+      ],
+      "title": "Prompt Chars by Task & Model",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "id": 9,
+      "targets": [
+        {
+          "expr": "sum by (round) (count_over_time({job=~\"agent-workflow.*\", service=~\"$service\", phase=\"review\"} | json | event=\"phase_completed\" | task_id=~\"$task_id\" | round=~\"1|2\" [$__interval]))",
+          "legendFormat": "review round {{round}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (task_id, model) (sum_over_time({job=~\"agent-workflow.*\", service=~\"$service\", phase=~\"$phase\"} | json | event=\"phase_completed\" | task_id=~\"$task_id\" | line_format \"{{.message}}\" | logfmt | unwrap tool_error_count [$__interval]))",
+          "legendFormat": "{{task_id}} / {{model}} tool_errors",
+          "refId": "B"
+        }
+      ],
+      "title": "First-Pass vs Round 2 & Tool Errors",
+      "type": "timeseries"
     }
   ],
   "refresh": "10s",

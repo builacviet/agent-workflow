@@ -17,6 +17,10 @@ from agent_workflow.contracts.agent_runtime import (
     ExecuteAgentRequest,
     ExecuteAgentResponse,
 )
+from agent_workflow.workers.agent_runtime.application.cli_usage_parser import (
+    CliUsageMetrics,
+    parse_cli_usage,
+)
 from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     PLUGIN_EFFORT_ENV,
     PLUGIN_MODEL_ENV,
@@ -134,6 +138,9 @@ class AgyCliExecutor:
     # Declared CLI version from docker/agy-runtime.Dockerfile; never observed telemetry.
     declared_runtime_version = "1.5.28"
 
+    def __init__(self) -> None:
+        self.last_usage: CliUsageMetrics = CliUsageMetrics()
+
     def execute(self, request: ExecuteAgentRequest) -> ExecuteAgentResponse:
         request.validate()
         if request.spec.runtime != "agy" or request.spec.provider != "google":
@@ -192,6 +199,10 @@ class AgyCliExecutor:
                 dispatch_id=request.dispatch_id,
                 phase="code",
                 duration_ms=(time.monotonic() - started) * 1000,
+            )
+            self.last_usage = parse_cli_usage(
+                "agy",
+                stderr=getattr(result, "stderr", None),
             )
         except RuntimeExecutionError:
             raise
@@ -294,6 +305,11 @@ class AgyCliExecutor:
                 dispatch_id=request.dispatch_id,
                 phase="review",
                 duration_ms=(time.monotonic() - started) * 1000,
+            )
+            self.last_usage = parse_cli_usage(
+                "agy",
+                stdout=getattr(result, "stdout", None),
+                stderr=getattr(result, "stderr", None),
             )
             return _extract_verdict_json(getattr(result, "stdout", None))
         except RuntimeExecutionError:

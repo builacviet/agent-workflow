@@ -16,6 +16,10 @@ from agent_workflow.contracts.agent_runtime import (
     ExecuteAgentRequest,
     ExecuteAgentResponse,
 )
+from agent_workflow.workers.agent_runtime.application.cli_usage_parser import (
+    CliUsageMetrics,
+    parse_cli_usage,
+)
 from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     PLUGIN_MODEL_ENV,
     PLUGIN_RUNTIME_ENV,
@@ -55,6 +59,9 @@ class GeminiCliExecutor:
     # Declared package version from docker/gemini-runtime.Dockerfile; never observed telemetry.
     declared_runtime_version = "0.73.0"
     _tmp_home = Path("/tmp")
+
+    def __init__(self) -> None:
+        self.last_usage: CliUsageMetrics = CliUsageMetrics()
 
     def execute(self, request: ExecuteAgentRequest) -> ExecuteAgentResponse:
         request.validate()
@@ -109,6 +116,10 @@ class GeminiCliExecutor:
                 dispatch_id=request.dispatch_id,
                 phase="code",
                 duration_ms=(time.monotonic() - started) * 1000,
+            )
+            self.last_usage = parse_cli_usage(
+                "gemini",
+                stderr=getattr(result, "stderr", None),
             )
         except RuntimeExecutionError:
             raise
@@ -214,6 +225,11 @@ class GeminiCliExecutor:
                 dispatch_id=request.dispatch_id,
                 phase="review",
                 duration_ms=(time.monotonic() - started) * 1000,
+            )
+            self.last_usage = parse_cli_usage(
+                "gemini",
+                stdout=getattr(result, "stdout", None),
+                stderr=getattr(result, "stderr", None),
             )
             return _extract_verdict_json(getattr(result, "stdout", None))
         except RuntimeExecutionError:
