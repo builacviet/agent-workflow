@@ -11,7 +11,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast, get_args
 
-from agent_workflow.application.exceptions import InvalidApplicationRequestError
+from agent_workflow.application.exceptions import (
+    InvalidApplicationRequestError,
+    RuntimeAdmissionError,
+    RuntimeContractError,
+    RuntimeExecutionError,
+)
 from agent_workflow.application.notifications import (
     IOwnerNotifier,
     OwnerNotification,
@@ -22,6 +27,7 @@ from agent_workflow.application.review.bundle import (
     ReviewExecutionRequest,
     ReviewVerdictPayload,
 )
+from agent_workflow.application.review.ports import IReviewAttemptExpirer
 from agent_workflow.application.review.publisher import (
     IGitHubReviewPublisher,
     IReviewPrNumberReader,
@@ -247,6 +253,7 @@ class RunReviewPassUseCase:
         owner_notifier: IOwnerNotifier | None = None,
         reviewer_instruction_paths: tuple[str, str] | None = None,
         repo_path: Path | None = None,
+        attempt_expirer: IReviewAttemptExpirer | None = None,
     ) -> None:
         if not isinstance(reviewer, str) or not reviewer.strip():
             raise InvalidApplicationRequestError("reviewer identity must be non-blank")
@@ -273,6 +280,7 @@ class RunReviewPassUseCase:
         self._owner_notifier = owner_notifier
         self._reviewer_instruction_paths = reviewer_instruction_paths
         self._repo_path = repo_path
+        self._attempt_expirer = attempt_expirer
 
     def execute(self, request: RunReviewPassInput | None = None) -> RunReviewPassOutput:
         req = request if request is not None else RunReviewPassInput()
@@ -315,18 +323,35 @@ class RunReviewPassUseCase:
                 phase_path=self._reviewer_instruction_paths[1],
             )
 
-        runtime_spec = self._resolve_runtime_spec(context)
-        payload = self._executor.execute(
-            ReviewExecutionRequest(
-                attempt_id=claim.claim_token,
-                task_id=task_id,
-                reviewed_head_sha=claim.reviewed_sha,
-                review_round=claim.review_round,
-                bundle_path=staged.bundle_path,
-                runtime_spec=runtime_spec,
-                instructions=instructions,
+        try:
+            runtime_spec = self._resolve_runtime_spec(context)
+            payload = self._executor.execute(
+                ReviewExecutionRequest(
+                    attempt_id=claim.claim_token,
+                    task_id=task_id,
+                    reviewed_head_sha=claim.reviewed_sha,
+                    review_round=claim.review_round,
+                    bundle_path=staged.bundle_path,
+                    runtime_spec=runtime_spec,
+                    instructions=instructions,
+                )
             )
-        )
+        except (
+            RuntimeAdmissionError,
+            RuntimeContractError,
+            RuntimeExecutionError,
+        ):
+            if self._attempt_expirer is not None:
+                try:
+                    self._attempt_expirer.expire_attempt(claim.claim_token)
+                except Exception as expire_exc:
+                    logger.warning(
+                        "Best-effort review attempt expiry failed for task=%s claim=%s (%s)",
+                        task_id,
+                        claim.claim_token,
+                        type(expire_exc).__name__,
+                    )
+            raise
 
         prior_finding_ids = {
             finding.finding_id

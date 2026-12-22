@@ -44,3 +44,9 @@ class IReviewLeaseStore(Protocol):
     def record_transition(self, transition: ReviewLeaseTransition) -> None:
         """Persist the event and task status in the current transaction."""
         ...
+
+
+class IReviewAttemptExpirer(Protocol):
+    def expire_attempt(self, claim_token: str) -> None:
+        """Expire an active review attempt and return its IN_REVIEW task to READY_IN_REVIEW."""
+        ...
