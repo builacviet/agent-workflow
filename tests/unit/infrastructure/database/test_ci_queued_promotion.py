@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 from unittest.mock import Mock
 
@@ -51,6 +52,7 @@ def _sqlite_session():
 
     @event.listens_for(engine, "connect")
     def _enable_fk(dbapi_conn, _record):
+        dbapi_conn.create_function("pg_advisory_xact_lock", 2, lambda *_: None)
         cursor = dbapi_conn.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
@@ -65,6 +67,11 @@ def _sqlite_session():
         ],
     )
     with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE agent_dispatches (dispatch_id TEXT PRIMARY KEY, status TEXT)"
+            )
+        )
         conn.execute(
             text(
                 "CREATE TABLE task_events ("
@@ -423,3 +430,126 @@ def test_orm_cancelled_parent_keeps_queued_child_and_missing_merge_sha_fails_clo
             ).all()
             == []
         )
+
+
+def _queued(session, task_id, *, parent=None, priority=100, created=1.0):
+    task = Task(
+        task_id=task_id,
+        metadata_text="{}",
+        repository=REPO,
+        branch=f"codex/{task_id.lower()}",
+        base_sha=None,
+        requested_effort="medium",
+        require_verified_effort=1,
+        status=WorkflowStatus.QUEUED,
+        priority=priority,
+        parent_task_id=parent,
+        created_at=created,
+        updated_at=created,
+    )
+    session.add(task)
+    session.flush()
+    return task
+
+
+def test_ready_queue_child_group_precedes_independent_priority_and_promotes_one():
+    with _sqlite_session() as session:
+        parent = _queued(session, "P")
+        parent.base_sha = BASE_SHA
+        parent.status = WorkflowStatus.MERGED
+        _queued(session, "B", priority=0)
+        _queued(session, "A3", parent="P", priority=3)
+        _queued(session, "A2", priority=2)
+        _queued(session, "A1", parent="P", priority=1)
+        session.add(TaskDependency(task_id="A2", depends_on_task_id="P"))
+        session.commit()
+        repo = SqlAlchemyCiStateRepository(session)
+        for expected in ("A1", "A2", "A3", "B"):
+            assert repo.has_ready_queued_task()
+            assert repo.promote_ready_queued_task(MERGE_SHA_A) == expected
+            session.commit()
+            assert not repo.has_ready_queued_task()
+            assert repo.promote_ready_queued_task(MERGE_SHA_B) is None
+            row = session.get(Task, expected)
+            assert row.base_sha == MERGE_SHA_A
+            event_row = session.scalar(
+                select(TaskEvent).where(TaskEvent.task_id == expected)
+            )
+
+            assert json.loads(event_row.metadata_text) == {
+                "source": "watch_main_head",
+                "branch": "main",
+            }
+            row.status = WorkflowStatus.MERGED
+            session.commit()
+        assert not repo.has_ready_queued_task()
+
+
+@pytest.mark.parametrize(
+    "blocker",
+    [
+        "AWAITING_HANDOFF",
+        "READY_IN_REVIEW",
+        "IN_REVIEW",
+        "CHANGES_REQUESTED",
+        "APPROVED",
+        "dispatch",
+        "dependency",
+    ],
+)
+def test_ready_queue_slot_and_dependency_guards(blocker):
+    with _sqlite_session() as session:
+        _queued(session, "C")
+        parent = _queued(session, "P")
+        parent.base_sha = BASE_SHA
+        parent.status = (
+            WorkflowStatus.DRAFT if blocker in {"dispatch", "dependency"} else blocker
+        )
+        if blocker == "APPROVED":
+            session.add(
+                CITask(task_id="P", pr_number=77, head_sha=HEAD_A, verdict="SUCCESS")
+            )
+        elif blocker == "dispatch":
+            session.execute(
+                text("INSERT INTO agent_dispatches VALUES ('run', 'ACTIVE')")
+            )
+        elif blocker == "dependency":
+            session.add(TaskDependency(task_id="C", depends_on_task_id="P"))
+        session.commit()
+        repo = SqlAlchemyCiStateRepository(session)
+        assert not repo.has_ready_queued_task()
+        assert repo.promote_ready_queued_task(MERGE_SHA_A) is None
+        assert session.get(Task, "C").base_sha is None
+        assert not list(session.scalars(select(TaskEvent)))
+
+
+def test_ready_queue_sql_uses_postgres_task_lock_and_skip_locked():
+    from sqlalchemy.dialects import postgresql
+
+    query = SqlAlchemyCiStateRepository._ready_queued_query().with_for_update(
+        of=Task, skip_locked=True
+    )
+    sql = str(query.compile(dialect=postgresql.dialect()))
+    assert "FOR UPDATE OF tasks SKIP LOCKED" in sql
+    assert "CASE WHEN" in sql
+
+
+def test_ready_queue_ties_use_creation_time_then_task_id():
+    with _sqlite_session() as session:
+        _queued(session, "C", created=2)
+        _queued(session, "B", created=1)
+        _queued(session, "A", created=1)
+        session.commit()
+        repo = SqlAlchemyCiStateRepository(session)
+        for expected in ("A", "B", "C"):
+            assert repo.promote_ready_queued_task(MERGE_SHA_A) == expected
+            session.get(Task, expected).status = WorkflowStatus.MERGED
+            session.commit()
+
+
+def test_ready_queue_invalid_sha_rejects_before_querying():
+    session = Mock()
+    with pytest.raises(BusinessRuleError):
+        SqlAlchemyCiStateRepository(session).promote_ready_queued_task("bad")
+    session.execute.assert_not_called()
+    session.scalar.assert_not_called()

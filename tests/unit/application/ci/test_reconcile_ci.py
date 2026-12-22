@@ -329,3 +329,61 @@ def test_periodic_pr_reconcile_recovers_missed_webhook_without_ci_polling(closur
     )
     ctx.checks.list_check_runs.assert_not_called()
     ctx.acknowledger.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_queued_preflight_avoids_unnecessary_main_head_reads(reconciliation, ready):
+    ctx = reconciliation
+    ctx.reader.pending_events.return_value = []
+    ctx.recorder.has_ready_queued_task.return_value = ready
+    ctx.checks.get_main_head_sha.return_value = HEAD
+    assert ctx.use_case.execute() == ()
+    if ready:
+        ctx.checks.get_main_head_sha.assert_called_once_with(REPO)
+        ctx.recorder.promote_ready_queued_task.assert_called_once_with(HEAD)
+    else:
+        ctx.checks.get_main_head_sha.assert_not_called()
+        ctx.recorder.promote_ready_queued_task.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [OSError("token=secret-value"), RuntimeError("secret-value"), "invalid", None],
+)
+def test_main_head_failure_retains_queue_without_crashing_watch(
+    reconciliation, caplog, failure
+):
+    ctx = reconciliation
+    ctx.reader.pending_events.return_value = []
+    ctx.recorder.has_ready_queued_task.return_value = True
+    if isinstance(failure, Exception):
+        ctx.checks.get_main_head_sha.side_effect = failure
+    else:
+        ctx.checks.get_main_head_sha.return_value = failure
+    assert ctx.use_case.execute() == ()
+    ctx.recorder.promote_ready_queued_task.assert_not_called()
+    assert "queued_main_head_unavailable" in caplog.text
+    assert "secret-value" not in caplog.text
+
+
+def test_queued_preflight_runs_after_merge_promotes_children(closure):
+    ctx, _, _ = closure
+    order = []
+    ctx.recorder.record_pr_closure.side_effect = lambda *a, **kw: (
+        order.append("merge") or True
+    )
+    ctx.recorder.has_ready_queued_task.side_effect = lambda: (
+        order.append("preflight") or False
+    )
+    ctx.use_case.execute()
+    assert order == ["merge", "preflight"]
+
+
+def test_main_head_leadership_loss_aborts_without_promotion(reconciliation):
+    ctx = reconciliation
+    ctx.reader.pending_events.return_value = []
+    ctx.recorder.has_ready_queued_task.return_value = True
+    ctx.checks.get_main_head_sha.side_effect = PermissionError("lost")
+    with pytest.raises(PermissionError):
+        ctx.use_case.execute()
+    ctx.recorder.promote_ready_queued_task.assert_not_called()

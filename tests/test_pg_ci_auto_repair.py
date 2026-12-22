@@ -226,7 +226,10 @@ def test_ci_failure_auto_repair_then_pass_and_limit_through_ci_controller():
             assert binding is not None
             binding.verdict = ev.verdict
 
-    recorder = SimpleNamespace(execute=record_evidence)
+    recorder = SimpleNamespace(
+        execute=record_evidence,
+        has_ready_queued_task=lambda: False,
+    )
     acknowledger = Mock()
     leadership = Mock()
     leadership.acquired_scope.side_effect = lambda: contextmanager(lambda: (yield))()

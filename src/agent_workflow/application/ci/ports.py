@@ -1,4 +1,7 @@
-"""CI feature ports: transactions, projections and trusted read-only transport."""
+"""Layer: Application
+Responsibility: Define CI transaction and trusted read contracts.
+Dependencies: Application DTOs and Domain CI snapshots.
+"""
 
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
@@ -20,6 +23,10 @@ from agent_workflow.domain.states import WorkflowStatus
 
 
 class ICiBusinessWriteRepository(Protocol):
+    def has_ready_queued_task(self) -> bool: ...
+
+    def promote_ready_queued_task(self, main_head_sha: str) -> str | None: ...
+
     def load_for_tracking(self, task_id: str) -> CiTrackingSnapshot: ...
 
     def track(self, task_id: str, pr_number: int, head_sha: str) -> None: ...
@@ -106,6 +113,8 @@ class ICiChecksReader(Protocol):
     """Trusted GitHub Checks transport, including complete pagination."""
 
     installation_id: int
+
+    def get_main_head_sha(self, repository: str) -> str: ...
 
     def get_pull_request(self, repository: str, number: int) -> Mapping: ...
 
