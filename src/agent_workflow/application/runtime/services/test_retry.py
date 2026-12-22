@@ -1,0 +1,114 @@
+"""Layer: Application
+Responsibility: Classify local test failures, sanitize failure summaries, fingerprint errors, and build Coder retry prompts.
+Dependencies: Application exceptions and observability secret redaction.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from hashlib import sha256
+
+from agent_workflow.application.exceptions import RuntimeExecutionError
+from agent_workflow.observability.redaction import redact_secrets
+
+MAX_LOCAL_TEST_RETRIES = 2
+DEFAULT_MAX_FAILURE_SUMMARY_CHARS = 4000
+
+_CONTROL_CHARS_KEEP_NEWLINES_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
+_ORPHAN_PEM_END_RE = re.compile(r"(?is)^.*?-----END [^-]*PRIVATE KEY-----")
+_ANY_DSN_RE = re.compile(
+    r"(?i)\b(?:postgres(?:ql)?(?:\+[a-z0-9_]+)?|redis|mysql(?:\+[a-z0-9_]+)?|amqp|mongodb(?:\+srv)?)://[^\s\"'<>]+"
+)
+_PREFIXED_KV_SECRET_RE = re.compile(
+    r"(?i)(?P<key>\b[A-Za-z0-9_-]*(?:api[_-]?key|apikey|access[_-]?key|private[_-]?key|"
+    r"client[_-]?secret|webhook[_-]?secret|signing[_-]?secret|token|secret|password|passwd|dsn|database_url|pem))"
+    r"\s*(?P<sep>[:=])\s*"
+    r"(?!\[REDACTED\])"
+    r"(?:\"(?:\\.|[^\"\\\r\n])*\"|'(?:\\.|[^'\\\r\n])*'|[^\s,;}\]]+)"
+)
+_PYTEST_DURATION_RE = re.compile(r"\bin\s+\d+(?:\.\d+)?s\b")
+_HEX_ADDR_RE = re.compile(r"\b0x[0-9a-fA-F]+\b")
+
+
+def is_retryable_test_failure(exc: BaseException) -> bool:
+    """Return True only for non-zero local test runner exits, never infra/timeout errors."""
+    if not isinstance(exc, RuntimeExecutionError):
+        return False
+    if bool(getattr(exc, "container_timed_out", False)):
+        return False
+    returncode = getattr(exc, "container_returncode", None)
+    if type(returncode) is not int or returncode == 0 or returncode == 124:
+        return False
+    message = str(exc).lower()
+    if "output exceeded limit" in message or "runtime deadline" in message:
+        return False
+    return True
+
+
+def sanitize_test_failure_summary(
+    exc: BaseException,
+    *,
+    returncode: int,
+    max_chars: int = DEFAULT_MAX_FAILURE_SUMMARY_CHARS,
+) -> str:
+    """Extract, redact secrets/env/DSN from, and tail-bound a local test failure summary."""
+    raw = getattr(exc, "container_output_excerpt", None)
+    if not isinstance(raw, str) or not raw.strip():
+        raw = getattr(exc, "container_stderr_tail", None)
+    if not isinstance(raw, str) or not raw.strip():
+        raw = str(exc)
+
+    cleaned = _CONTROL_CHARS_KEEP_NEWLINES_RE.sub("", raw)
+    redacted = redact_secrets(cleaned)
+    redacted = _ANY_DSN_RE.sub("[REDACTED_DSN]", redacted)
+    redacted = _PREFIXED_KV_SECRET_RE.sub(r"\g<key>\g<sep>[REDACTED]", redacted)
+    redacted = _ORPHAN_PEM_END_RE.sub("[REDACTED_PEM]", redacted).strip()
+
+    if not redacted:
+        return f"Test runner exited with returncode {returncode}."
+    if max_chars <= 0 or len(redacted) <= max_chars:
+        return redacted
+    marker = "...[truncated]\n"
+    if max_chars <= len(marker):
+        return redacted[-max_chars:]
+    return marker + redacted[-(max_chars - len(marker)) :]
+
+
+def test_failure_fingerprint(returncode: int, summary: str) -> str:
+    """Compute a normalized fingerprint to detect identical consecutive test failures."""
+    normalized = _PYTEST_DURATION_RE.sub("in <DURATION>", summary)
+    normalized = _HEX_ADDR_RE.sub("0x<ADDR>", normalized)
+    normalized = " ".join(normalized.split())
+    payload = f"{returncode}:{normalized}".encode("utf-8", errors="replace")
+    return sha256(payload).hexdigest()
+
+
+def build_test_retry_prompt(
+    *,
+    base_prompt: str,
+    retry_round: int,
+    max_retries: int,
+    returncode: int,
+    test_targets: Sequence[str],
+    write_paths: Sequence[str],
+    failure_summary: str,
+) -> str:
+    """Build a Coder retry prompt with sanitized failure details and minimal-fix instructions."""
+    targets_text = ", ".join(test_targets) if test_targets else "<none>"
+    write_paths_text = (
+        ", ".join(str(p) for p in write_paths) if write_paths else "<none>"
+    )
+    return (
+        f"{base_prompt}\n\n"
+        f"[LOCAL TEST FAILURE - RETRY ROUND {retry_round}/{max_retries}]\n"
+        f"The local pre-publish test run failed with exit code {returncode}.\n"
+        f"Test targets: {targets_text}\n"
+        f"Allowed write paths: {write_paths_text}\n\n"
+        "Instructions:\n"
+        "- Fix minimally only the failing tests / root cause within allowed_write_paths.\n"
+        "- Do not modify unrelated files, weaken assertions, or skip tests.\n"
+        "- Keep all existing contracts and architecture boundaries intact.\n\n"
+        "Sanitized failure summary:\n"
+        f"{failure_summary}"
+    )
