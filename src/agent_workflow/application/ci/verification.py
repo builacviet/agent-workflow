@@ -8,9 +8,15 @@ from datetime import datetime, timezone
 from agent_workflow.application.ci.dtos import CiRequest
 from agent_workflow.application.ci.ports import ICiChecksReader
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
-from agent_workflow.domain.ci_evidence import CiEvidence, Verdict
+from agent_workflow.domain.ci_evidence import (
+    REQUIRED_CI_JOB_SET,
+    CiEvidence,
+    Verdict,
+)
 from agent_workflow.domain.exceptions import DomainError
 from agent_workflow.domain.workflow_identity import validate_sha
+
+_FAILURE_CONCLUSIONS: frozenset[str] = frozenset({"failure", "cancelled", "timed_out"})
 
 
 def _head(pr: object, repository: str, number: int) -> str | None:
@@ -30,13 +36,15 @@ def _head(pr: object, repository: str, number: int) -> str | None:
     return sha
 
 
-def _check_run(run: object, sha: str, request: CiRequest) -> bool:
+def _check_run(
+    run: object, sha: str, request: CiRequest, required_names: frozenset[str]
+) -> bool:
     if not isinstance(run, Mapping):
         return False
     app = run.get("app")
     event = run.get("event")
     return (
-        run.get("name") == request.check_name
+        run.get("name") in required_names
         and run.get("head_sha") == sha
         and isinstance(app, Mapping)
         and app.get("slug") == request.check_app_slug
@@ -65,6 +73,7 @@ def verify_ci(
     failure_history_complete: bool,
     previous_failure_for_sha: bool,
     observed_at: datetime | None = None,
+    required_check_names: frozenset[str] | None = None,
 ) -> CiEvidence:
     """Fail closed; durable same-SHA failure history must be trustworthy.
 
@@ -90,6 +99,15 @@ def verify_ci(
     now = observed_at or datetime.now(timezone.utc)
     if not isinstance(now, datetime) or now.tzinfo is None:
         raise InvalidApplicationRequestError("CI observation must be timezone-aware")
+    required = (
+        REQUIRED_CI_JOB_SET if required_check_names is None else required_check_names
+    )
+    if (
+        not isinstance(required, frozenset)
+        or not required
+        or not all(isinstance(name, str) and name.strip() for name in required)
+    ):
+        raise InvalidApplicationRequestError("required CI check names invalid")
     seen_head = None
     tested = None
     check_id = None
@@ -139,18 +157,32 @@ def verify_ci(
             or not all(isinstance(run, Mapping) for run in all_runs)
         ):
             return evidence("BLOCKED", "CHECK_HISTORY_INCOMPLETE")
-        relevant = [run for run in all_runs if _check_run(run, seen_head, request)]
+        relevant = [
+            run for run in all_runs if _check_run(run, seen_head, request, required)
+        ]
         if not relevant:
             return evidence("BLOCKED", "REQUIRED_CHECK_MISSING")
         if len({r["id"] for r in relevant}) != len(relevant):
             return evidence("BLOCKED", "CHECK_ID_AMBIGUOUS")
-        if any(run.get("status") != "completed" for run in relevant):
-            return evidence("BLOCKED", "CHECK_PENDING")
+        completed_runs = [run for run in relevant if run.get("status") == "completed"]
         if any(
             not isinstance(run.get("completed_at"), str) or not run["completed_at"]
-            for run in relevant
+            for run in completed_runs
         ):
             return evidence("BLOCKED", "COMPLETION_UNVERIFIED")
+        by_name: dict[str, list[Mapping]] = {name: [] for name in required}
+        for run in relevant:
+            by_name[run["name"]].append(run)
+        failed_runs = [
+            run
+            for run in completed_runs
+            if run.get("conclusion") in _FAILURE_CONCLUSIONS
+        ]
+        if not failed_runs:
+            if any(run.get("status") != "completed" for run in relevant):
+                return evidence("BLOCKED", "CHECK_PENDING")
+            if any(not by_name[name] for name in required):
+                return evidence("BLOCKED", "REQUIRED_CHECK_MISSING")
         # Re-fetch HEAD after checks; a PR synchronize event can race this query.
         if (
             _head(
@@ -161,23 +193,36 @@ def verify_ci(
             != seen_head
         ):
             return evidence("BLOCKED", "PR_HEAD_CHANGED_DURING_QUERY")
-        latest = max(relevant, key=lambda run: (run["completed_at"], run["id"]))
+        target_runs = failed_runs if failed_runs else relevant
+        latest = max(target_runs, key=lambda run: (run["completed_at"], run["id"]))
         tested = (
             latest["tested_sha"] if latest.get("tested_sha") is not None else seen_head
         )
         check_id, completed = latest["id"], latest["completed_at"]
         workflow_run_id, run_attempt = latest["workflow_run_id"], latest["run_attempt"]
-        conclusions = {run.get("conclusion") for run in relevant}
         if not failure_history_complete:
             return evidence("BLOCKED", "DURABLE_HISTORY_UNVERIFIED")
-        if previous_failure_for_sha or (
-            "success" in conclusions and "failure" in conclusions
-        ):
+        has_job_conflict = any(
+            "success" in job_conclusions
+            and bool(job_conclusions & _FAILURE_CONCLUSIONS)
+            for job_conclusions in (
+                {
+                    run.get("conclusion")
+                    for run in by_name[name]
+                    if run.get("status") == "completed"
+                }
+                for name in required
+            )
+        )
+        if previous_failure_for_sha or has_job_conflict:
             return evidence("BLOCKED", "SAME_SHA_FAILURE_CONFLICT")
-        if conclusions == {"success"}:
-            return evidence("SUCCESS", "REQUIRED_CHECK_PASSED")
-        if conclusions == {"failure"}:
+        if failed_runs:
             return evidence("FAILURE", "REQUIRED_CHECK_FAILED")
+        if all(
+            {run.get("conclusion") for run in by_name[name]} == {"success"}
+            for name in required
+        ):
+            return evidence("SUCCESS", "REQUIRED_CHECK_PASSED")
         return evidence("BLOCKED", "CHECK_CONCLUSION_UNVERIFIED")
     except (PermissionError, DomainError):
         # Leadership fencing and domain errors are never GitHub API outages.

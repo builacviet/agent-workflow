@@ -18,7 +18,7 @@ from agent_workflow.application.ci.use_cases.request_ci_repair import (
     RequestCiRepairUseCase,
 )
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
-from agent_workflow.domain.ci_evidence import WebhookNotification
+from agent_workflow.domain.ci_evidence import REQUIRED_CI_JOBS, WebhookNotification
 from agent_workflow.infrastructure.ci.github_checks import ControllerChecksClient
 
 REPO = "builacviet/agent-workflow"
@@ -266,21 +266,92 @@ def test_reconcile_ci_blocks_and_notifies_when_repair_limit_reached():
     assert notification.reason == "CI_REPAIR_LIMIT_EXCEEDED"
 
 
+def test_reconcile_ci_triggers_repair_when_compose_smoke_fails_and_other_jobs_pass():
+    reader = Mock()
+    reader.pending_events.return_value = [
+        WebhookNotification(DELIVERY, "workflow_run", "completed", REPO, 17, 44, HEAD)
+    ]
+    reader.tracked.return_value = (
+        CiTrackedTaskSnapshot("task-1", 21, HEAD, "BLOCKED", 0),
+    )
+    reader.previous_failure.return_value = False
+    reader.pr_closure_targets.return_value = ()
+    checks = Mock(installation_id=17)
+    checks.get_pull_request.return_value = {
+        "number": 21,
+        "base": {"repo": {"full_name": REPO}},
+        "head": {"sha": HEAD},
+    }
+    checks.list_check_runs.return_value = {
+        "total_count": 3,
+        "check_runs": [
+            {
+                "id": 5 + idx,
+                "name": job_name,
+                "head_sha": HEAD,
+                "app": {"slug": "github-actions"},
+                "status": "completed",
+                "conclusion": (
+                    "failure"
+                    if job_name == "PostgreSQL dev Compose smoke"
+                    else "success"
+                ),
+                "completed_at": "2026-12-16T10:00:00Z",
+                "event": "push",
+                "workflow_path": ".github/workflows/v1-ci.yml",
+                "tested_sha": HEAD,
+                "workflow_run_id": 44,
+                "run_attempt": 1,
+                "failed_steps": (
+                    ["Test isolated disposable Compose project"]
+                    if job_name == "PostgreSQL dev Compose smoke"
+                    else []
+                ),
+            }
+            for idx, job_name in enumerate(REQUIRED_CI_JOBS)
+        ],
+    }
+    recorder, acknowledger, leadership = Mock(), Mock(), Mock()
+    leadership.acquired_scope.side_effect = lambda: contextmanager(lambda: (yield))()
+    repair_requester = Mock()
+
+    uc = ReconcileCiUseCase(
+        reader,
+        checks,
+        recorder=recorder,
+        acknowledger=acknowledger,
+        leadership=leadership,
+        installation_id=17,
+        repair_requester=repair_requester,
+    )
+    observations = uc.execute()
+    assert len(observations) == 1
+    assert (observations[0].verdict, observations[0].reason) == (
+        "FAILURE",
+        "REQUIRED_CHECK_FAILED",
+    )
+    repair_requester.execute.assert_called_once()
+    summary = repair_requester.execute.call_args.kwargs["failure_summary"]
+    assert "PostgreSQL dev Compose smoke" in summary
+    assert "Test isolated disposable Compose project" in summary
+
+
 def test_controller_checks_client_attaches_failed_steps():
     responses = {
         f"/repos/{REPO}/commits/{HEAD}/check-runs?filter=all&per_page=100&page=1": {
-            "total_count": 1,
+            "total_count": 3,
             "check_runs": [
                 {
-                    "id": 99,
-                    "name": "Python tests",
+                    "id": 99 + idx,
+                    "name": job_name,
                     "head_sha": HEAD,
                     "status": "completed",
-                    "conclusion": "failure",
+                    "conclusion": "failure" if idx == 0 else "success",
                     "completed_at": "2026-12-16T10:00:00Z",
                     "app": {"slug": "github-actions"},
                     "check_suite": {"id": 50},
                 }
+                for idx, job_name in enumerate(REQUIRED_CI_JOBS)
             ],
         },
         f"/repos/{REPO}/actions/runs?head_sha={HEAD}&per_page=100&page=1": {
@@ -301,22 +372,27 @@ def test_controller_checks_client_attaches_failed_steps():
             ],
         },
         f"/repos/{REPO}/actions/runs/77/jobs?filter=all&per_page=100&page=1": {
-            "total_count": 1,
+            "total_count": 3,
             "jobs": [
                 {
-                    "id": 99,
+                    "id": 99 + idx,
                     "run_id": 77,
                     "run_attempt": 1,
                     "head_sha": HEAD,
-                    "name": "Python tests",
+                    "name": job_name,
                     "workflow_name": "V1 CI",
                     "status": "completed",
-                    "conclusion": "failure",
-                    "steps": [
-                        {"name": "Checkout", "conclusion": "success"},
-                        {"name": "Run pytest", "conclusion": "failure"},
-                    ],
+                    "conclusion": "failure" if idx == 0 else "success",
+                    "steps": (
+                        [
+                            {"name": "Checkout", "conclusion": "success"},
+                            {"name": "Run pytest", "conclusion": "failure"},
+                        ]
+                        if idx == 0
+                        else [{"name": "Run", "conclusion": "success"}]
+                    ),
                 }
+                for idx, job_name in enumerate(REQUIRED_CI_JOBS)
             ],
         },
     }
@@ -326,7 +402,7 @@ def test_controller_checks_client_attaches_failed_steps():
         request_json=lambda _m, path, _t: responses[path],
     )
     result = client.list_check_runs(REPO, HEAD)
-    assert result["total_count"] == 1
+    assert result["total_count"] == 3
     assert result["check_runs"][0]["failed_steps"] == ["Run pytest"]
 
 

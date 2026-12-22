@@ -14,7 +14,7 @@ from agent_workflow.application.ci.dtos import CiTrackedTaskSnapshot
 from agent_workflow.application.exceptions import ApplicationError
 from agent_workflow.composition import ci_deps
 from agent_workflow.composition.ci_deps import compose_ci_execution
-from agent_workflow.domain.ci_evidence import WebhookNotification
+from agent_workflow.domain.ci_evidence import REQUIRED_CI_JOBS, WebhookNotification
 from agent_workflow.domain.ci_tracking import CiRecordSnapshot
 from agent_workflow.infrastructure.ci import leadership_scope
 from agent_workflow.infrastructure.ci.guarded_adapters import (
@@ -52,11 +52,11 @@ def _ci_inputs():
         "head": {"sha": SHA},
     }
     checks.list_check_runs.return_value = {
-        "total_count": 1,
+        "total_count": len(REQUIRED_CI_JOBS),
         "check_runs": [
             {
-                "id": 3,
-                "name": "Python tests",
+                "id": 3 + idx,
+                "name": job_name,
                 "head_sha": SHA,
                 "app": {"slug": "github-actions"},
                 "status": "completed",
@@ -68,6 +68,7 @@ def _ci_inputs():
                 "workflow_run_id": 44,
                 "run_attempt": 1,
             }
+            for idx, job_name in enumerate(REQUIRED_CI_JOBS)
         ],
     }
     return reader, checks
