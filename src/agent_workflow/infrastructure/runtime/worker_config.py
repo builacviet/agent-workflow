@@ -83,6 +83,8 @@ _RUNTIME_AUTH_VALIDATORS: Mapping[str, Callable[[WorkerSettings], str]] = {
 
 
 def _is_allowed_runtime_template(path: PurePosixPath) -> bool:
+    if len(path.parts) == 1 and path.parts[0] == ".env.example":
+        return True
     return (
         len(path.parts) == 2
         and path.parts[0].casefold() == ".runtime"
