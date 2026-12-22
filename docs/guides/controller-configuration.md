@@ -194,6 +194,8 @@ successful exact-HEAD CI even when the configuration flag is false. Dispatch
 composition still mandates CI tracking (`require_ci_tracking=True`) regardless
 of this flag. Configuration cannot disable either rule. The YAML cutover preserves these rules and existing runtime admission.
 
+During unified `--watch`, CI reconciliation records merged PR closures and their merge commit SHA, then promotes queued tasks whose dependencies are all merged. Each promotion uses the current main head as `base_sha`; eligible queued tasks are selected in task ID order. Tasks with any unmerged dependency remain `QUEUED`. A periodic PR scan recovers missed closure events, while cancellation does not promote dependent tasks. The promotion is persisted with a `TASK_PROMOTED_FROM_QUEUED` event; this does not authorize dispatch beyond the configured task and runtime gates.
+
 ## Host (`--watch`) vs Compose (`mcp`/`webhook`/`postgres`) vs `WFC_SECRETS_DIR`
 
 | Surface | Config source | Purpose | Key / secret ownership |

@@ -1,12 +1,12 @@
 # PostgreSQL + Alembic — current operator boundary and historical V1-PG-01 design
 
-**Required PostgreSQL head for `PostgresFactory`: `pg02e_dispatch_identity`**, not an earlier revision. Local admin and feature-specific Task/Review adapters are now PostgreSQL-first; **this does not mean root Compose or production E2E has been cut over**. The earlier PG01/PG02 preparation narrative below is preserved as historical design evidence, not an instruction to regress to older migrations.
+**Required PostgreSQL head for `PostgresFactory`: `pg02j_queued_promotion`**, not an earlier revision. Local admin and feature-specific Task/Review adapters are PostgreSQL-first; **this does not mean root Compose or production E2E has been cut over**. The earlier PG01/PG02 preparation narrative below is preserved as historical design evidence, not an instruction to regress to older migrations.
 
 ## Why a new implementation?
 
 Legacy Draft PR #39 was closed without merge. This branch starts from main after PR #47. The Owner-supplied migration archive contains a Flask-Migrate/Alembic example. Its revisioned upgrade/downgrade pattern is useful, but the Flask runtime and its unrelated business tables are not used.
 
-PostgreSQL schema changes are managed exclusively by **standalone Alembic**. The existing SQLite `schema_migrations` registry is retained only for the existing SQLite adapters until a separately approved cutover; it is not copied to PostgreSQL. The original baseline is revision `pg01_baseline` and requires a clean `public` schema rather than adopting unknown tables. The forward `pg02c_agent_dispatch` migration renames PostgreSQL Dev dispatch and evidence tables; `pg02d_webhook_digest` then enforces webhook inbox body-digest uniqueness. `pg02e_dispatch_identity` adds four nullable dispatch identity columns and a shape constraint, preserving legacy rows without backfill. The runtime factory expects the **current exact head** `pg02e_dispatch_identity`. Do not pin deployment/test setup to an earlier revision.
+PostgreSQL schema changes are managed exclusively by **standalone Alembic**, tracked in PostgreSQL's `public.alembic_version`. The old SQLite `schema_migrations` registry and SQLite adapters are retired and do not participate in PostgreSQL migrations. The original baseline is revision `pg01_baseline` and requires a clean `public` schema rather than adopting unknown tables. The forward sequence after the earlier revisions is `pg02f_task_backlog`, `pg02g_partial_dispatch_replay`, `pg02h_pr_terminal_states`, `pg02i_pre_publish_blocked`, and `pg02j_queued_promotion`. These migrations add task backlog support, partial dispatch replay state, terminal PR states, pre-publish blocking, and QUEUED task/dependency promotion support. The runtime factory expects the **current exact head** `pg02j_queued_promotion`. Do not pin deployment/test setup to an earlier revision.
 
 ## Operator setup on an EMPTY PostgreSQL database
 

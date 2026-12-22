@@ -59,6 +59,15 @@ Example LogQL queries in Grafana Explore:
 - Filter by phase & level: `{job=~"agent-workflow.*", phase="dev.code", level="ERROR"}`
 - Find blocked events: `{job=~"agent-workflow.*"} | json |~ "BLOCKED"`
 
+The provisioned dashboard (`ops/observability/grafana/dashboards/agent-workflow-overview.json`) includes target health (`up`), collector/store resident memory (`process_resident_memory_bytes`), log volume grouped by `level`, and log panels for errors/critical or blocked events and filtered Agent Workflow logs. The error panel parses JSON and filters `task_id` and `phase`; the general logs panel also filters `service` and `level`. Its template variables are `service`, `level`, `phase`, and `task_id`. Matching Explore examples:
+
+```logql
+{job=~"agent-workflow.*", service=~"$service", level=~"ERROR|CRITICAL"} | json | task_id=~"$task_id" | phase=~"$phase"
+{job=~"agent-workflow.*", service=~"$service"} | json | task_id=~"$task_id" | phase=~"$phase" |~ "BLOCKED"
+{job=~"agent-workflow.*", service=~"$service", level=~"$level", phase=~"$phase"} | json | task_id=~"$task_id"
+sum by (level) (count_over_time({job=~"agent-workflow.*"} [$__interval]))
+```
+
 ## Security & Retention Notes
 
 - **No `docker.sock` mount:** Alloy reads `<scratch>/logs/controller.jsonl` and Docker container JSON log files via read-only bind mounts only.
