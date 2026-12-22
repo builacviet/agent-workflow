@@ -329,3 +329,21 @@ class ErrorLoopBreaker:
             self._last_fingerprint = fingerprint
             self._repeat_count = 1
         return self._repeat_count >= self._max_repeats
+
+
+def is_valid_test_target_relpath(path: str) -> bool:
+    """Return True if path is a safe relative pytest target under tests/."""
+    if not isinstance(path, str):
+        return False
+    parts = path.split("/")
+    name = parts[-1]
+    return (
+        len(parts) >= 2
+        and parts[0] == "tests"
+        and not any(part in {"", ".", ".."} for part in parts)
+        and name.endswith(".py")
+        and (name.startswith("test_") or name.endswith("_test.py"))
+        and not any(c in path for c in "\\:*?[")
+        and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in path)
+        and not path.startswith("-")
+    )

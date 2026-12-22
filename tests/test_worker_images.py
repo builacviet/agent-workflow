@@ -3,6 +3,7 @@
 import ast
 import importlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -42,11 +43,9 @@ RUNTIME = "sha256:" + "2" * 64
 PINS = {"trusted_git_image_id": TRUSTED, "agent_runtime_image_id": RUNTIME}
 
 
-@pytest.mark.parametrize("worker", ["trusted-git", "codex-runtime"])
-def test_copy_import_closure_is_independent(worker, tmp_path):
-    """Import every packaged module using only the exact Docker COPY closure."""
+def _copy_dockerfile_closure(worker: str, target: Path) -> tuple[str, set[str]]:
+    """Copy a worker Dockerfile's exact COPY closure into target and return (recipe, modules)."""
     recipe = (ROOT / f"docker/{worker}.Dockerfile").read_text()
-    target = tmp_path / "image"
     copied = set()
     for line in recipe.splitlines():
         if not line.startswith("COPY "):
@@ -65,6 +64,16 @@ def test_copy_import_closure_is_independent(worker, tmp_path):
         parts = relative.parts[:-1] if relative.name == "__init__" else relative.parts
         copied.add(".".join(parts))
         ast.parse(path.read_text())
+    return recipe, copied
+
+
+@pytest.mark.parametrize(
+    "worker", ["trusted-git", "agy-runtime", "codex-runtime", "gemini-runtime"]
+)
+def test_copy_import_closure_is_independent(worker, tmp_path):
+    """Import every packaged module using only the exact Docker COPY closure."""
+    target = tmp_path / "image"
+    recipe, copied = _copy_dockerfile_closure(worker, target)
     forbidden = "agent_runtime" if worker == "trusted-git" else "trusted_git"
     assert not any(forbidden in name for name in copied)
     assert not any("database" in name or "controller" in name for name in copied)
@@ -95,7 +104,12 @@ def test_copy_import_closure_is_independent(worker, tmp_path):
         assert "npm install" not in recipe and "/usr/local/bin/node" in recipe
         assert "pytest" not in recipe and "codex" not in recipe.casefold()
     else:
-        assert "ARG CODEX_VERSION=0.161.0" in recipe
+        if worker == "codex-runtime":
+            assert "ARG CODEX_VERSION=0.161.0" in recipe
+        elif worker == "gemini-runtime":
+            assert "ARG GEMINI_CLI_VERSION=" in recipe
+        elif worker == "agy-runtime":
+            assert "agy --version" in recipe
         assert "'pytest>=8,<10' 'mcp==1.30.0'" in recipe
 
 
@@ -958,8 +972,62 @@ def test_worker_dockerfiles_install_testenv_runtime_deps(worker):
     assert len(pip_lines) == 1
     pip_line = pip_lines[0]
     for dep in (
+        "pytest>=8,<10",
+        "PyYAML>=6.0.2,<7",
+        "SQLAlchemy>=2.0,<3",
         "psycopg[binary]>=3.2,<4",
         "alembic>=1.13,<2",
         "PyJWT[crypto]>=2.10,<3",
+        "ruff==0.17.0",
     ):
         assert dep in pip_line
+
+
+@pytest.mark.parametrize("worker", ["agy-runtime", "codex-runtime", "gemini-runtime"])
+def test_worker_entrypoint_executes_scoped_smoke_target(worker, tmp_path):
+    """Execute the worker CLI `test` entrypoint against a smoke target using only the COPY closure."""
+    image_dir = tmp_path / "image"
+    recipe, _ = _copy_dockerfile_closure(worker, image_dir)
+    assert (
+        'ENTRYPOINT ["python", "-m", "agent_workflow.workers.agent_runtime.interfaces.cli"]'
+        in recipe
+    )
+    work_dir = tmp_path / "work"
+    tests_dir = work_dir / "tests"
+    tests_dir.mkdir(parents=True)
+    (tests_dir / "test_pilot_smoke.py").write_text(
+        "import alembic\n"
+        "import jwt\n"
+        "import psycopg\n"
+        "import sqlalchemy\n"
+        "import yaml\n\n"
+        "def test_pilot_smoke():\n"
+        "    assert sqlalchemy.__version__\n"
+        "    assert yaml.__version__\n"
+        "    assert psycopg.__version__\n"
+        "    assert alembic.__version__\n"
+        "    assert jwt.__version__\n",
+        encoding="utf-8",
+    )
+    bin_dir = str(Path(sys.executable).parent)
+    existing_path = os.environ.get("PATH", "")
+    env = {
+        "PYTHONPATH": str(image_dir),
+        "PATH": f"{bin_dir}{os.pathsep}{existing_path}" if existing_path else bin_dir,
+    }
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agent_workflow.workers.agent_runtime.interfaces.cli",
+            "test",
+        ],
+        cwd=work_dir,
+        env=env,
+        input='{"targets": ["tests/test_pilot_smoke.py"]}',
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "1 passed" in result.stdout

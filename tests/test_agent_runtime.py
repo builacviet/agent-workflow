@@ -565,6 +565,33 @@ def test_no_targets_falls_back_to_architecture_boundary():
     assert "test" in calls and "publish" in calls
 
 
+def test_empty_scoped_test_targets_fails_closed_before_publish(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    calls = []
+
+    class EmptyTargetsRuntime(FakeRuntime):
+        def prepare_stage(self, claim, context):
+            _, envelope = super().prepare_stage(claim, context)
+            envelope["write_paths"] = ["src/foo.py"]
+            return tmp_path, envelope
+
+        def source(self, stage):
+            self._call("source")
+            return source
+
+    fake = EmptyTargetsRuntime(calls)
+    runtime = make_service(fake, FakeDispatch(calls), require_ci_tracking=False)
+    with pytest.raises(
+        RuntimeContractError, match="no scoped test targets resolved for dispatch"
+    ) as exc_info:
+        run(runtime)
+    assert getattr(exc_info.value, "dispatch_stage", None) == "test"
+    assert "test" not in calls
+    assert "publish" not in calls
+    assert "handoff" not in calls
+
+
 def test_select_scoped_targets_rejects_unsafe_and_missing(tmp_path):
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests/test_ok.py").touch()
