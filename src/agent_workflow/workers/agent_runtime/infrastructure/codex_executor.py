@@ -17,6 +17,10 @@ from agent_workflow.contracts.agent_runtime import (
     ExecuteAgentRequest,
     ExecuteAgentResponse,
 )
+from agent_workflow.workers.agent_runtime.application.cli_usage_parser import (
+    CliUsageMetrics,
+    parse_cli_usage,
+)
 from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     PLUGIN_EFFORT_ENV,
     PLUGIN_MODEL_ENV,
@@ -54,6 +58,9 @@ def _fail(
 class CodexCliExecutor:
     # Declared package version from docker/codex-runtime.Dockerfile; never observed telemetry.
     declared_runtime_version = "0.161.0"
+
+    def __init__(self) -> None:
+        self.last_usage: CliUsageMetrics = CliUsageMetrics()
 
     def execute(self, request: ExecuteAgentRequest) -> ExecuteAgentResponse:
         request.validate()
@@ -123,6 +130,10 @@ class CodexCliExecutor:
                 dispatch_id=request.dispatch_id,
                 phase="code",
                 duration_ms=(time.monotonic() - started) * 1000,
+            )
+            self.last_usage = parse_cli_usage(
+                "codex",
+                stderr=getattr(result, "stderr", None),
             )
         except RuntimeExecutionError:
             raise
@@ -263,6 +274,10 @@ class CodexCliExecutor:
                     dispatch_id=request.dispatch_id,
                     phase="review",
                     duration_ms=(time.monotonic() - started) * 1000,
+                )
+                self.last_usage = parse_cli_usage(
+                    "codex",
+                    stderr=getattr(result, "stderr", None),
                 )
                 try:
                     verdict = json.loads(output_path.read_text(encoding="utf-8"))

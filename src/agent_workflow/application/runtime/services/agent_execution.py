@@ -34,6 +34,14 @@ from agent_workflow.application.runtime.dtos import (
 from agent_workflow.application.runtime.isolated_test import (
     is_valid_test_target_relpath,
 )
+from agent_workflow.application.runtime.phase_telemetry import (
+    PhaseTelemetryPayload,
+    classify_phase_outcome,
+    emit_phase_completed,
+    emit_phase_started,
+    measure_workspace_diff,
+    snapshot_workspace_files,
+)
 from agent_workflow.application.runtime.ports import (
     ICiTracking,
     IDispatchEvidence,
@@ -202,6 +210,67 @@ def _phase(engine: IRuntimeEngine, dispatch_id: str) -> Iterator[None]:
         engine.stop(dispatch_id)
 
 
+@contextmanager
+def _track_phase_telemetry(
+    *,
+    claim: DispatchClaim,
+    phase: str,
+    round_num: int,
+    request: RuntimeRequest,
+    prompt_chars: int | None = None,
+    bundle_chars: int | None = None,
+    diff_chars: int | None = None,
+    files_changed_count: int | None = None,
+) -> Iterator[dict[str, int | None]]:
+    metrics: dict[str, int | None] = {
+        "diff_chars": diff_chars,
+        "files_changed_count": files_changed_count,
+    }
+    emit_phase_started(
+        logger,
+        PhaseTelemetryPayload(
+            task_id=claim.task_id,
+            dispatch_id=claim.dispatch_id,
+            phase=phase,
+            round=round_num,
+            runtime=request.spec.runtime,
+            model=request.spec.model,
+            effort=request.spec.effort,
+            prompt_chars=prompt_chars,
+            bundle_chars=bundle_chars,
+            diff_chars=diff_chars,
+            files_changed_count=files_changed_count,
+        ),
+    )
+    started = time.monotonic()
+    exc_seen: BaseException | None = None
+    try:
+        yield metrics
+    except BaseException as exc:
+        exc_seen = exc
+        raise
+    finally:
+        duration_ms = round((time.monotonic() - started) * 1000, 1)
+        emit_phase_completed(
+            logger,
+            PhaseTelemetryPayload(
+                task_id=claim.task_id,
+                dispatch_id=claim.dispatch_id,
+                phase=phase,
+                round=round_num,
+                runtime=request.spec.runtime,
+                model=request.spec.model,
+                effort=request.spec.effort,
+                duration_ms=duration_ms,
+                outcome=classify_phase_outcome(exc_seen),
+                prompt_chars=prompt_chars,
+                bundle_chars=bundle_chars,
+                diff_chars=metrics["diff_chars"],
+                files_changed_count=metrics["files_changed_count"],
+            ),
+        )
+
+
 class AgentExecutionService:
     def __init__(
         self,
@@ -356,10 +425,20 @@ class AgentExecutionService:
         try:
             engine, workspace = adapters.engine, adapters.workspace
             dispatch_id = claim.dispatch_id
+            details = _CURRENT_ASSIGNMENT_DETAILS.get()
+            review_round = details.context.review_round if details is not None else 1
             engine.require_leadership()
             stage, envelope = workspace.prepare_stage(claim, context)
             prepare_input = json.dumps(envelope)
-            with _phase(engine, dispatch_id):
+            with (
+                _track_phase_telemetry(
+                    claim=claim,
+                    phase="prepare",
+                    round_num=review_round,
+                    request=request,
+                ),
+                _phase(engine, dispatch_id),
+            ):
                 engine.run_stage(claim, stage, "prepare", prepare_input)
             source = workspace.source(stage)
             brief_note = ""
@@ -414,18 +493,38 @@ class AgentExecutionService:
             current_prompt = prompt
             previous_fingerprint: str | None = None
 
+            last_diff_chars: int | None = None
+            last_files_changed_count: int | None = None
+            bundle_chars = len(brief_note) if brief_note else 0
+
             while True:
                 phase_name = "code"
                 engine.require_leadership()
                 engine.assert_engine(dispatch_id)
-                with _phase(engine, dispatch_id):
+                with (
+                    _track_phase_telemetry(
+                        claim=claim,
+                        phase="code",
+                        round_num=review_round,
+                        request=request,
+                        prompt_chars=len(current_prompt),
+                        bundle_chars=bundle_chars,
+                    ) as code_metrics,
+                    _phase(engine, dispatch_id),
+                ):
                     before_digest = workspace.source_digest(source)
+                    before_snapshot = snapshot_workspace_files(source)
                     output, observed_image_id = engine.run_code(
                         claim, source, plan, request, current_prompt, approved_image_id
                     )
                     runtime_result = self._registry.result(
                         request, output, observed_image_id=observed_image_id
                     )
+                    last_diff_chars, last_files_changed_count = measure_workspace_diff(
+                        before_snapshot, source
+                    )
+                    code_metrics["diff_chars"] = last_diff_chars
+                    code_metrics["files_changed_count"] = last_files_changed_count
                 tested_digest = workspace.source_digest(source)
                 if tested_digest == before_digest:
                     raise RuntimeContractError("coder completed without source changes")
@@ -446,7 +545,17 @@ class AgentExecutionService:
                 )
                 test_started = time.monotonic()
                 try:
-                    with _phase(engine, dispatch_id):
+                    with (
+                        _track_phase_telemetry(
+                            claim=claim,
+                            phase="test",
+                            round_num=review_round,
+                            request=request,
+                            diff_chars=last_diff_chars,
+                            files_changed_count=last_files_changed_count,
+                        ),
+                        _phase(engine, dispatch_id),
+                    ):
                         engine.run_stage(claim, source, "test", test_payload)
                 except Exception as exc:
                     if not is_retryable_test_failure(exc):
@@ -523,7 +632,17 @@ class AgentExecutionService:
             envelope["test_summary"] = test_summary
             phase_name = "publish"
             publish_input = json.dumps(envelope)
-            with _phase(engine, dispatch_id):
+            with (
+                _track_phase_telemetry(
+                    claim=claim,
+                    phase="publish",
+                    round_num=review_round,
+                    request=request,
+                    diff_chars=last_diff_chars,
+                    files_changed_count=last_files_changed_count,
+                ),
+                _phase(engine, dispatch_id),
+            ):
                 engine.run_stage(claim, stage, "publish", publish_input)
             phase_name = "finalize"
             result = workspace.validated_result(stage, claim, context)

@@ -13,6 +13,10 @@ from pathlib import Path
 from typing import TextIO
 
 from agent_workflow.application.exceptions import RuntimeExecutionError
+from agent_workflow.workers.agent_runtime.application.cli_usage_parser import (
+    CliUsageMetrics,
+    encode_telemetry_line,
+)
 from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     PLUGIN_RUNTIME_ENV,
     sanitize_diagnostic,
@@ -160,8 +164,14 @@ def _run_review(
             raise RuntimeExecutionError(
                 f"unsupported review runtime: {request.spec.runtime}"
             ) from None
-        verdict_json = factory().execute_review(request, bundle_path)
+        executor = factory()
+        verdict_json = executor.execute_review(request, bundle_path)
         output.write(verdict_json + "\n")
+        usage = getattr(executor, "last_usage", None)
+        if isinstance(usage, CliUsageMetrics):
+            telemetry_line = encode_telemetry_line(usage)
+            if telemetry_line is not None:
+                errors.write(telemetry_line + "\n")
         return 0
     except RuntimeExecutionError as exc:
         detail = sanitize_diagnostic(str(exc))
