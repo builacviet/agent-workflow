@@ -107,15 +107,13 @@ def test_update_task_authorizes_into_queued_and_locks_further_edits():
             UpdateTaskInput(task_id="C-1", base_sha=BASE_SHA, authorize=True)
         )
 
-    # Once all deps are MERGED, update_task(authorize=True) still requires base_sha.
+    # A valid explicit base SHA retains immediate authorization.
     create_uc.execute(
         _create_input(
             task_id="C-2", branch="codex/c2", base_sha=None, depends_on=("P-1",)
         )
     )
     repo.tasks["P-1"] = replace(repo.tasks["P-1"], status=WorkflowStatus.MERGED)
-    with pytest.raises(BusinessRuleError, match="branch and base_sha"):
-        update_uc.execute(UpdateTaskInput(task_id="C-2", authorize=True))
 
     ready = update_uc.execute(
         UpdateTaskInput(task_id="C-2", base_sha=BASE_SHA, authorize=True)
@@ -129,3 +127,24 @@ def test_update_task_authorizes_into_queued_and_locks_further_edits():
         update_uc.execute(
             UpdateTaskInput(task_id="C-3", depends_on=("MISSING",), authorize=True)
         )
+
+
+@pytest.mark.parametrize("merged_dependency", [False, True])
+def test_update_authorizes_without_base_sha_into_queued(merged_dependency):
+    from dataclasses import replace
+
+    repo = InMemoryBacklogRepo()
+    uow = FakeUoW()
+    create = CreateTaskUseCase(uow, repo)
+    create.execute(_create_input(task_id="P"))
+    repo.tasks["P"] = replace(repo.tasks["P"], status=WorkflowStatus.MERGED)
+    create.execute(
+        _create_input(task_id="C", depends_on=("P",) if merged_dependency else ())
+    )
+    result = UpdateTaskUseCase(uow, repo).execute(
+        UpdateTaskInput(task_id="C", branch="codex/c", authorize=True)
+    )
+    assert result.status == WorkflowStatus.QUEUED
+    assert result.base_sha is None
+    assert result.dependencies_met is True
+    assert repo.events[-1][-1] == "TASK_QUEUED"

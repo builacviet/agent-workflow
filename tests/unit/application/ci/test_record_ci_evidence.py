@@ -138,3 +138,29 @@ def test_record_pr_closure_rejects_invalid_merge_commit_sha(status, merge_commit
     provider.assert_not_called()
     operation.record_pr_closure.assert_not_called()
     uow.commit.assert_not_called()
+
+
+def test_ready_queue_preflight_does_not_commit():
+    repository = Mock(spec=ICiBusinessWriteRepository)
+    repository.has_ready_queued_task.return_value = False
+    provider, uow, _ = scope_with(repository)
+    assert not RecordCiEvidenceUseCase(provider).has_ready_queued_task()
+    uow.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("task_id", [None, "task-1"])
+def test_ready_queue_commits_only_a_successful_promotion(task_id):
+    repository = Mock(spec=ICiBusinessWriteRepository)
+    repository.promote_ready_queued_task.return_value = task_id
+    provider, uow, _ = scope_with(repository)
+    assert RecordCiEvidenceUseCase(provider).promote_ready_queued_task(HEAD) == task_id
+    repository.promote_ready_queued_task.assert_called_once_with(HEAD)
+    assert uow.commit.call_count == (1 if task_id else 0)
+
+
+@pytest.mark.parametrize("sha", [None, "", " " * 40, "a" * 39, "A" * 40])
+def test_ready_queue_invalid_sha_rejects_before_opening_uow(sha):
+    provider = Mock()
+    with pytest.raises(BusinessRuleError):
+        RecordCiEvidenceUseCase(provider).promote_ready_queued_task(sha)
+    provider.assert_not_called()

@@ -54,7 +54,7 @@ def resolve_authorized_status(
     dependencies_met: bool,
 ) -> tuple[WorkflowStatus, str]:
     """Validate authorization contract and return (status, event_action)."""
-    if dependencies_met:
+    if dependencies_met and base_sha is not None:
         validate_authorization_contract(
             task_id=task_id,
             title=title,

@@ -8,10 +8,11 @@ import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 
-from sqlalchemy import select, update
+from sqlalchemy import case, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
+from sqlalchemy.sql import Select
 
 from agent_workflow.application.exceptions import PersistenceUnavailableError
 from agent_workflow.domain.ci_evidence import CiEvidence, PrClosureTarget
@@ -20,7 +21,12 @@ from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import CiVerdict, WorkflowStatus
 from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
 from agent_workflow.infrastructure.database import transaction_options
+from agent_workflow.infrastructure.database.lock_keys import (
+    WORKFLOW_LOCK_NAMESPACE,
+    TransactionLockDomain,
+)
 from agent_workflow.infrastructure.database.models import (
+    AgentDispatch,
     CIObservation,
     CIProcessedDelivery,
     CITask,
@@ -42,6 +48,120 @@ class SqlAlchemyCiStateRepository:
         self._session = session
         self._record_binding: CITask | None = None
         self._tracking_binding: CITask | None = None
+
+    @staticmethod
+    def _ready_queued_query() -> Select[tuple[Task]]:
+        dependency = aliased(Task)
+        unmet = (
+            select(TaskDependency.task_id)
+            .outerjoin(
+                dependency, dependency.task_id == TaskDependency.depends_on_task_id
+            )
+            .where(
+                TaskDependency.task_id == Task.task_id,
+                or_(
+                    dependency.task_id.is_(None),
+                    dependency.status != WorkflowStatus.MERGED,
+                ),
+            )
+            .correlate(Task)
+            .exists()
+        )
+        has_dependencies = (
+            select(TaskDependency.task_id)
+            .where(TaskDependency.task_id == Task.task_id)
+            .correlate(Task)
+            .exists()
+        )
+        busy_tasks = (
+            select(Task.task_id)
+            .where(
+                Task.status.in_(
+                    (
+                        WorkflowStatus.AWAITING_HANDOFF,
+                        WorkflowStatus.READY_IN_REVIEW,
+                        WorkflowStatus.IN_REVIEW,
+                        WorkflowStatus.CHANGES_REQUESTED,
+                    )
+                )
+            )
+            .correlate(None)
+            .exists()
+        )
+        # This schema has no separate PR state: a bound APPROVED task remains
+        # occupied until API-confirmed closure changes its workflow status.
+        pending_merge = (
+            select(Task.task_id)
+            .join(CITask, CITask.task_id == Task.task_id)
+            .where(Task.status == WorkflowStatus.APPROVED)
+            .correlate(None)
+            .exists()
+        )
+        active_dispatch = (
+            select(AgentDispatch.dispatch_id)
+            .where(AgentDispatch.status == "ACTIVE")
+            .exists()
+        )
+        return (
+            select(Task)
+            .where(
+                Task.repository == REPOSITORY,
+                Task.status == WorkflowStatus.QUEUED,
+                Task.branch.is_not(None),
+                Task.branch != "",
+                ~unmet,
+                ~busy_tasks,
+                ~pending_merge,
+                ~active_dispatch,
+            )
+            .order_by(
+                case(
+                    (or_(Task.parent_task_id.is_not(None), has_dependencies), 0),
+                    else_=1,
+                ),
+                Task.priority.asc(),
+                Task.created_at.asc(),
+                Task.task_id.asc(),
+            )
+            .limit(1)
+        )
+
+    def has_ready_queued_task(self) -> bool:
+        return self._session.scalar(self._ready_queued_query()) is not None
+
+    def promote_ready_queued_task(self, main_head_sha: str) -> str | None:
+        """Recheck slot and dependencies, lock at most one candidate, append event."""
+        validate_sha(main_head_sha)
+        self._session.execute(
+            text("SELECT pg_advisory_xact_lock(:ns, :domain)"),
+            {
+                "ns": WORKFLOW_LOCK_NAMESPACE,
+                "domain": int(TransactionLockDomain.TASK_BACKLOG),
+            },
+        )
+        task = self._session.scalar(
+            self._ready_queued_query().with_for_update(of=Task, skip_locked=True)
+        )
+        if task is None:
+            return None
+        now = time.time()
+        task.base_sha = main_head_sha
+        task.status = WorkflowStatus.AWAITING_HANDOFF
+        task.updated_at = now
+        self._session.add(
+            TaskEvent(
+                task_id=task.task_id,
+                previous_status=WorkflowStatus.QUEUED,
+                next_status=WorkflowStatus.AWAITING_HANDOFF,
+                action="TASK_PROMOTED_FROM_QUEUED",
+                sha=main_head_sha,
+                timestamp=now,
+                metadata_text=json.dumps(
+                    {"source": "watch_main_head", "branch": "main"}
+                ),
+            )
+        )
+        return task.task_id
 
     def load_for_tracking(self, task_id: str) -> CiTrackingSnapshot:
         """Lock Task before binding; keep both locked until the Use Case exits."""

@@ -1,4 +1,7 @@
-"""Reconcile pending GitHub notifications with trusted, fresh CI evidence."""
+"""Layer: Application
+Responsibility: Reconcile CI, PR closure and ready queued work under leadership.
+Dependencies: CI ports, application recording use cases and Domain policies.
+"""
 
 from __future__ import annotations
 
@@ -244,6 +247,25 @@ class ReconcileCiUseCase:
         self.acknowledger.execute(delivery_id)
         self.leadership.require_owner()
 
+    def _promote_ready_queued_task(self) -> None:
+        if self.recorder.has_ready_queued_task() is not True:
+            return
+        try:
+            main_head_sha = self.checks.get_main_head_sha(REPOSITORY)
+            validate_sha(main_head_sha)
+        except PermissionError:
+            raise
+        except Exception as exc:
+            # Never include transport exception text: it may contain credentials.
+            _LOGGER.warning(
+                "queued_main_head_unavailable error_type=%s",
+                sanitize_log_text(type(exc).__name__, max_length=100),
+            )
+            return
+        self.leadership.require_owner()
+        self.recorder.promote_ready_queued_task(main_head_sha)
+        self.leadership.require_owner()
+
     def execute(self, *, startup: bool = False) -> tuple[CiEvidence, ...]:
         """Reconcile all pending notifications once, not once per webhook row.
 
@@ -287,14 +309,11 @@ class ReconcileCiUseCase:
                     else time.time() - _PR_RECONCILIATION_INTERVAL_SECONDS
                 )
                 self._reconcile_pr_closures(None, due_before)
-            if not startup and not ci_events:
-                return ()
-            observations = self.observe_all()
-            # BLOCKED means CI evidence is not terminal, even when GitHub was
-            # reachable. Keep the signed wake-up until a fresh observation decides
-            # SUCCESS or FAILURE; checks may appear after the webhook arrives.
-            if any(e.verdict == "BLOCKED" for e in observations):
-                return observations
-            for notification in ci_events:
-                self._acknowledge(notification.delivery_id)
+            observations = self.observe_all() if startup or ci_events else ()
+            # BLOCKED evidence keeps the signed wake-up for a future observation.
+            if not any(e.verdict == "BLOCKED" for e in observations):
+                for notification in ci_events:
+                    self._acknowledge(notification.delivery_id)
+            # Closure recording has already promoted merge-dependent children.
+            self._promote_ready_queued_task()
             return observations

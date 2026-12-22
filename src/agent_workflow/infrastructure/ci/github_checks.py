@@ -60,6 +60,18 @@ class ControllerChecksClient:
         except (ValueError, TypeError, KeyError):
             raise OSError("trusted GitHub API read unavailable") from None
 
+    def get_main_head_sha(self, repository: str) -> str:
+        if repository != REPOSITORY:
+            raise OSError("unapproved GitHub main HEAD read")
+        payload = self._request("GET", f"/repos/{repository}/git/ref/heads/main")
+        obj = payload.get("object")
+        sha = obj.get("sha") if isinstance(obj, Mapping) else None
+        try:
+            validate_sha(sha)
+        except (BusinessRuleError, TypeError, ValueError):
+            raise OSError("GitHub main HEAD unavailable") from None
+        return sha
+
     def get_pull_request(self, repository: str, number: int) -> Mapping:
         if repository != REPOSITORY or type(number) is not int or number <= 0:
             raise OSError("unapproved GitHub PR read")

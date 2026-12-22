@@ -125,7 +125,7 @@ def test_create_task_authorize_immediately_validates_contract():
     repo = InMemoryBacklogRepo()
     create_uc = CreateTaskUseCase(uow, repo, clock=lambda: 100.0)
 
-    with pytest.raises(BusinessRuleError, match="branch and base_sha"):
+    with pytest.raises(BusinessRuleError, match="branch is required"):
         create_uc.execute(_create_input(authorize=True))
 
     created = create_uc.execute(
@@ -210,17 +210,17 @@ def test_create_task_authorize_routes_to_queued_when_dependencies_unmerged():
     assert queued.dependencies_met is False
     assert repo.events[-1] == ("C-1", None, "QUEUED", "TASK_QUEUED")
 
-    # All dependencies MERGED -> still requires base_sha and routes to AWAITING_HANDOFF.
-    with pytest.raises(BusinessRuleError, match="branch and base_sha"):
-        create_uc.execute(
-            _create_input(
-                task_id="C-2",
-                depends_on=("P-2",),
-                branch="codex/c2",
-                base_sha=None,
-                authorize=True,
-            )
+    queued_merged = create_uc.execute(
+        _create_input(
+            task_id="C-QUEUED",
+            depends_on=("P-2",),
+            branch="codex/c-queued",
+            base_sha=None,
+            authorize=True,
         )
+    )
+    assert queued_merged.status == WorkflowStatus.QUEUED
+    assert queued_merged.dependencies_met is True
     ready = create_uc.execute(
         _create_input(
             task_id="C-2",
@@ -234,3 +234,13 @@ def test_create_task_authorize_routes_to_queued_when_dependencies_unmerged():
     assert ready.base_sha == BASE_SHA
     assert ready.dependencies_met is True
     assert repo.events[-1] == ("C-2", None, "AWAITING_HANDOFF", "TASK_AUTHORIZED")
+
+
+def test_independent_authorized_task_without_base_sha_is_queued():
+    repo = InMemoryBacklogRepo()
+    result = CreateTaskUseCase(FakeUoW(), repo).execute(
+        _create_input(branch="codex/queued", authorize=True)
+    )
+    assert result.status == WorkflowStatus.QUEUED
+    assert result.base_sha is None
+    assert repo.events[-1][-1] == "TASK_QUEUED"

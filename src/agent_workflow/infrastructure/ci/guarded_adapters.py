@@ -1,4 +1,7 @@
-"""Leadership-fenced outbound CI adapters implementing Application ports."""
+"""Layer: Infrastructure
+Responsibility: Fence CI reads with leadership ownership checks.
+Dependencies: Application CI ports and Domain evidence DTOs.
+"""
 
 from collections.abc import Callable, Mapping
 
@@ -55,6 +58,9 @@ class GuardedCiChecks:
         result = operation(*args)
         self._require_owner()
         return result
+
+    def get_main_head_sha(self, repository: str) -> str:
+        return self._call(self._checks.get_main_head_sha, repository)
 
     def get_pull_request(self, repository: str, number: int) -> Mapping:
         return self._call(self._checks.get_pull_request, repository, number)

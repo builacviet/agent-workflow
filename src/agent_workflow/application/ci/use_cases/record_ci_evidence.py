@@ -1,5 +1,5 @@
 """Layer: Application
-Responsibility: Record trusted CI evidence and sticky same-HEAD failure atomically.
+Responsibility: Record CI evidence, settle PR closure and promote ready queued work atomically.
 Dependencies: CI write scope port and domain evidence policy.
 """
 
@@ -32,6 +32,19 @@ class RecordCiEvidenceUseCase:
             verdict = state.verdict_for(evidence)
             repository.record(evidence, verdict)
             uow.commit()
+
+    def has_ready_queued_task(self) -> bool:
+        """Preflight without keeping a DB transaction open during GitHub IO."""
+        with self._scope() as (uow, repository), uow:
+            return repository.has_ready_queued_task()
+
+    def promote_ready_queued_task(self, main_head_sha: str) -> str | None:
+        validate_sha(main_head_sha)
+        with self._scope() as (uow, repository), uow:
+            task_id = repository.promote_ready_queued_task(main_head_sha)
+            if task_id is not None:
+                uow.commit()
+            return task_id
 
     @staticmethod
     def _validate_pr_target(target: PrClosureTarget) -> None:

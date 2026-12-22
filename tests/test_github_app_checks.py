@@ -753,3 +753,45 @@ def test_app_adapter_blocks_when_required_job_missing_from_success_workflow():
         previous_failure_for_sha=False,
     )
     assert (ev.verdict, ev.reason) == ("BLOCKED", "GITHUB_READ_UNAVAILABLE")
+
+
+def test_main_head_reader_and_guard_fence_both_sides():
+    from unittest.mock import Mock, call
+
+    from agent_workflow.infrastructure.ci.guarded_adapters import GuardedCiChecks
+
+    request = Mock(return_value={"object": {"sha": SHA}})
+    client = ControllerChecksClient(
+        installation_id=17, token_provider=lambda: "token", request_json=request
+    )
+    owner = Mock()
+    guarded = GuardedCiChecks(client, owner)
+    assert guarded.get_main_head_sha(REPO) == SHA
+    request.assert_called_once_with("GET", f"/repos/{REPO}/git/ref/heads/main", "token")
+    assert owner.call_args_list == [call(), call()]
+    owner.side_effect = PermissionError("lost")
+    with pytest.raises(PermissionError):
+        guarded.get_main_head_sha(REPO)
+    assert request.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"object": None},
+        {"object": {"sha": None}},
+        {"object": {"sha": "A" * 40}},
+        {"object": {"sha": "bad"}},
+    ],
+)
+def test_main_head_reader_rejects_malformed_payload(payload):
+    client = ControllerChecksClient(
+        installation_id=17,
+        token_provider=lambda: "token",
+        request_json=lambda *_: payload,
+    )
+    with pytest.raises(OSError):
+        client.get_main_head_sha(REPO)
+    with pytest.raises(OSError):
+        client.get_main_head_sha("other/repo")
