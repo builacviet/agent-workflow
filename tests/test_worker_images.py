@@ -42,7 +42,9 @@ RUNTIME = "sha256:" + "2" * 64
 PINS = {"trusted_git_image_id": TRUSTED, "agent_runtime_image_id": RUNTIME}
 
 
-@pytest.mark.parametrize("worker", ["trusted-git", "codex-runtime"])
+@pytest.mark.parametrize(
+    "worker", ["trusted-git", "agy-runtime", "codex-runtime", "gemini-runtime"]
+)
 def test_copy_import_closure_is_independent(worker, tmp_path):
     """Import every packaged module using only the exact Docker COPY closure."""
     recipe = (ROOT / f"docker/{worker}.Dockerfile").read_text()
@@ -95,7 +97,12 @@ def test_copy_import_closure_is_independent(worker, tmp_path):
         assert "npm install" not in recipe and "/usr/local/bin/node" in recipe
         assert "pytest" not in recipe and "codex" not in recipe.casefold()
     else:
-        assert "ARG CODEX_VERSION=0.161.0" in recipe
+        if worker == "codex-runtime":
+            assert "ARG CODEX_VERSION=0.161.0" in recipe
+        elif worker == "gemini-runtime":
+            assert "ARG GEMINI_CLI_VERSION=" in recipe
+        elif worker == "agy-runtime":
+            assert "agy --version" in recipe
         assert "'pytest>=8,<10' 'mcp==1.30.0'" in recipe
 
 
@@ -958,8 +965,12 @@ def test_worker_dockerfiles_install_testenv_runtime_deps(worker):
     assert len(pip_lines) == 1
     pip_line = pip_lines[0]
     for dep in (
+        "pytest>=8,<10",
+        "PyYAML>=6.0.2,<7",
+        "SQLAlchemy>=2.0,<3",
         "psycopg[binary]>=3.2,<4",
         "alembic>=1.13,<2",
         "PyJWT[crypto]>=2.10,<3",
+        "ruff==0.17.0",
     ):
         assert dep in pip_line

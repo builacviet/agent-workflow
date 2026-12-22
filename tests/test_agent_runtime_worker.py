@@ -287,3 +287,39 @@ def test_scoped_test_cli_rejects_invalid_without_subprocess(monkeypatch, payload
     assert cli._run_scoped_tests(stdin=StringIO(payload), stderr=errors) == 1
     assert errors.getvalue()
     run_mock.assert_not_called()
+
+
+def test_scoped_test_cli_runs_real_pytest_and_fails_on_missing_or_failing_target(
+    tmp_path, monkeypatch
+):
+    from agent_workflow.workers.agent_runtime.interfaces import cli
+
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    passing = tests_dir / "test_pilot_smoke.py"
+    passing.write_text("def test_ok():\n    assert 1 == 1\n", encoding="utf-8")
+    failing = tests_dir / "test_fail.py"
+    failing.write_text("def test_bad():\n    assert 1 == 2\n", encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    assert (
+        cli._run_scoped_tests(
+            stdin=StringIO('{"targets": ["tests/test_pilot_smoke.py"]}'),
+            stderr=StringIO(),
+        )
+        == 0
+    )
+    assert (
+        cli._run_scoped_tests(
+            stdin=StringIO('{"targets": ["tests/test_fail.py"]}'),
+            stderr=StringIO(),
+        )
+        == 1
+    )
+    assert (
+        cli._run_scoped_tests(
+            stdin=StringIO('{"targets": ["tests/test_missing.py"]}'),
+            stderr=StringIO(),
+        )
+        == 4
+    )

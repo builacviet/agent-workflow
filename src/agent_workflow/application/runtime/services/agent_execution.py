@@ -30,6 +30,9 @@ from agent_workflow.application.runtime.dtos import (
     RuntimeRequest,
     RuntimeSpec,
 )
+from agent_workflow.application.runtime.isolated_test import (
+    is_valid_test_target_relpath,
+)
 from agent_workflow.application.runtime.ports import (
     ICiTracking,
     IDispatchEvidence,
@@ -60,19 +63,7 @@ _CURRENT_ASSIGNMENT_DETAILS: ContextVar[CoderAssignmentOutput | None] = ContextV
 )
 
 
-def _is_valid_test_target_relpath(path: str) -> bool:
-    parts = path.split("/")
-    name = parts[-1]
-    return (
-        len(parts) >= 2
-        and parts[0] == "tests"
-        and not any(part in {"", ".", ".."} for part in parts)
-        and name.endswith(".py")
-        and (name.startswith("test_") or name.endswith("_test.py"))
-        and not any(c in path for c in "\\:*?[")
-        and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in path)
-        and not path.startswith("-")
-    )
+_is_valid_test_target_relpath = is_valid_test_target_relpath
 
 
 # Tests excluded from the credential-free, network-disabled local `--test` container

@@ -19,6 +19,7 @@ from agent_workflow.application.runtime.isolated_test import (
     VerificationStage,
     compact_traceback,
     compute_error_fingerprint,
+    is_valid_test_target_relpath,
 )
 from agent_workflow.infrastructure.review.bundle_builder import (
     compute_deterministic_checks,
@@ -84,13 +85,7 @@ def _resolve_contained_file(resolved_root: Path, rel_path: str) -> Path | None:
 
 
 def _is_valid_test_rel_path(rel_path: str) -> bool:
-    pure = PurePosixPath(rel_path)
-    if not pure.parts or pure.parts[0] != "tests":
-        return False
-    if pure.suffix != ".py":
-        return False
-    name = pure.name
-    return name.startswith("test_") or name.endswith("_test.py")
+    return is_valid_test_target_relpath(rel_path)
 
 
 def _validate_test_target(resolved_root: Path, raw_target: str) -> str | None:
