@@ -174,6 +174,22 @@ class _ScopedSubmitReview:
             ).execute(request)
 
 
+class _ScopedExpireReviewAttempt:
+    """Open a short-lived PostgreSQL session only to expire an active review attempt."""
+
+    def __init__(self, factory: PostgresFactory) -> None:
+        self._factory = factory
+
+    def expire_attempt(self, claim_token: str) -> None:
+        with self._factory.get_scoped_session() as session:
+            with SqlAlchemyUnitOfWork(session) as uow:
+                changed = PostgresReviewLeaseRepository(session).expire_attempt(
+                    claim_token, now=time()
+                )
+                if changed:
+                    uow.commit()
+
+
 @contextmanager
 def compose_review_execution(
     settings: ResolvedControllerSettings,
@@ -219,6 +235,7 @@ def compose_review_execution(
         submit_review = _ScopedSubmitReview(
             factory, require_ci=app_config.ci_gate_required
         )
+        attempt_expirer = _ScopedExpireReviewAttempt(factory)
         ci_digest_reader = SqlAlchemyCiDigestReader(factory.get_scoped_session)
         bundle_builder = LocalReviewBundleBuilder(
             scratch_root=scratch_root,
@@ -247,6 +264,7 @@ def compose_review_execution(
             claim_review=claim_review,  # type: ignore[arg-type]
             submit_review=submit_review,  # type: ignore[arg-type]
             bundle_builder=bundle_builder,
+            attempt_expirer=attempt_expirer,
             executor=executor,
             resolve_runtime_spec=resolve_reviewer_spec,
             github_publisher=github_publisher,

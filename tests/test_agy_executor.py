@@ -104,6 +104,8 @@ def test_agy_executor_code_success_with_and_without_effort(
         "auto",
         "--dangerously-skip-permissions",
         "--disable-slash-commands",
+        "--log-file",
+        "/tmp/agy.log",
         "--model",
         "gemini-3-pro",
         "--effort",
@@ -135,6 +137,8 @@ def test_agy_executor_code_success_with_and_without_effort(
         "auto",
         "--dangerously-skip-permissions",
         "--disable-slash-commands",
+        "--log-file",
+        "/tmp/agy.log",
         "--model",
         "gemini-3-flash",
     ]
@@ -324,20 +328,22 @@ def test_agy_executor_review_uses_mounted_auth_and_validates_verdict(
     )
     cmd = captured["cmd"]
     assert isinstance(cmd, list)
-    assert cmd[:10] == [
+    assert cmd[:12] == [
         "agy",
         "--print",
         expected_review_prompt,
         "--mode",
         "plan",
         "--disable-slash-commands",
+        "--log-file",
+        "/tmp/agy.log",
         "--model",
         "gemini-3-pro",
         "--output-format",
         "json",
     ]
-    assert cmd[10] == "--json-schema"
-    schema = json.loads(cmd[11])
+    assert cmd[12] == "--json-schema"
+    schema = json.loads(cmd[13])
     assert set(schema["required"]) == {
         "verdict",
         "summary",
@@ -346,7 +352,7 @@ def test_agy_executor_review_uses_mounted_auth_and_validates_verdict(
         "blocking_count",
         "reviewed_head_sha",
     }
-    assert cmd[12:] == ["--effort", "medium"]
+    assert cmd[14:] == ["--effort", "medium"]
     assert "--dangerously-skip-permissions" not in cmd
 
     kwargs = captured["kwargs"]

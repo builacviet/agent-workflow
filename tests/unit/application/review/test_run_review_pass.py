@@ -15,7 +15,13 @@ from agent_workflow.app_config import (
     GitHubSettings,
     ResolvedControllerSettings,
 )
-from agent_workflow.application.exceptions import InvalidApplicationRequestError
+from agent_workflow.application.exceptions import (
+    InvalidApplicationRequestError,
+    PersistenceUnavailableError,
+    RuntimeAdmissionError,
+    RuntimeContractError,
+    RuntimeExecutionError,
+)
 from agent_workflow.application.review.bundle import (
     DeterministicChecks,
     ReviewBundle,
@@ -879,3 +885,245 @@ def test_validate_verdict_payload_normalizes_blank_and_colliding_finding_ids():
     assert findings[0].description == "Blank id"
     assert findings[1].description == "Collides with prior"
     assert findings[3].description == "Duplicate F-DUP"
+
+
+def _claimed_use_case_with_expirer(
+    tmp_path: Path,
+    *,
+    resolve_runtime_spec: object,
+    executor: Mock,
+    attempt_expirer: Mock,
+) -> tuple[RunReviewPassUseCase, Mock]:
+    queue_item = ReviewQueueItem(
+        task_id="SH-02B-3",
+        title="Review Task",
+        repository="builacviet/agent-workflow",
+        branch="codex/sh-02b-3-tl-reviewer",
+        head_sha=HEAD_SHA,
+        requested_effort="medium",
+        review_round=1,
+    )
+    list_queue = Mock()
+    list_queue.execute.return_value = (queue_item,)
+    get_context = Mock()
+    get_context.execute.return_value = _review_context(review_round=1)
+    claim_review = Mock()
+    claim_review.execute.return_value = ClaimReviewOutput(
+        claim_token="claim-tok-1",
+        task_id="SH-02B-3",
+        reviewed_sha=HEAD_SHA,
+        review_round=1,
+        lease_expiration=9999.0,
+    )
+    bundle_builder = Mock()
+    bundle_builder.build_and_stage.return_value = _staged_bundle(
+        tmp_path, "claim-tok-1"
+    )
+    submit_review = Mock()
+    use_case = RunReviewPassUseCase(
+        list_queue=list_queue,
+        get_context=get_context,
+        claim_review=claim_review,
+        submit_review=submit_review,
+        bundle_builder=bundle_builder,
+        executor=executor,
+        resolve_runtime_spec=resolve_runtime_spec,  # type: ignore[arg-type]
+        attempt_expirer=attempt_expirer,
+    )
+    return use_case, submit_review
+
+
+@pytest.mark.parametrize(
+    "exc_cls",
+    [RuntimeAdmissionError, RuntimeContractError, RuntimeExecutionError],
+)
+@pytest.mark.parametrize("fail_stage", ["resolve_runtime_spec", "executor"])
+def test_run_review_pass_expires_attempt_on_typed_runtime_errors(
+    tmp_path: Path,
+    exc_cls: type[Exception],
+    fail_stage: str,
+) -> None:
+    expected_exc = exc_cls("synthetic runtime failure")
+    executor = Mock()
+    attempt_expirer = Mock()
+    if fail_stage == "resolve_runtime_spec":
+
+        def resolve_spec(_ctx: GetReviewContextOutput) -> RuntimeSpec:
+            raise expected_exc
+
+    else:
+        spec = RuntimeSpec("agy", "google", "gemini-4-neon-medium", "medium")
+
+        def resolve_spec(_ctx: GetReviewContextOutput) -> RuntimeSpec:
+            return spec
+
+        executor.execute.side_effect = expected_exc
+
+    use_case, submit_review = _claimed_use_case_with_expirer(
+        tmp_path,
+        resolve_runtime_spec=resolve_spec,
+        executor=executor,
+        attempt_expirer=attempt_expirer,
+    )
+
+    with pytest.raises(exc_cls) as raised:
+        use_case.execute()
+
+    assert raised.value is expected_exc
+    attempt_expirer.expire_attempt.assert_called_once_with("claim-tok-1")
+    submit_review.execute.assert_not_called()
+    if fail_stage == "resolve_runtime_spec":
+        executor.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("exc_cls", [RuntimeError, PersistenceUnavailableError])
+@pytest.mark.parametrize("fail_stage", ["resolve_runtime_spec", "executor"])
+def test_run_review_pass_does_not_expire_attempt_on_non_runtime_errors(
+    tmp_path: Path,
+    exc_cls: type[Exception],
+    fail_stage: str,
+) -> None:
+    expected_exc = exc_cls("unexpected failure")
+    executor = Mock()
+    attempt_expirer = Mock()
+    if fail_stage == "resolve_runtime_spec":
+
+        def resolve_spec(_ctx: GetReviewContextOutput) -> RuntimeSpec:
+            raise expected_exc
+
+    else:
+        spec = RuntimeSpec("agy", "google", "gemini-4-neon-medium", "medium")
+
+        def resolve_spec(_ctx: GetReviewContextOutput) -> RuntimeSpec:
+            return spec
+
+        executor.execute.side_effect = expected_exc
+
+    use_case, submit_review = _claimed_use_case_with_expirer(
+        tmp_path,
+        resolve_runtime_spec=resolve_spec,
+        executor=executor,
+        attempt_expirer=attempt_expirer,
+    )
+
+    with pytest.raises(exc_cls) as raised:
+        use_case.execute()
+
+    assert raised.value is expected_exc
+    attempt_expirer.expire_attempt.assert_not_called()
+    submit_review.execute.assert_not_called()
+
+
+def test_run_review_pass_best_effort_expire_still_raises_original_error(
+    tmp_path: Path,
+) -> None:
+    expected_exc = RuntimeExecutionError("agy failed")
+    executor = Mock()
+    executor.execute.side_effect = expected_exc
+    attempt_expirer = Mock()
+    attempt_expirer.expire_attempt.side_effect = PersistenceUnavailableError("db down")
+    spec = RuntimeSpec("agy", "google", "gemini-4-neon-medium", "medium")
+
+    use_case, _ = _claimed_use_case_with_expirer(
+        tmp_path,
+        resolve_runtime_spec=lambda _ctx: spec,
+        executor=executor,
+        attempt_expirer=attempt_expirer,
+    )
+
+    with pytest.raises(RuntimeExecutionError) as raised:
+        use_case.execute()
+
+    assert raised.value is expected_exc
+    attempt_expirer.expire_attempt.assert_called_once_with("claim-tok-1")
+
+
+def test_postgres_review_lease_repository_expire_attempt_transitions_active_claim() -> (
+    None
+):
+    from types import SimpleNamespace
+
+    from agent_workflow.domain.review.events import ReviewEventAction
+    from agent_workflow.infrastructure.database.repositories.review_lease_repository import (
+        PostgresReviewLeaseRepository,
+    )
+
+    session = Mock()
+    task_id_result = Mock()
+    task_id_result.scalar_one_or_none.return_value = "SH-04E-8"
+    task_row_result = Mock()
+    task_row_result.one_or_none.return_value = SimpleNamespace(
+        task_id="SH-04E-8",
+        current_head_sha=HEAD_SHA,
+        status=WorkflowStatus.IN_REVIEW,
+    )
+    expired_result = Mock()
+    expired_result.scalar_one_or_none.return_value = "claim-tok-1"
+    session.execute.side_effect = [task_id_result, task_row_result, expired_result]
+
+    repo = PostgresReviewLeaseRepository(session)
+    repo.record_transition = Mock()  # type: ignore[method-assign]
+
+    assert repo.expire_attempt("claim-tok-1", now=1234.5) is True
+    repo.record_transition.assert_called_once()
+    transition = repo.record_transition.call_args.args[0]
+    assert transition.task.task_id == "SH-04E-8"
+    assert transition.next_status is WorkflowStatus.READY_IN_REVIEW
+    assert transition.action is ReviewEventAction.LEASE_EXPIRED
+    assert transition.timestamp == 1234.5
+
+
+def test_postgres_review_lease_repository_expire_attempt_skips_inactive_or_non_in_review() -> (
+    None
+):
+    from types import SimpleNamespace
+
+    from agent_workflow.infrastructure.database.repositories.review_lease_repository import (
+        PostgresReviewLeaseRepository,
+    )
+
+    # Case 1: claim_token not found
+    session_missing = Mock()
+    missing_result = Mock()
+    missing_result.scalar_one_or_none.return_value = None
+    session_missing.execute.return_value = missing_result
+    repo_missing = PostgresReviewLeaseRepository(session_missing)
+    repo_missing.record_transition = Mock()  # type: ignore[method-assign]
+    assert repo_missing.expire_attempt("missing-tok", now=100.0) is False
+    repo_missing.record_transition.assert_not_called()
+
+    # Case 2: attempt already expired/submitted
+    session_inactive = Mock()
+    task_id_res = Mock()
+    task_id_res.scalar_one_or_none.return_value = "SH-04E-8"
+    task_res = Mock()
+    task_res.one_or_none.return_value = SimpleNamespace(
+        task_id="SH-04E-8",
+        current_head_sha=HEAD_SHA,
+        status=WorkflowStatus.IN_REVIEW,
+    )
+    not_active_res = Mock()
+    not_active_res.scalar_one_or_none.return_value = None
+    session_inactive.execute.side_effect = [task_id_res, task_res, not_active_res]
+    repo_inactive = PostgresReviewLeaseRepository(session_inactive)
+    repo_inactive.record_transition = Mock()  # type: ignore[method-assign]
+    assert repo_inactive.expire_attempt("claim-tok-1", now=100.0) is False
+    repo_inactive.record_transition.assert_not_called()
+
+    # Case 3: attempt ACTIVE->EXPIRED, but task is already READY_IN_REVIEW
+    session_other_status = Mock()
+    task_id_res2 = Mock()
+    task_id_res2.scalar_one_or_none.return_value = "SH-04E-8"
+    task_res2 = Mock()
+    task_res2.one_or_none.return_value = SimpleNamespace(
+        task_id="SH-04E-8",
+        current_head_sha=HEAD_SHA,
+        status=WorkflowStatus.READY_IN_REVIEW,
+    )
+    active_res2 = Mock()
+    active_res2.scalar_one_or_none.return_value = "claim-tok-1"
+    session_other_status.execute.side_effect = [task_id_res2, task_res2, active_res2]
+    repo_other = PostgresReviewLeaseRepository(session_other_status)
+    repo_other.record_transition = Mock()  # type: ignore[method-assign]
+    assert repo_other.expire_attempt("claim-tok-1", now=100.0) is True
+    repo_other.record_transition.assert_not_called()

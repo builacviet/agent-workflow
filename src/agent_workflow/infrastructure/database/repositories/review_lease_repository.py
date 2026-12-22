@@ -11,6 +11,7 @@ from agent_workflow.application.review.dtos import (
     ClaimedReviewTask,
     ReviewLeaseTransition,
 )
+from agent_workflow.domain.review.events import ReviewEventAction
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.infrastructure.database.models import ReviewAttempt, Task, TaskEvent
 
@@ -45,6 +46,44 @@ class PostgresReviewLeaseRepository:
             .where(ReviewAttempt.token == token)
             .values(status="EXPIRED")
         )
+
+    def expire_attempt(self, claim_token: str, *, now: float) -> bool:
+        """Expire one ACTIVE attempt by token and return its IN_REVIEW task to READY_IN_REVIEW."""
+        task_id = self._session.execute(
+            select(ReviewAttempt.task_id).where(ReviewAttempt.token == claim_token)
+        ).scalar_one_or_none()
+        if task_id is None:
+            return False
+        task = self._session.execute(
+            select(Task.task_id, Task.current_head_sha, Task.status)
+            .where(Task.task_id == task_id)
+            .with_for_update()
+        ).one_or_none()
+        expired_token = self._session.execute(
+            update(ReviewAttempt)
+            .where(
+                ReviewAttempt.token == claim_token,
+                ReviewAttempt.status == "ACTIVE",
+            )
+            .values(status="EXPIRED")
+            .returning(ReviewAttempt.token)
+        ).scalar_one_or_none()
+        if expired_token is None:
+            return False
+        if task is not None and task.status == WorkflowStatus.IN_REVIEW:
+            self.record_transition(
+                ReviewLeaseTransition(
+                    task=ClaimedReviewTask(
+                        task.task_id,
+                        task.current_head_sha,
+                        WorkflowStatus.IN_REVIEW,
+                    ),
+                    next_status=WorkflowStatus.READY_IN_REVIEW,
+                    action=ReviewEventAction.LEASE_EXPIRED,
+                    timestamp=now,
+                )
+            )
+        return True
 
     def record_transition(self, transition: ReviewLeaseTransition) -> None:
         task = transition.task

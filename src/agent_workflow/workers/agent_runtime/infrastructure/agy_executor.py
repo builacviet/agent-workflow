@@ -174,6 +174,8 @@ class AgyCliExecutor:
                 "auto",
                 "--dangerously-skip-permissions",
                 "--disable-slash-commands",
+                "--log-file",
+                "/tmp/agy.log",
                 "--model",
                 request.spec.model,
             ]
@@ -277,6 +279,8 @@ class AgyCliExecutor:
                 "--mode",
                 "plan",
                 "--disable-slash-commands",
+                "--log-file",
+                "/tmp/agy.log",
                 "--model",
                 request.spec.model,
                 "--output-format",
