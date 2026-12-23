@@ -32,7 +32,14 @@ from agent_workflow.infrastructure.runtime.worker_config import (
     safe_path,
 )
 
-GENERATED = {".pytest_cache", ".ruff_cache", "__pycache__"}
+GENERATED = {
+    ".pytest_cache",
+    ".ruff_cache",
+    "__pycache__",
+    "node_modules",
+    "dist",
+    ".vite",
+}
 MAX_SNAPSHOT_FILES = 10_000
 MAX_SNAPSHOT_FILE_BYTES = 16 * 1024 * 1024
 MAX_SNAPSHOT_TOTAL_BYTES = 64 * 1024 * 1024

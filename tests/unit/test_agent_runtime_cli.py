@@ -4,6 +4,8 @@ import time
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
+
 from agent_workflow.application.exceptions import RuntimeExecutionError
 from agent_workflow.contracts.agent_runtime import (
     WIRE_VERSION,
@@ -136,6 +138,44 @@ def test_ruff_cache_ignored_in_repository_and_workspace(tmp_path: Path):
     ruff_cache.mkdir()
     (ruff_cache / "CACHEDIR.TAG").write_text("tag\n", encoding="utf-8")
     assert workspace.source_digest(tmp_path) == digest_without_cache
+
+
+def test_frontend_build_artifacts_ignored_but_external_symlinks_rejected(
+    tmp_path: Path,
+):
+    from agent_workflow.application.exceptions import RuntimeContractError
+    from agent_workflow.infrastructure.runtime import workspace
+
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "main.tsx").write_text("export const x = 1;\n", encoding="utf-8")
+    baseline_digest = workspace.source_digest(tmp_path)
+
+    for artifact_dir in ("node_modules", "dist", ".vite"):
+        assert artifact_dir in workspace.GENERATED
+
+    # Simulate node_modules/.bin/* symlinks, dist/, and .vite/ build outputs
+    bin_dir = tmp_path / "node_modules" / ".bin"
+    bin_dir.mkdir(parents=True)
+    target_js = tmp_path / "node_modules" / "vite" / "bin" / "vite.js"
+    target_js.parent.mkdir(parents=True)
+    target_js.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+    (bin_dir / "vite").symlink_to(target_js)
+
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir()
+    (dist_dir / "index.html").write_text("<html></html>\n", encoding="utf-8")
+
+    vite_dir = tmp_path / ".vite"
+    vite_dir.mkdir()
+    (vite_dir / "deps.json").write_text("{}\n", encoding="utf-8")
+
+    assert workspace.source_digest(tmp_path) == baseline_digest
+
+    # Symlink outside ignored artifact directories must still fail closed
+    (src_dir / "unsafe_link.ts").symlink_to(src_dir / "main.tsx")
+    with pytest.raises(RuntimeContractError, match="unsafe source file"):
+        workspace.source_digest(tmp_path)
 
 
 def _sample_request(

@@ -291,3 +291,114 @@ def test_disposable_live_transactions():
         finally:
             with factory.transaction() as conn:
                 conn.execute(text(f"DROP TABLE IF EXISTS {table}"))
+
+
+def test_open_retries_transient_db_error_with_exponential_backoff(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    attempts = 0
+    engines = []
+    sleeps: list[float] = []
+
+    def make_engine(*_args, **_kwargs):
+        nonlocal attempts
+        attempts += 1
+        engine = create_engine("sqlite://")
+        dispose_mock = MagicMock()
+        monkeypatch.setattr(engine, "dispose", dispose_mock)
+        if attempts < 3:
+            connect_mock = MagicMock(
+                side_effect=OperationalError(
+                    "SELECT 1", {}, OSError("connection refused")
+                )
+            )
+            monkeypatch.setattr(engine, "connect", connect_mock)
+        else:
+            connect_mock = MagicMock()
+            connection = connect_mock.return_value.__enter__.return_value
+            connection.execute.return_value.scalars.return_value.all.return_value = [
+                session_factory.EXPECTED_REVISION
+            ]
+            monkeypatch.setattr(engine, "connect", connect_mock)
+        engines.append(engine)
+        return engine
+
+    monkeypatch.setattr(session_factory, "create_engine", make_engine)
+
+    factory = PostgresFactory.open(
+        AppConfig(pg_runtime_dsn=DSN),
+        base_delay=0.5,
+        max_delay=8.0,
+        sleep=sleeps.append,
+        jitter=lambda d: d * 0.1,
+    )
+    try:
+        assert attempts == 3
+        assert sleeps == [pytest.approx(0.55), pytest.approx(1.1)]
+        assert engines[0].dispose.call_count == 1
+        assert engines[1].dispose.call_count == 1
+        assert engines[2].dispose.call_count == 0
+    finally:
+        factory.close()
+
+
+def test_open_fails_closed_after_max_retry_attempts(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    attempts = 0
+    sleeps: list[float] = []
+
+    def make_engine(*_args, **_kwargs):
+        nonlocal attempts
+        attempts += 1
+        engine = create_engine("sqlite://")
+        monkeypatch.setattr(
+            engine,
+            "connect",
+            MagicMock(side_effect=OperationalError("SELECT 1", {}, OSError(DSN))),
+        )
+        monkeypatch.setattr(engine, "dispose", MagicMock())
+        return engine
+
+    monkeypatch.setattr(session_factory, "create_engine", make_engine)
+
+    with pytest.raises(PostgresUnavailableError) as exc:
+        PostgresFactory.open(
+            AppConfig(pg_runtime_dsn=DSN),
+            max_attempts=5,
+            base_delay=0.5,
+            max_delay=8.0,
+            sleep=sleeps.append,
+            jitter=lambda _d: 0.0,
+        )
+    assert "secret" not in str(exc.value)
+    assert attempts == 5
+    assert sleeps == [0.5, 1.0, 2.0, 4.0]
+
+
+def test_open_wrong_schema_revision_fails_closed_without_retry(
+    monkeypatch, fake_engine
+):
+    sleeps: list[float] = []
+    connection = fake_engine.connect.return_value.__enter__.return_value
+    connection.execute.return_value.scalars.return_value.all.return_value = [
+        "wrong_rev"
+    ]
+    create_mock = MagicMock(return_value=fake_engine)
+    monkeypatch.setattr(session_factory, "create_engine", create_mock)
+
+    with pytest.raises(PostgresUnavailableError):
+        PostgresFactory.open(
+            AppConfig(pg_runtime_dsn=DSN),
+            sleep=sleeps.append,
+        )
+    assert create_mock.call_count == 1
+    assert sleeps == []
+    fake_engine.dispose.assert_called_once()
+
+
+def test_open_rejects_invalid_retry_bounds():
+    with pytest.raises(ValueError, match="max_attempts"):
+        PostgresFactory.open(AppConfig(pg_runtime_dsn=DSN), max_attempts=0)
+    with pytest.raises(ValueError, match="non-negative"):
+        PostgresFactory.open(AppConfig(pg_runtime_dsn=DSN), base_delay=-0.1)

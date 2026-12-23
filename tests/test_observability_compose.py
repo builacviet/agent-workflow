@@ -83,8 +83,14 @@ def test_loki_and_prometheus_configs_parse_with_retention() -> None:
     assert loki["compactor"]["delete_request_store"] == "filesystem"
 
     prom = _load_yaml(OBS_DIR / "prometheus.yml")
-    jobs = {cfg["job_name"] for cfg in prom["scrape_configs"]}
-    assert {"prometheus", "loki", "alloy"} <= jobs
+    jobs = {cfg["job_name"]: cfg for cfg in prom["scrape_configs"]}
+    assert {"prometheus", "loki", "alloy", "webhook", "mcp", "admin-api"} <= set(jobs)
+    assert jobs["webhook"]["metrics_path"] == "/healthz"
+    assert jobs["webhook"]["static_configs"] == [{"targets": ["webhook:8081"]}]
+    assert jobs["mcp"]["metrics_path"] == "/healthz"
+    assert jobs["mcp"]["static_configs"] == [{"targets": ["mcp:8000"]}]
+    assert jobs["admin-api"]["metrics_path"] == "/healthz"
+    assert jobs["admin-api"]["static_configs"] == [{"targets": ["admin-api:8082"]}]
 
 
 def test_alloy_config_collects_controller_jsonl_and_docker_logs() -> None:
@@ -135,6 +141,12 @@ def test_grafana_provisioning_and_dashboard_valid() -> None:
     assert any(panel["datasource"]["uid"] == "loki" for panel in panels), (
         "Dashboard must include Loki log panels"
     )
+    health_panel = next(
+        panel for panel in panels if panel["title"] == "Observability Targets Health"
+    )
+    health_expr = health_panel["targets"][0]["expr"]
+    for svc in ("prometheus", "loki", "alloy", "webhook", "mcp", "admin-api"):
+        assert svc in health_expr
 
 
 def test_observability_guide_present_and_accurate() -> None:

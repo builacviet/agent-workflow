@@ -14,3 +14,18 @@ scrape_configs:
   - job_name: alloy
     static_configs:
       - targets: ["alloy:12345"]
+
+  - job_name: webhook
+    metrics_path: /healthz
+    static_configs:
+      - targets: ["webhook:8081"]
+
+  - job_name: mcp
+    metrics_path: /healthz
+    static_configs:
+      - targets: ["mcp:8000"]
+
+  - job_name: admin-api
+    metrics_path: /healthz
+    static_configs:
+      - targets: ["admin-api:8082"]
