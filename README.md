@@ -14,7 +14,7 @@ Agent Workflow is an approval-gated AI software-development workflow engine. Its
 - Python 3.11+ package `agent_workflow`, organized around Domain, Application, Infrastructure, Composition and Interfaces.
 - PostgreSQL-only persistence, SQLAlchemy and Alembic. SQLite and old source namespaces are retired.
 - MCP and CLI interfaces, typed Controller YAML/AppConfig, mode-specific dependency wiring, GitHub CI reconciliation and webhook handling.
-- Worker runtime adapter contracts and built-in Codex adapter; trusted Git Prepare/Publish separated from isolated Code/Test. Preserve credential and workflow DB boundaries.
+- Worker runtime adapter contracts for Codex, Gemini CLI and agy; trusted Git Prepare/Publish stays separated from isolated Code/Test. Preserve credential and workflow DB boundaries.
 - Further provider/role/phase expansion and remaining product gates are target work. Consult the approved backlog and current source rather than treating old ADRs as implemented features.
 
 [Architecture](docs/architecture.md) is the current source/target map. [Worker runtime contract](docs/architecture/worker-runtime-plugins.md) and [V1 scope](docs/v1-scope-and-gates.md) are detailed references. Actual production activation and real external E2E are not established by these documents.
@@ -34,7 +34,8 @@ Use the task-approved isolated worktree and environment. Python extras are `mcp`
 | Controller and runtime configuration | [Controller guide](docs/guides/controller-configuration.md), [runtime inventory](.runtime/README.md) |
 | MCP / integration | [Tech Lead integrations](docs/guides/mcp-techlead-integrations.md), [Auth0 reference](docs/auth0-oauth.md) (POC context; verify current applicability) |
 | Recovery / Owner-local E2E | [Dispatch recovery](docs/guides/dispatch-recovery.md), [worker runtime verification](docs/guides/worker-runtime-e2e.md) |
+| Observability | [Local Grafana, Loki, Alloy and Prometheus guide](docs/guides/observability.md) |
 
-Canonical entrypoints: `agent_workflow.interfaces.cli.admin`, `agent_workflow.interfaces.cli.controller`, `agent_workflow.interfaces.mcp.server`, and `agent_workflow.interfaces.webhook.server`. Admin operations require approved disposable PostgreSQL and separately applied migrations; no implicit schema creation or SQLite fallback. Do not run seed/reset or activate services, public tunnels, shared databases or real external effects without applicable Owner authorization. Root Compose still contains obsolete SQLite settings; it is not a verified PostgreSQL deployment. See the architecture and runtime guides for current boundaries.
+Canonical entrypoints: `agent_workflow.interfaces.cli.admin`, `agent_workflow.interfaces.cli.controller`, `agent_workflow.interfaces.mcp.server`, and `agent_workflow.interfaces.webhook.server`. Admin operations require approved disposable PostgreSQL and separately applied migrations; no implicit schema creation or SQLite fallback. Do not run seed/reset or activate services, public tunnels, shared databases or real external effects without applicable Owner authorization. Root Compose defines the PostgreSQL 16, MCP and webhook stack; its existence is not evidence of verified production deployment. See the architecture and runtime guides for current boundaries.
 
 Historical POC, migration and completed task evidence remains in Git history; synthetic TASK-001 references are fixtures, not live tasks. The README describes the project, not execution permission or current task status.

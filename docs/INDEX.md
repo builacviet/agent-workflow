@@ -35,6 +35,7 @@ Status is expressed by each section. Reference documents that mix current and ol
 | [`docs/guides/dispatch-recovery.md`](guides/dispatch-recovery.md) | Uncertain dispatch recovery and historical evidence | Recovery; verify current source |
 | [`docs/guides/mcp-techlead-integrations.md`](guides/mcp-techlead-integrations.md) | Tech Lead integration and identity guidance | Connector setup/troubleshooting |
 | [`docs/guides/postgres-alembic.md`](guides/postgres-alembic.md) | Migration boundary and historical design | Approved schema/migration work |
+| [`docs/guides/observability.md`](guides/observability.md) | Opt-in local Grafana, Loki, Alloy and Prometheus stack, dashboard and example queries | Observability setup or log/metric exploration |
 | [`docs/guides/postgres-connection.md`](guides/postgres-connection.md) | Current R2 PostgreSQL connection boundary | Connection/Session work |
 | [`docs/guides/postgres-development.md`](guides/postgres-development.md) | Disposable PG16 development environment | Approved local DB tests |
 | [`docs/guides/worker-runtime-e2e.md`](guides/worker-runtime-e2e.md) | Owner-local runtime verification | Explicit E2E acceptance |
