@@ -1,0 +1,110 @@
+"""Layer: Infrastructure
+Responsibility: Read and validate persisted dynamic agent and role routing configuration.
+Dependencies: Application dynamic config domain models, ORM models, and SQLAlchemy Session.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from agent_workflow.application.exceptions import CorruptedPersistenceDataError
+from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.domain.runtime.dynamic_config import (
+    AgentConfig,
+    RoleRoutingConfig,
+    validate_agent_config,
+    validate_role_routing,
+)
+from agent_workflow.infrastructure.database.models import (
+    AgentConfigRow,
+    RoleRoutingRow,
+)
+
+
+def decode_agent_row(row: AgentConfigRow) -> AgentConfig:
+    """Decode and validate a persisted AgentConfigRow, failing closed on corruption."""
+    try:
+        raw_allowed = json.loads(row.allowed_models)
+        if not isinstance(raw_allowed, list):
+            raise TypeError
+        return validate_agent_config(
+            agent_id=row.agent_id,
+            runtime=row.runtime,
+            provider=row.provider,
+            default_model=row.default_model,
+            default_effort=row.default_effort,
+            allowed_models=raw_allowed,
+            enabled=bool(row.enabled),
+            updated_at=float(row.updated_at),
+        )
+    except (TypeError, ValueError, RecursionError, BusinessRuleError):
+        raise CorruptedPersistenceDataError(
+            f"invalid persisted agent config: {row.agent_id!r}"
+        ) from None
+
+
+def decode_role_routing_row(row: RoleRoutingRow) -> RoleRoutingConfig:
+    """Decode and validate a persisted RoleRoutingRow, failing closed on corruption."""
+    try:
+        return validate_role_routing(
+            role=row.role,
+            phase=row.phase,
+            default_agent=row.default_agent,
+            updated_at=float(row.updated_at),
+        )
+    except (TypeError, ValueError, BusinessRuleError):
+        raise CorruptedPersistenceDataError(
+            f"invalid persisted role routing: {row.role!r}.{row.phase!r}"
+        ) from None
+
+
+class PostgresDynamicConfigReader:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def list_agents(self) -> tuple[AgentConfig, ...]:
+        rows = (
+            self._session.execute(
+                select(AgentConfigRow).order_by(AgentConfigRow.agent_id.asc())
+            )
+            .scalars()
+            .all()
+        )
+        return tuple(decode_agent_row(row) for row in rows)
+
+    def get_agent(self, agent_id: str) -> AgentConfig | None:
+        row = self._session.get(AgentConfigRow, agent_id)
+        return decode_agent_row(row) if row is not None else None
+
+    def get_agents_by_ids(self, agent_ids: Sequence[str]) -> dict[str, AgentConfig]:
+        unique_ids = tuple(dict.fromkeys(agent_ids))
+        if not unique_ids:
+            return {}
+        rows = (
+            self._session.execute(
+                select(AgentConfigRow).where(AgentConfigRow.agent_id.in_(unique_ids))
+            )
+            .scalars()
+            .all()
+        )
+        return {row.agent_id: decode_agent_row(row) for row in rows}
+
+    def list_role_routing(self) -> tuple[RoleRoutingConfig, ...]:
+        rows = (
+            self._session.execute(
+                select(RoleRoutingRow).order_by(
+                    RoleRoutingRow.role.asc(), RoleRoutingRow.phase.asc()
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return tuple(decode_role_routing_row(row) for row in rows)
+
+    def get_role_routing(self, role: str, phase: str) -> RoleRoutingConfig | None:
+        row = self._session.get(RoleRoutingRow, (role, phase))
+        return decode_role_routing_row(row) if row is not None else None

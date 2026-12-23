@@ -88,6 +88,11 @@ def forbidden(*args, **kwargs):
 @pytest.fixture
 def offline_factory(monkeypatch):
     monkeypatch.setattr(PostgresFactory, "assert_schema_ready", lambda _: None)
+    monkeypatch.setattr(
+        dispatch_deps,
+        "load_effective_agents_and_roles",
+        lambda _factory, cfg: (cfg.agents, cfg.roles),
+    )
     engine = create_engine("postgresql+psycopg://", creator=forbidden)
     monkeypatch.setattr(engine, "dispose", Mock(wraps=engine.dispose))
     return PostgresFactory(engine)
@@ -455,7 +460,15 @@ def test_single_factory_lazy_worker_and_terminal_order(
     monkeypatch.setattr(AppConfig, "from_env", forbidden)
     monkeypatch.setenv("WFC_SANDBOX_STATE_DIR", "relative-ambient")
 
-    def compose(cfg, dispatch, leadership, leadership_guard, *, app_config):
+    def compose(
+        cfg,
+        dispatch,
+        leadership,
+        leadership_guard,
+        *,
+        app_config,
+        allowed_agents_provider=None,
+    ):
         assert app_config is app
         assert dispatch is deps.dispatch and leadership is deps.leadership
         assert cfg == worker_settings(config)

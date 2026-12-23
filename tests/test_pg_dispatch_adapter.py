@@ -813,10 +813,23 @@ def test_controller_entrypoint_fake_worker_pg_lifecycle(
             )
         return use_case
 
-    def compose_worker(config, dispatch, leadership, leadership_guard, *, app_config):
+    def compose_worker(
+        config,
+        dispatch,
+        leadership,
+        leadership_guard,
+        *,
+        app_config,
+        allowed_agents_provider=None,
+    ):
         assert app_config is app
         adapters = original_compose(
-            config, dispatch, leadership, leadership_guard, app_config=app_config
+            config,
+            dispatch,
+            leadership,
+            leadership_guard,
+            app_config=app_config,
+            allowed_agents_provider=allowed_agents_provider,
         )
         assert adapters.engine.sandbox._fence_dir == app.sandbox_state_dir
         assert dispatch is assembled[0]._dispatch

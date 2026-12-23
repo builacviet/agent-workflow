@@ -9,6 +9,9 @@ import time
 from collections.abc import Callable
 
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
+from agent_workflow.application.runtime.dynamic_config_ports import (
+    IDynamicConfigReader,
+)
 from agent_workflow.application.shared.unit_of_work import IUnitOfWork
 from agent_workflow.application.task.backlog_dtos import (
     UNSET,
@@ -19,6 +22,7 @@ from agent_workflow.application.task.backlog_dtos import (
 from agent_workflow.application.task.backlog_ports import ITaskBacklogRepository
 from agent_workflow.application.task.use_cases.create_task import (
     resolve_authorized_status,
+    validate_task_phase_assignments_against_db,
 )
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import WorkflowStatus
@@ -45,10 +49,12 @@ class UpdateTaskUseCase:
         repository: ITaskBacklogRepository,
         *,
         clock: Callable[[], float] = time.time,
+        agent_config_reader: IDynamicConfigReader | None = None,
     ) -> None:
         self._uow = uow
         self._repository = repository
         self._clock = clock
+        self._agent_config_reader = agent_config_reader
 
     def execute(self, request: UpdateTaskInput) -> TaskSummary:
         if type(request) is not UpdateTaskInput:
@@ -149,6 +155,10 @@ class UpdateTaskUseCase:
             else:
                 phase_assignments = validate_phase_assignments(
                     request.phase_assignments
+                )
+            if request.phase_assignments is not UNSET or request.authorize:
+                validate_task_phase_assignments_against_db(
+                    phase_assignments, self._agent_config_reader
                 )
 
             referenced_ids: list[str] = []

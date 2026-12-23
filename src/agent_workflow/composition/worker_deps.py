@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 from agent_workflow.app_config import AppConfig, WorkerSettings
 from agent_workflow.application.runtime.ports import RuntimeAdapters
+from agent_workflow.infrastructure.config.controller_settings import AgentSettings
 from agent_workflow.infrastructure.database.repositories.dispatch_ledger import (
     PostgresDispatchLedger,
 )
@@ -28,6 +29,8 @@ def create_runtime_adapters(
     leadership_guard: Callable[[], None],
     *,
     app_config: AppConfig,
+    allowed_agents: tuple[AgentSettings, ...] | None = None,
+    allowed_agents_provider: Callable[[], tuple[AgentSettings, ...]] | None = None,
 ) -> RuntimeAdapters:
     """Borrow the Controller's adapters and its raising guard for this claim.
 
@@ -75,7 +78,10 @@ def create_runtime_adapters(
             sandbox=sandbox,
             dispatch=dispatch,
             leadership_guard=guard,
-            allowed_agents=app_config.agents,
+            allowed_agents=(
+                allowed_agents if allowed_agents is not None else app_config.agents
+            ),
+            allowed_agents_provider=allowed_agents_provider,
             credentials=app_config.credentials,
         ),
         workspace=RuntimeWorkspace(config),

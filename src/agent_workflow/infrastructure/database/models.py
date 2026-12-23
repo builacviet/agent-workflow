@@ -2,6 +2,7 @@
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Float,
     ForeignKey,
@@ -293,3 +294,52 @@ class AgentExecutionEvidence(Base):
     tested_digest: Mapped[str | None] = mapped_column(Text)
     published_head_sha: Mapped[str | None] = mapped_column(Text)
     recorded_at: Mapped[float] = mapped_column(Float(precision=53), nullable=False)
+
+
+class AgentConfigRow(Base):
+    __tablename__ = "agents"
+    __table_args__ = (
+        CheckConstraint("length(trim(agent_id)) > 0", name="agents_agent_id_nonempty"),
+        CheckConstraint("length(trim(runtime)) > 0", name="agents_runtime_nonempty"),
+        CheckConstraint("length(trim(provider)) > 0", name="agents_provider_nonempty"),
+        CheckConstraint(
+            "length(trim(default_model)) > 0", name="agents_default_model_nonempty"
+        ),
+        CheckConstraint(
+            "default_effort IS NULL OR length(trim(default_effort)) > 0",
+            name="agents_default_effort_nonempty",
+        ),
+        CheckConstraint(
+            "length(trim(allowed_models)) > 0", name="agents_allowed_models_nonempty"
+        ),
+    )
+
+    agent_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    runtime: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    default_model: Mapped[str] = mapped_column(Text, nullable=False)
+    default_effort: Mapped[str | None] = mapped_column(Text)
+    allowed_models: Mapped[str] = mapped_column(Text, nullable=False)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true")
+    )
+    updated_at: Mapped[float] = mapped_column(Float(precision=53), nullable=False)
+
+
+class RoleRoutingRow(Base):
+    __tablename__ = "role_routing"
+    __table_args__ = (
+        CheckConstraint("length(trim(role)) > 0", name="role_routing_role_nonempty"),
+        CheckConstraint("length(trim(phase)) > 0", name="role_routing_phase_nonempty"),
+        CheckConstraint(
+            "length(trim(default_agent)) > 0",
+            name="role_routing_default_agent_nonempty",
+        ),
+    )
+
+    role: Mapped[str] = mapped_column(Text, primary_key=True)
+    phase: Mapped[str] = mapped_column(Text, primary_key=True)
+    default_agent: Mapped[str] = mapped_column(
+        ForeignKey("agents.agent_id"), nullable=False
+    )
+    updated_at: Mapped[float] = mapped_column(Float(precision=53), nullable=False)
