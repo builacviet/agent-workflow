@@ -10,6 +10,9 @@ from collections.abc import Sequence
 from hashlib import sha256
 
 from agent_workflow.application.exceptions import RuntimeExecutionError
+from agent_workflow.application.runtime.isolated_test import (
+    is_valid_test_target_relpath,
+)
 from agent_workflow.observability.redaction import redact_secrets
 
 MAX_LOCAL_TEST_RETRIES = 2
@@ -29,6 +32,10 @@ _PREFIXED_KV_SECRET_RE = re.compile(
 )
 _PYTEST_DURATION_RE = re.compile(r"\bin\s+\d+(?:\.\d+)?s\b")
 _HEX_ADDR_RE = re.compile(r"\b0x[0-9a-fA-F]+\b")
+_FAILED_NODE_RE = re.compile(
+    r"(?m)(?:^|\s)(?:FAILED|ERROR)\s+(?P<path>tests/[^\s:]+\.py)(?:::|\s|$)"
+)
+_TRACEBACK_TEST_RE = re.compile(r"(?m)(?:^|\s)(?P<path>tests/[^\s:]+\.py):\d+:")
 
 
 def is_retryable_test_failure(exc: BaseException) -> bool:
@@ -82,6 +89,34 @@ def test_failure_fingerprint(returncode: int, summary: str) -> str:
     normalized = " ".join(normalized.split())
     payload = f"{returncode}:{normalized}".encode("utf-8", errors="replace")
     return sha256(payload).hexdigest()
+
+
+def extract_failed_test_paths(
+    exc: BaseException,
+    *,
+    summary: str | None = None,
+) -> tuple[str, ...]:
+    """Extract valid failing test file paths from pytest failure output."""
+    candidates: list[str] = []
+    for attr in ("container_output_excerpt", "container_stderr_tail"):
+        val = getattr(exc, attr, None)
+        if isinstance(val, str) and val:
+            candidates.append(val)
+    if isinstance(summary, str) and summary:
+        candidates.append(summary)
+    exc_text = str(exc)
+    if exc_text:
+        candidates.append(exc_text)
+
+    found: set[str] = set()
+    for text in candidates:
+        cleaned = _CONTROL_CHARS_KEEP_NEWLINES_RE.sub("", text)
+        for pattern in (_FAILED_NODE_RE, _TRACEBACK_TEST_RE):
+            for match in pattern.finditer(cleaned):
+                rel_path = match.group("path").strip()
+                if is_valid_test_target_relpath(rel_path):
+                    found.add(rel_path)
+    return tuple(sorted(found))
 
 
 def build_test_retry_prompt(

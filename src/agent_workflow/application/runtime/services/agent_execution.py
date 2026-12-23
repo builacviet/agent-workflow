@@ -3,6 +3,7 @@ Responsibility: Coordinate claim-scoped agent execution, evidence and terminal c
 Dependencies: Runtime operation ports, typed assignments, handoff and dispatch budget.
 """
 
+import ast
 import json
 import logging
 import time
@@ -10,7 +11,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from agent_workflow.application.ci.use_cases.request_ci_repair import (
     MAX_CI_REPAIR_ROUNDS,
@@ -62,6 +63,7 @@ from agent_workflow.application.runtime.prompts import (
 from agent_workflow.application.runtime.services.test_retry import (
     MAX_LOCAL_TEST_RETRIES,
     build_test_retry_prompt,
+    extract_failed_test_paths,
     is_retryable_test_failure,
     sanitize_test_failure_summary,
     test_failure_fingerprint,
@@ -127,68 +129,210 @@ def _is_safe_regular_file(source_dir: Path, source_root: Path, rel_path: str) ->
     )
 
 
+_FALLBACK_TEST_TARGET = "tests/test_architecture_boundary.py"
+_MAX_SCOPED_TEST_TARGETS = 50
+_MAX_TEST_SCAN_FILES = 5000
+_MAX_TEST_SCAN_BYTES = 512 * 1024
+
+
+def _normalize_candidate_relpath(raw_path: object) -> str | None:
+    if not isinstance(raw_path, str):
+        return None
+    path = raw_path.rstrip("/")
+    if not path or path.startswith("-"):
+        return None
+    if any(c in path for c in "\\:*?[") or any(
+        ord(c) < 32 or 127 <= ord(c) <= 159 for c in path
+    ):
+        return None
+    parts = path.split("/")
+    if parts[0] != "tests" or any(part in {"", ".", ".."} for part in parts):
+        return None
+    return path
+
+
+def _add_if_valid_test_target(
+    targets: set[str],
+    source_dir: Path | None,
+    source_root: Path | None,
+    path: str,
+) -> None:
+    if not _is_valid_test_target_relpath(path):
+        return
+    if source_dir is not None and source_root is not None:
+        if not _is_safe_regular_file(source_dir, source_root, path):
+            return
+    if not _is_excluded_container_test(path):
+        targets.add(path)
+
+
+def _iter_safe_tests_under_dir(
+    source_dir: Path,
+    source_root: Path,
+    rel_parts: Sequence[str],
+) -> Iterator[str]:
+    candidate_dir = source_dir.joinpath(*rel_parts)
+    if (
+        not candidate_dir.is_dir()
+        or candidate_dir.is_symlink()
+        or not candidate_dir.resolve().is_relative_to(source_root)
+    ):
+        return
+    scanned = 0
+    for file_path in candidate_dir.rglob("*.py"):
+        if scanned >= _MAX_TEST_SCAN_FILES:
+            break
+        if file_path.is_symlink() or not file_path.is_file():
+            continue
+        scanned += 1
+        resolved = file_path.resolve()
+        if not resolved.is_relative_to(source_root):
+            continue
+        rel = resolved.relative_to(source_root).as_posix()
+        if (
+            _is_valid_test_target_relpath(rel)
+            and not _is_excluded_container_test(rel)
+            and _is_safe_regular_file(source_dir, source_root, rel)
+        ):
+            yield rel
+
+
+def _extract_imported_modules(file_path: Path) -> set[str]:
+    try:
+        if file_path.stat().st_size > _MAX_TEST_SCAN_BYTES:
+            return set()
+        source_text = file_path.read_text(encoding="utf-8", errors="replace")
+        tree = ast.parse(source_text)
+    except (OSError, SyntaxError):
+        return set()
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add(alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            imported.add(node.module)
+            for alias in node.names:
+                if alias.name != "*":
+                    imported.add(f"{node.module}.{alias.name}")
+    return imported
+
+
+def _map_changed_sources_to_tests(
+    source_dir: Path,
+    source_root: Path,
+    changed_paths: Sequence[str],
+) -> set[str]:
+    stems: set[str] = set()
+    target_modules: set[str] = set()
+    for raw_path in changed_paths:
+        if not isinstance(raw_path, str) or not raw_path.endswith(".py"):
+            continue
+        pure = PurePosixPath(raw_path)
+        if pure.parts and pure.parts[0] == "tests":
+            continue
+        if pure.stem != "__init__" and len(pure.stem) >= 3:
+            stems.add(pure.stem.casefold())
+        if raw_path.startswith("src/"):
+            mod = raw_path[4:-3].replace("/", ".")
+            if mod.endswith(".__init__"):
+                mod = mod[:-9]
+            if mod:
+                target_modules.add(mod)
+
+    if not stems and not target_modules:
+        return set()
+
+    mapped: set[str] = set()
+    for test_rel in _iter_safe_tests_under_dir(source_dir, source_root, ("tests",)):
+        filename_lower = PurePosixPath(test_rel).name.casefold()
+        if stems and any(stem in filename_lower for stem in stems):
+            mapped.add(test_rel)
+            continue
+        if target_modules:
+            imported = _extract_imported_modules(source_dir / test_rel)
+            if any(
+                mod == target_mod or mod.startswith(target_mod + ".")
+                for mod in imported
+                for target_mod in target_modules
+            ):
+                mapped.add(test_rel)
+    return mapped
+
+
+def _compute_changed_paths(
+    initial_snapshot: dict[str, bytes] | None,
+    source: object,
+) -> tuple[str, ...]:
+    if initial_snapshot is None:
+        return ()
+    current_snapshot = snapshot_workspace_files(source)
+    if current_snapshot is None:
+        return ()
+    return tuple(
+        sorted(
+            rel_path
+            for rel_path, content in current_snapshot.items()
+            if initial_snapshot.get(rel_path) != content
+        )
+    )
+
+
 def _select_scoped_test_targets(
     source: object,
     write_paths: Sequence[str],
     context_paths: Sequence[str],
     mapped_test_paths: Sequence[str],
+    *,
+    changed_paths: Sequence[str] = (),
+    failed_test_paths: Sequence[str] = (),
 ) -> tuple[str, ...]:
     targets: set[str] = set()
     source_dir = source if isinstance(source, Path) and source.is_dir() else None
     source_root = source_dir.resolve() if source_dir is not None else None
 
-    for raw_path in (*write_paths, *context_paths, *mapped_test_paths):
-        if not isinstance(raw_path, str):
-            continue
-        path = raw_path.rstrip("/")
-        if not path or path.startswith("-"):
-            continue
-        if any(c in path for c in "\\:*?[") or any(
-            ord(c) < 32 or 127 <= ord(c) <= 159 for c in path
-        ):
-            continue
-        parts = path.split("/")
-        if parts[0] != "tests" or any(part in {"", ".", ".."} for part in parts):
-            continue
+    if failed_test_paths:
+        for raw_path in (*failed_test_paths, *changed_paths):
+            path = _normalize_candidate_relpath(raw_path)
+            if path is not None:
+                _add_if_valid_test_target(targets, source_dir, source_root, path)
+        if targets:
+            return tuple(sorted(targets)[:_MAX_SCOPED_TEST_TARGETS])
 
-        if _is_valid_test_target_relpath(path):
-            if source_dir is not None and source_root is not None:
-                if not _is_safe_regular_file(source_dir, source_root, path):
-                    continue
-            if not _is_excluded_container_test(path):
-                targets.add(path)
-            continue
-
+    if changed_paths:
+        for raw_path in (*changed_paths, *mapped_test_paths):
+            path = _normalize_candidate_relpath(raw_path)
+            if path is not None:
+                _add_if_valid_test_target(targets, source_dir, source_root, path)
         if source_dir is not None and source_root is not None:
-            candidate_dir = source_dir.joinpath(*parts)
-            if (
-                candidate_dir.is_dir()
-                and not candidate_dir.is_symlink()
-                and candidate_dir.resolve().is_relative_to(source_root)
-            ):
-                for file_path in candidate_dir.rglob("*.py"):
-                    if file_path.is_symlink() or not file_path.is_file():
-                        continue
-                    resolved = file_path.resolve()
-                    if not resolved.is_relative_to(source_root):
-                        continue
-                    rel = resolved.relative_to(source_root).as_posix()
-                    if (
-                        _is_valid_test_target_relpath(rel)
-                        and not _is_excluded_container_test(rel)
-                        and _is_safe_regular_file(source_dir, source_root, rel)
-                    ):
-                        targets.add(rel)
+            targets.update(
+                _map_changed_sources_to_tests(source_dir, source_root, changed_paths)
+            )
+        for raw_path in (*write_paths, *context_paths):
+            path = _normalize_candidate_relpath(raw_path)
+            if path is not None and _is_valid_test_target_relpath(path):
+                _add_if_valid_test_target(targets, source_dir, source_root, path)
+    else:
+        for raw_path in (*write_paths, *context_paths, *mapped_test_paths):
+            path = _normalize_candidate_relpath(raw_path)
+            if path is None:
+                continue
+            if _is_valid_test_target_relpath(path):
+                _add_if_valid_test_target(targets, source_dir, source_root, path)
+                continue
+            if source_dir is not None and source_root is not None:
+                targets.update(
+                    _iter_safe_tests_under_dir(source_dir, source_root, path.split("/"))
+                )
 
     if not targets:
-        fallback = "tests/test_architecture_boundary.py"
         if source_dir is None or (
             source_root is not None
-            and _is_safe_regular_file(source_dir, source_root, fallback)
+            and _is_safe_regular_file(source_dir, source_root, _FALLBACK_TEST_TARGET)
         ):
-            targets.add(fallback)
+            targets.add(_FALLBACK_TEST_TARGET)
 
-    return tuple(sorted(targets)[:50])
+    return tuple(sorted(targets)[:_MAX_SCOPED_TEST_TARGETS])
 
 
 @dataclass(frozen=True)
@@ -508,6 +652,8 @@ class AgentExecutionService:
             last_diff_chars: int | None = None
             last_files_changed_count: int | None = None
             bundle_chars = len(brief_note) if brief_note else 0
+            initial_snapshot: dict[str, bytes] | None = None
+            failed_test_paths: tuple[str, ...] = ()
 
             while True:
                 phase_name = "code"
@@ -526,6 +672,8 @@ class AgentExecutionService:
                 ):
                     before_digest = workspace.source_digest(source)
                     before_snapshot = snapshot_workspace_files(source)
+                    if initial_snapshot is None:
+                        initial_snapshot = before_snapshot
                     output, observed_image_id = engine.run_code(
                         claim, source, plan, request, current_prompt, approved_image_id
                     )
@@ -548,11 +696,14 @@ class AgentExecutionService:
                     raise RuntimeContractError("coder completed without source changes")
 
                 phase_name = "test"
+                changed_paths = _compute_changed_paths(initial_snapshot, source)
                 test_targets = _select_scoped_test_targets(
                     source,
                     write_paths,
                     context.get("context_paths") or (),
                     mapped_test_paths,
+                    changed_paths=changed_paths,
+                    failed_test_paths=failed_test_paths,
                 )
                 if not test_targets:
                     raise RuntimeContractError(
@@ -608,6 +759,7 @@ class AgentExecutionService:
                         )
                         raise
                     previous_fingerprint = fingerprint
+                    failed_test_paths = extract_failed_test_paths(exc, summary=summary)
                     retry_round += 1
                     engine.require_leadership()
                     check_deadline()
