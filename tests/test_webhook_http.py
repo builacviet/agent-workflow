@@ -280,3 +280,28 @@ def test_repository_compose_webhook_selects_postgres_only_image():
     assert '".[postgres]"' in dockerfile
     assert '"agent_workflow.interfaces.webhook.server"' in dockerfile
     assert "USER webhook" in dockerfile
+
+
+def test_get_metrics_returns_prometheus_format_without_secrets(monkeypatch):
+    monkeypatch.setenv("WFC_WEBHOOK_SECRET", "super-secret-webhook-token")
+    with endpoint() as port:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        conn.request("GET", "/metrics")
+        response = conn.getresponse()
+        body = response.read().decode("utf-8")
+        content_type = response.getheader("Content-Type")
+        cache_control = response.getheader("Cache-Control")
+        conn.close()
+
+        assert response.status == 200
+        assert content_type == "text/plain; version=0.0.4; charset=utf-8"
+        assert cache_control == "no-store"
+        assert "# HELP agent_workflow_service_up" in body
+        assert "# TYPE agent_workflow_service_up gauge" in body
+        assert 'agent_workflow_service_up{service="webhook"} 1\n' in body
+        assert "super-secret-webhook-token" not in body
+        assert "z" * 32 not in body
+
+        assert send(port, method="PUT", path="/metrics", body=b"") == 405
+        assert send(port, method="DELETE", path="/metrics", body=b"") == 405
+        assert send(port, method="POST", path="/metrics", body=b"") == 404

@@ -85,11 +85,11 @@ def test_loki_and_prometheus_configs_parse_with_retention() -> None:
     prom = _load_yaml(OBS_DIR / "prometheus.yml")
     jobs = {cfg["job_name"]: cfg for cfg in prom["scrape_configs"]}
     assert {"prometheus", "loki", "alloy", "webhook", "mcp", "admin-api"} <= set(jobs)
-    assert jobs["webhook"]["metrics_path"] == "/healthz"
+    assert jobs["webhook"]["metrics_path"] == "/metrics"
     assert jobs["webhook"]["static_configs"] == [{"targets": ["webhook:8081"]}]
-    assert jobs["mcp"]["metrics_path"] == "/healthz"
+    assert jobs["mcp"]["metrics_path"] == "/metrics"
     assert jobs["mcp"]["static_configs"] == [{"targets": ["mcp:8000"]}]
-    assert jobs["admin-api"]["metrics_path"] == "/healthz"
+    assert jobs["admin-api"]["metrics_path"] == "/metrics"
     assert jobs["admin-api"]["static_configs"] == [{"targets": ["admin-api:8082"]}]
 
 

@@ -11,6 +11,8 @@ from mcp.server.auth.routes import create_protected_resource_routes
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import Response
 
 from agent_workflow.composition.mcp_deps import (
     review_queue_provider,
@@ -82,6 +84,14 @@ class _Auth0FastMCP(FastMCP):
         return app
 
 
+_PROMETHEUS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
+_METRICS_BODY = (
+    "# HELP agent_workflow_service_up Whether the service is up (1 = up).\n"
+    "# TYPE agent_workflow_service_up gauge\n"
+    'agent_workflow_service_up{service="mcp"} 1\n'
+)
+
+
 def create_mcp_server():
     """Legacy bearer by default; Auth0 OAuth is opt-in and fail-closed."""
     mode = os.environ.get("WFC_AUTH_MODE", "bearer").strip()
@@ -108,7 +118,7 @@ def create_mcp_server():
             validate_token_resource=True,
         )
     server_type = _Auth0FastMCP if mode == "auth0" else FastMCP
-    return server_type(
+    server = server_type(
         "Workflow MCP Lab",
         host=server_bind_host(),
         port=8000,
@@ -118,6 +128,16 @@ def create_mcp_server():
         ),
         **kwargs,
     )
+
+    @server.custom_route("/metrics", methods=["GET"], include_in_schema=False)
+    async def metrics(_request: Request) -> Response:
+        return Response(
+            content=_METRICS_BODY,
+            media_type=_PROMETHEUS_CONTENT_TYPE,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    return server
 
 
 def ping() -> str:

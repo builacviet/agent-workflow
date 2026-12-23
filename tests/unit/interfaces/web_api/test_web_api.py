@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from starlette.testclient import TestClient
 
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
@@ -407,10 +408,32 @@ def test_basic_auth_fail_closed_and_healthz_exempt(tmp_path: Path) -> None:
     assert health.status_code == 200
     assert health.json() == {"status": "ok"}
 
+    # /metrics works without auth even when auth env vars are missing
+    metrics = client.get("/metrics")
+    assert metrics.status_code == 200
+    assert metrics.headers["content-type"] == "text/plain; version=0.0.4; charset=utf-8"
+    assert metrics.headers["cache-control"] == "no-store"
+    assert "# HELP agent_workflow_service_up" in metrics.text
+    assert "# TYPE agent_workflow_service_up gauge" in metrics.text
+    assert 'agent_workflow_service_up{service="admin-api"} 1\n' in metrics.text
+
     # Protected endpoints fail closed when env is missing
     res = client.get("/api/tasks", headers=_basic_auth_header("admin", "pass"))
     assert res.status_code == 401
     assert "WWW-Authenticate" in res.headers
+
+
+def test_metrics_does_not_leak_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ADMIN_UI_PASSWORD", "env-secret-admin-pass")
+    client, _ = _make_client(tmp_path)
+
+    metrics = client.get("/metrics")
+    assert metrics.status_code == 200
+    assert "super-secret-password" not in metrics.text
+    assert "env-secret-admin-pass" not in metrics.text
+    assert "ADMIN_UI_PASSWORD" not in metrics.text
 
 
 def test_basic_auth_rejects_invalid_and_accepts_valid(tmp_path: Path) -> None:

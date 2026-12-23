@@ -25,6 +25,13 @@ from agent_workflow.interfaces.webhook.github_receiver import (
 from agent_workflow.observability.redaction import sanitize_log_text
 
 _LOGGER = logging.getLogger(__name__)
+METRICS_PATH = "/metrics"
+_PROMETHEUS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
+_METRICS_BODY = (
+    b"# HELP agent_workflow_service_up Whether the service is up (1 = up).\n"
+    b"# TYPE agent_workflow_service_up gauge\n"
+    b'agent_workflow_service_up{service="webhook"} 1\n'
+)
 
 
 class _RateLimit:
@@ -70,12 +77,22 @@ class WebhookHandler(BaseHTTPRequestHandler):
         # No request URL, signature or raw-body logging.
         return
 
-    def _reply(self, status: HTTPStatus) -> None:
+    def _reply(
+        self,
+        status: HTTPStatus,
+        *,
+        body: bytes = b"",
+        content_type: str | None = None,
+    ) -> None:
         self.send_response(int(status))
-        self.send_header("Content-Length", "0")
+        if content_type is not None:
+            self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
         self.end_headers()
+        if body:
+            self.wfile.write(body)
         self.close_connection = True
 
     def do_POST(self) -> None:
@@ -128,11 +145,24 @@ class WebhookHandler(BaseHTTPRequestHandler):
         return self._reply(status)
 
     def do_GET(self) -> None:
+        if self.path == METRICS_PATH:
+            return self._reply(
+                HTTPStatus.OK,
+                body=_METRICS_BODY,
+                content_type=_PROMETHEUS_CONTENT_TYPE,
+            )
         return self._reply(
             HTTPStatus.METHOD_NOT_ALLOWED
             if self.path == WEBHOOK_PATH
             else HTTPStatus.NOT_FOUND
         )
 
-    do_PUT = do_GET
-    do_DELETE = do_GET
+    def _method_not_allowed_or_not_found(self) -> None:
+        return self._reply(
+            HTTPStatus.METHOD_NOT_ALLOWED
+            if self.path in {WEBHOOK_PATH, METRICS_PATH}
+            else HTTPStatus.NOT_FOUND
+        )
+
+    do_PUT = _method_not_allowed_or_not_found
+    do_DELETE = _method_not_allowed_or_not_found
