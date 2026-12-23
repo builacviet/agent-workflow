@@ -16,6 +16,7 @@ from pathlib import Path
 _SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", ".venv", ".runtime"})
 _MAX_DIFF_FILE_BYTES = 262_144
 _TELEMETRY_PREFIX = "WFC_TELEMETRY:"
+_STAGE_TIMINGS_PREFIX = "WFC_STAGE_TIMINGS:"
 
 
 @dataclass(frozen=True)
@@ -220,3 +221,78 @@ def parse_telemetry_from_stderr(stderr: object) -> dict[str, int]:
                 result[key] = val
         return result
     return {}
+
+
+@dataclass(frozen=True)
+class StageSubstepTimings:
+    """Validated numeric substep timings parsed from trusted_git stage output."""
+
+    phase: str
+    substeps: dict[str, float]
+    cache_hit: bool | None = None
+
+
+def parse_stage_timings(raw_output: object) -> StageSubstepTimings | None:
+    """Extract sanitized substep duration_ms metrics from WFC_STAGE_TIMINGS output."""
+    if isinstance(raw_output, (bytes, bytearray)):
+        text = bytes(raw_output).decode("utf-8", errors="replace")
+    elif isinstance(raw_output, str):
+        text = raw_output
+    else:
+        return None
+    if _STAGE_TIMINGS_PREFIX not in text:
+        return None
+    for line in reversed(text.splitlines()):
+        stripped = line.strip()
+        if not stripped.startswith(_STAGE_TIMINGS_PREFIX):
+            continue
+        raw_json = stripped[len(_STAGE_TIMINGS_PREFIX) :].strip()
+        try:
+            parsed = json.loads(raw_json)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(parsed, Mapping):
+            continue
+        phase = parsed.get("phase")
+        raw_substeps = parsed.get("substeps")
+        if phase not in {"prepare", "publish"} or not isinstance(raw_substeps, Mapping):
+            continue
+        substeps: dict[str, float] = {}
+        for key, val in raw_substeps.items():
+            if isinstance(key, str) and key and type(val) in (int, float) and val >= 0:
+                substeps[key] = round(float(val), 1)
+        if not substeps:
+            continue
+        raw_cache_hit = parsed.get("cache_hit")
+        cache_hit = raw_cache_hit if isinstance(raw_cache_hit, bool) else None
+        return StageSubstepTimings(phase=phase, substeps=substeps, cache_hit=cache_hit)
+    return None
+
+
+def emit_phase_substeps(
+    target_logger: logging.Logger,
+    *,
+    task_id: str,
+    dispatch_id: str,
+    round_num: int | None,
+    timings: StageSubstepTimings,
+) -> None:
+    """Emit structured logfmt phase_substep events for Grafana breakdown."""
+    for raw_key, duration_ms in timings.substeps.items():
+        substep = raw_key[:-3] if raw_key.endswith("_ms") else raw_key
+        fields: list[tuple[str, object]] = [
+            ("task_id", task_id),
+            ("dispatch_id", dispatch_id),
+            ("phase", timings.phase),
+            ("round", round_num),
+            ("substep", substep),
+            ("duration_ms", duration_ms),
+            ("cache_hit", timings.cache_hit if timings.phase == "prepare" else None),
+        ]
+        tokens = ["phase_substep"]
+        extra: dict[str, object] = {"event": "phase_substep"}
+        for key, val in fields:
+            extra[key] = val
+            if val is not None:
+                tokens.append(f"{key}={_format_logfmt_value(val)}")
+        target_logger.info("%s", " ".join(tokens), extra=extra)

@@ -3,6 +3,8 @@ Responsibility: Publish tested changes with fail-closed Git and PR guards.
 Dependencies: Typed worker contracts and injected narrow operations only.
 """
 
+import time
+
 from agent_workflow.application.exceptions import (
     RuntimeAdmissionError,
     RuntimeContractError,
@@ -97,79 +99,114 @@ class PublishUseCase:
         self._client = client
         self._workspace = workspace
         self._writable, self._verify = writable, verify
+        self.last_timings: dict[str, float] = {}
 
     def execute(self, request: PublishRequest) -> PublishResult:
+        self.last_timings = {}
         request.validate()
         context = request.context
         client, workspace = self._client, self._workspace
-        entries = workspace.collect(request.input_sha, request.write_paths)
-        handoff = request.handoff_path
-        if not self._writable(handoff, request.write_paths):
-            raise RuntimeAdmissionError("unauthorized handoff path")
-        existing_handoff = next(
-            (entry for entry in entries if entry.path == handoff), None
-        )
-        existing_content: bytes | None = None
-        if existing_handoff is not None:
-            existing_content = existing_handoff.content
-        else:
-            read_source_file = getattr(workspace, "read_source_file", None)
-            if callable(read_source_file):
-                existing_content = read_source_file(handoff)
-        handoff_excerpt = ""
-        if existing_content is not None:
-            raw_handoff = existing_content.decode("utf-8", errors="replace").strip()
-            handoff_excerpt = raw_handoff[:_MAX_HANDOFF_EXCERPT_CHARS]
-        entries = tuple(entry for entry in entries if entry.path != handoff) + (
-            Change(
-                handoff,
-                _build_handoff_bytes(
-                    existing_content=existing_content,
-                    task_id=context.task_id,
-                    base_sha=context.base_sha,
-                    branch=context.branch,
-                    input_sha=request.input_sha,
-                    test_summary=request.test_summary,
-                ),
-                "100644",
-            ),
-        )
-        workspace.stage(entries)
-        selected = client.select(context.branch)
-        if selected is None and not (
-            context.current_head_sha is None
-            and context.status == "AWAITING_HANDOFF"
-            and type(context.completed_review_rounds) is int
-            and context.completed_review_rounds == 0
-            and request.input_sha == context.base_sha
-        ):
-            raise RuntimeContractError("missing corrective PR")
-        sha = workspace.commit(context.task_id)
-        verify = self._verify
-        verify(REPOSITORY, context.branch, context.base_sha, request.input_sha)
-        workspace.push(context.branch)
-        verify(REPOSITORY, context.branch, context.base_sha, sha)
-        if client.select(context.branch) != selected:
-            raise RuntimeContractError(
-                "PR selection changed; operator reconciliation required"
+        try:
+            t_collect = time.monotonic()
+            entries = workspace.collect(request.input_sha, request.write_paths)
+            self.last_timings["collect_ms"] = round(
+                (time.monotonic() - t_collect) * 1000, 1
             )
-        pr_title = _format_pr_title(context.task_id, context.title)
-        body = _build_pr_body(
-            task_id=context.task_id,
-            title=context.title,
-            base_sha=context.base_sha,
-            branch=context.branch,
-            head_sha=sha,
-            test_summary=request.test_summary,
-            handoff_excerpt=handoff_excerpt,
-        )
-        receipt = client.publish(selected, context.branch, pr_title, body)
-        return PublishResult(
-            context.task_id,
-            context.repository,
-            context.branch,
-            context.base_sha,
-            sha,
-            request.input_sha,
-            receipt.url,
-        )
+            handoff = request.handoff_path
+            if not self._writable(handoff, request.write_paths):
+                raise RuntimeAdmissionError("unauthorized handoff path")
+            existing_handoff = next(
+                (entry for entry in entries if entry.path == handoff), None
+            )
+            existing_content: bytes | None = None
+            if existing_handoff is not None:
+                existing_content = existing_handoff.content
+            else:
+                read_source_file = getattr(workspace, "read_source_file", None)
+                if callable(read_source_file):
+                    existing_content = read_source_file(handoff)
+            handoff_excerpt = ""
+            if existing_content is not None:
+                raw_handoff = existing_content.decode("utf-8", errors="replace").strip()
+                handoff_excerpt = raw_handoff[:_MAX_HANDOFF_EXCERPT_CHARS]
+            entries = tuple(entry for entry in entries if entry.path != handoff) + (
+                Change(
+                    handoff,
+                    _build_handoff_bytes(
+                        existing_content=existing_content,
+                        task_id=context.task_id,
+                        base_sha=context.base_sha,
+                        branch=context.branch,
+                        input_sha=request.input_sha,
+                        test_summary=request.test_summary,
+                    ),
+                    "100644",
+                ),
+            )
+            t_stage = time.monotonic()
+            workspace.stage(entries)
+            self.last_timings["stage_ms"] = round(
+                (time.monotonic() - t_stage) * 1000, 1
+            )
+            t_select = time.monotonic()
+            selected = client.select(context.branch)
+            self.last_timings["pr_select_ms"] = round(
+                (time.monotonic() - t_select) * 1000, 1
+            )
+            if selected is None and not (
+                context.current_head_sha is None
+                and context.status == "AWAITING_HANDOFF"
+                and type(context.completed_review_rounds) is int
+                and context.completed_review_rounds == 0
+                and request.input_sha == context.base_sha
+            ):
+                raise RuntimeContractError("missing corrective PR")
+            t_commit = time.monotonic()
+            sha = workspace.commit(context.task_id)
+            self.last_timings["commit_ms"] = round(
+                (time.monotonic() - t_commit) * 1000, 1
+            )
+            verify = self._verify
+            t_verify_pre = time.monotonic()
+            verify(REPOSITORY, context.branch, context.base_sha, request.input_sha)
+            self.last_timings["verify_pre_push_ms"] = round(
+                (time.monotonic() - t_verify_pre) * 1000, 1
+            )
+            t_push = time.monotonic()
+            workspace.push(context.branch)
+            self.last_timings["push_ms"] = round((time.monotonic() - t_push) * 1000, 1)
+            t_verify_post = time.monotonic()
+            verify(REPOSITORY, context.branch, context.base_sha, sha)
+            self.last_timings["verify_post_push_ms"] = round(
+                (time.monotonic() - t_verify_post) * 1000, 1
+            )
+            t_pr = time.monotonic()
+            if client.select(context.branch) != selected:
+                raise RuntimeContractError(
+                    "PR selection changed; operator reconciliation required"
+                )
+            pr_title = _format_pr_title(context.task_id, context.title)
+            body = _build_pr_body(
+                task_id=context.task_id,
+                title=context.title,
+                base_sha=context.base_sha,
+                branch=context.branch,
+                head_sha=sha,
+                test_summary=request.test_summary,
+                handoff_excerpt=handoff_excerpt,
+            )
+            receipt = client.publish(selected, context.branch, pr_title, body)
+            self.last_timings["pr_ms"] = round((time.monotonic() - t_pr) * 1000, 1)
+            return PublishResult(
+                context.task_id,
+                context.repository,
+                context.branch,
+                context.base_sha,
+                sha,
+                request.input_sha,
+                receipt.url,
+            )
+        finally:
+            ws_timings = getattr(workspace, "last_timings", None)
+            if isinstance(ws_timings, dict):
+                self.last_timings.update(ws_timings)

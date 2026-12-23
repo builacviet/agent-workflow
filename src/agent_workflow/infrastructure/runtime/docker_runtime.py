@@ -61,6 +61,7 @@ from agent_workflow.infrastructure.runtime.worker_config import (
     AGY_AUTH_PURPOSE_LABEL,
     CODEX_AUTH_PURPOSE_LABEL,
     LEGACY_CODEX_AUTH_VOLUME,
+    is_linked,
     validate_agy_auth_volume,
     validate_codex_auth_volume,
     validate_gemini_auth_env,
@@ -598,6 +599,13 @@ class DockerRuntime:
                 "--mount",
                 f"type=bind,src={key},dst=/run/.secret/coder-app.pem,readonly",
             ]
+            if mode == "prepare":
+                cache_dir = self._prepare_git_cache_dir(stage)
+                if cache_dir is not None:
+                    args += [
+                        "--mount",
+                        f"type=bind,src={cache_dir},dst=/run/wfc-git-cache",
+                    ]
         command = (mode,)
         if mode in {"code", "test", "probe"}:
             args += _environment(code_plan.env if mode == "code" and code_plan else ())
@@ -657,6 +665,24 @@ class DockerRuntime:
                 "worker container image differs from approved pin"
             )
         return output
+
+    @staticmethod
+    def _prepare_git_cache_dir(stage: Path) -> Path | None:
+        if not isinstance(stage, Path):
+            return None
+        if stage.parent.name != "dispatch" or stage.parent.parent.name != ".runtime":
+            return None
+        runtime_dir = stage.parent.parent
+        if is_linked(runtime_dir) or not runtime_dir.is_dir():
+            raise RuntimeAdmissionError("unsafe runtime directory for git cache")
+        cache_dir = runtime_dir / "git-cache"
+        if cache_dir.exists() or cache_dir.is_symlink():
+            if is_linked(cache_dir) or not cache_dir.is_dir():
+                raise RuntimeAdmissionError("unsafe git cache directory")
+        else:
+            cache_dir.mkdir(mode=0o700, exist_ok=True)
+        cache_dir.chmod(0o777)
+        return cache_dir
 
     def _record_stage_failure(
         self,

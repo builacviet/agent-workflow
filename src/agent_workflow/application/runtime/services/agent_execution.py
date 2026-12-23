@@ -44,7 +44,9 @@ from agent_workflow.application.runtime.phase_telemetry import (
     classify_phase_outcome,
     emit_phase_completed,
     emit_phase_started,
+    emit_phase_substeps,
     measure_workspace_diff,
+    parse_stage_timings,
     parse_telemetry_from_stderr,
     snapshot_workspace_files,
 )
@@ -427,6 +429,24 @@ def _track_phase_telemetry(
         )
 
 
+def _emit_stage_substep_telemetry(
+    *,
+    claim: DispatchClaim,
+    round_num: int,
+    raw_output: object,
+) -> None:
+    timings = parse_stage_timings(raw_output)
+    if timings is None:
+        return
+    emit_phase_substeps(
+        logger,
+        task_id=claim.task_id,
+        dispatch_id=claim.dispatch_id,
+        round_num=round_num,
+        timings=timings,
+    )
+
+
 class AgentExecutionService:
     def __init__(
         self,
@@ -595,7 +615,22 @@ class AgentExecutionService:
                 ),
                 _phase(engine, dispatch_id),
             ):
-                engine.run_stage(claim, stage, "prepare", prepare_input)
+                try:
+                    prepare_output = engine.run_stage(
+                        claim, stage, "prepare", prepare_input
+                    )
+                except BaseException as exc:
+                    _emit_stage_substep_telemetry(
+                        claim=claim,
+                        round_num=review_round,
+                        raw_output=getattr(exc, "container_raw_tail", None),
+                    )
+                    raise
+                _emit_stage_substep_telemetry(
+                    claim=claim,
+                    round_num=review_round,
+                    raw_output=prepare_output,
+                )
             source = workspace.source(stage)
             brief_note = ""
             write_paths = (
@@ -813,7 +848,22 @@ class AgentExecutionService:
                 ),
                 _phase(engine, dispatch_id),
             ):
-                engine.run_stage(claim, stage, "publish", publish_input)
+                try:
+                    publish_output = engine.run_stage(
+                        claim, stage, "publish", publish_input
+                    )
+                except BaseException as exc:
+                    _emit_stage_substep_telemetry(
+                        claim=claim,
+                        round_num=review_round,
+                        raw_output=getattr(exc, "container_raw_tail", None),
+                    )
+                    raise
+                _emit_stage_substep_telemetry(
+                    claim=claim,
+                    round_num=review_round,
+                    raw_output=publish_output,
+                )
             phase_name = "finalize"
             result = workspace.validated_result(stage, claim, context)
             check_deadline()
