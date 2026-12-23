@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 
 import pytest
 
 sa = pytest.importorskip("sqlalchemy")
+from sqlalchemy import delete  # noqa: E402
 
 from agent_workflow.app_config import AppConfig  # noqa: E402
 from agent_workflow.application.runtime.dynamic_config_dtos import (  # noqa: E402
@@ -32,6 +34,12 @@ from agent_workflow.application.task.use_cases.update_task import (  # noqa: E40
 )
 from agent_workflow.domain.exceptions import BusinessRuleError  # noqa: E402
 from agent_workflow.domain.workflow_identity import REPOSITORY  # noqa: E402
+from agent_workflow.infrastructure.database.models import (  # noqa: E402
+    AgentConfigRow,
+    RoleRoutingRow,
+    Task,
+    TaskEvent,
+)
 from agent_workflow.infrastructure.database.readers.dynamic_config_reader import (  # noqa: E402
     PostgresDynamicConfigReader,
 )
@@ -62,99 +70,144 @@ def _live_factory() -> Iterator[PostgresFactory]:
 
 
 def test_pg16_dynamic_config_roundtrip_and_task_validation():
-    with _live_factory() as factory, factory.get_scoped_session() as session:
-        uow = SqlAlchemyUnitOfWork(session)
-        dyn_repo = PostgresDynamicConfigRepository(session)
-        dyn_reader = PostgresDynamicConfigReader(session)
+    suffix = uuid.uuid4().hex[:8]
+    agent_id = f"agy-review-live-{suffix}"
+    role = f"reviewer-live-{suffix}"
+    bad_task_id = f"PG-LIVE-BAD-{suffix}"
+    ok_task_id = f"PG-LIVE-OK-{suffix}"
 
-        UpsertAgentConfigUseCase(uow, dyn_repo, clock=lambda: 1000.0).execute(
-            UpsertAgentConfigInput(
-                agent_id="agy-review",
-                runtime="agy",
-                provider="google",
-                default_model="gemini-4-neon-medium",
-                default_effort="medium",
-                allowed_models=("gemini-4-neon-medium",),
-                enabled=True,
-            )
-        )
-        UpsertRoleRoutingUseCase(uow, dyn_repo, clock=lambda: 1001.0).execute(
-            UpsertRoleRoutingInput(
-                role="reviewer",
-                phase="review",
-                default_agent="agy-review",
-            )
-        )
-
-        snapshot = GetDynamicConfigUseCase(dyn_reader).execute()
-        assert any(a.agent_id == "agy-review" for a in snapshot.agents)
-        assert any(
-            r.role == "reviewer" and r.phase == "review" for r in snapshot.role_routing
-        )
-
-        backlog_repo = PostgresTaskBacklogRepository(session)
-        create_uc = CreateTaskUseCase(
-            uow, backlog_repo, clock=lambda: 1002.0, agent_config_reader=dyn_reader
-        )
-        update_uc = UpdateTaskUseCase(
-            uow, backlog_repo, clock=lambda: 1003.0, agent_config_reader=dyn_reader
-        )
-
-        with pytest.raises(BusinessRuleError, match="not in allowed_models"):
-            create_uc.execute(
-                CreateTaskInput(
-                    task_id="PG-LIVE-BAD",
-                    title="Invalid model",
-                    description="Desc",
-                    acceptance_criteria=("AC-1",),
-                    definition_of_done="DoD",
-                    repository=REPOSITORY,
-                    requested_effort="medium",
-                    risk_level="low",
-                    require_verified_effort=True,
-                    context_paths=("README.md",),
-                    phase_assignments={
-                        "reviewer.review": {
-                            "agent": "agy-review",
-                            "model": "gemini-neon",
-                        }
-                    },
+    with _live_factory() as factory:
+        try:
+            with factory.get_scoped_session() as session:
+                UpsertAgentConfigUseCase(
+                    SqlAlchemyUnitOfWork(session),
+                    PostgresDynamicConfigRepository(session),
+                    clock=lambda: 1000.0,
+                ).execute(
+                    UpsertAgentConfigInput(
+                        agent_id=agent_id,
+                        runtime="agy",
+                        provider="google",
+                        default_model="gemini-4-neon-medium",
+                        default_effort="medium",
+                        allowed_models=("gemini-4-neon-medium",),
+                        enabled=True,
+                    )
                 )
-            )
 
-        created = create_uc.execute(
-            CreateTaskInput(
-                task_id="PG-LIVE-OK",
-                title="Valid model",
-                description="Desc",
-                acceptance_criteria=("AC-1",),
-                definition_of_done="DoD",
-                repository=REPOSITORY,
-                requested_effort="medium",
-                risk_level="low",
-                require_verified_effort=True,
-                context_paths=("README.md",),
-                phase_assignments={
-                    "reviewer.review": {
-                        "agent": "agy-review",
-                        "provider": "google",
-                        "model": "gemini-4-neon-medium",
-                        "effort": "medium",
-                    }
-                },
-            )
-        )
-        assert created.task_id == "PG-LIVE-OK"
-
-        with pytest.raises(BusinessRuleError, match="not in allowed_models"):
-            update_uc.execute(
-                UpdateTaskInput(
-                    task_id="PG-LIVE-OK",
-                    phase_assignments={
-                        "reviewer.review": {
-                            "agent": "agy-review",
-                            "model": "gemini-neon",
-                        }
-                    },
+            with factory.get_scoped_session() as session:
+                UpsertRoleRoutingUseCase(
+                    SqlAlchemyUnitOfWork(session),
+                    PostgresDynamicConfigRepository(session),
+                    clock=lambda: 1001.0,
+                ).execute(
+                    UpsertRoleRoutingInput(
+                        role=role,
+                        phase="review",
+                        default_agent=agent_id,
+                    )
                 )
+
+            with factory.get_scoped_session() as session:
+                snapshot = GetDynamicConfigUseCase(
+                    PostgresDynamicConfigReader(session)
+                ).execute()
+            assert any(a.agent_id == agent_id for a in snapshot.agents)
+            assert any(
+                r.role == role and r.phase == "review" for r in snapshot.role_routing
             )
+
+            with factory.get_scoped_session() as session:
+                create_uc = CreateTaskUseCase(
+                    SqlAlchemyUnitOfWork(session),
+                    PostgresTaskBacklogRepository(session),
+                    clock=lambda: 1002.0,
+                    agent_config_reader=PostgresDynamicConfigReader(session),
+                )
+                with pytest.raises(BusinessRuleError, match="not in allowed_models"):
+                    create_uc.execute(
+                        CreateTaskInput(
+                            task_id=bad_task_id,
+                            title="Invalid model",
+                            description="Desc",
+                            acceptance_criteria=("AC-1",),
+                            definition_of_done="DoD",
+                            repository=REPOSITORY,
+                            requested_effort="medium",
+                            risk_level="low",
+                            require_verified_effort=True,
+                            context_paths=("README.md",),
+                            phase_assignments={
+                                "reviewer.review": {
+                                    "agent": agent_id,
+                                    "model": "gemini-neon",
+                                }
+                            },
+                        )
+                    )
+
+            with factory.get_scoped_session() as session:
+                create_uc = CreateTaskUseCase(
+                    SqlAlchemyUnitOfWork(session),
+                    PostgresTaskBacklogRepository(session),
+                    clock=lambda: 1002.0,
+                    agent_config_reader=PostgresDynamicConfigReader(session),
+                )
+                created = create_uc.execute(
+                    CreateTaskInput(
+                        task_id=ok_task_id,
+                        title="Valid model",
+                        description="Desc",
+                        acceptance_criteria=("AC-1",),
+                        definition_of_done="DoD",
+                        repository=REPOSITORY,
+                        requested_effort="medium",
+                        risk_level="low",
+                        require_verified_effort=True,
+                        context_paths=("README.md",),
+                        phase_assignments={
+                            "reviewer.review": {
+                                "agent": agent_id,
+                                "provider": "google",
+                                "model": "gemini-4-neon-medium",
+                                "effort": "medium",
+                            }
+                        },
+                    )
+                )
+                assert created.task_id == ok_task_id
+
+            with factory.get_scoped_session() as session:
+                update_uc = UpdateTaskUseCase(
+                    SqlAlchemyUnitOfWork(session),
+                    PostgresTaskBacklogRepository(session),
+                    clock=lambda: 1003.0,
+                    agent_config_reader=PostgresDynamicConfigReader(session),
+                )
+                with pytest.raises(BusinessRuleError, match="not in allowed_models"):
+                    update_uc.execute(
+                        UpdateTaskInput(
+                            task_id=ok_task_id,
+                            phase_assignments={
+                                "reviewer.review": {
+                                    "agent": agent_id,
+                                    "model": "gemini-neon",
+                                }
+                            },
+                        )
+                    )
+        finally:
+            with factory.transaction() as connection:
+                connection.execute(
+                    delete(TaskEvent).where(TaskEvent.task_id == ok_task_id)
+                )
+                connection.execute(delete(Task).where(Task.task_id == ok_task_id))
+                connection.execute(
+                    delete(RoleRoutingRow).where(
+                        RoleRoutingRow.role == role,
+                        RoleRoutingRow.phase == "review",
+                    )
+                )
+                connection.execute(
+                    delete(AgentConfigRow).where(AgentConfigRow.agent_id == agent_id)
+                )
