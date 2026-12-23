@@ -14,6 +14,7 @@ REQUIRED_CI_JOBS: tuple[str, ...] = (
     "Python tests",
     "PostgreSQL Alembic migration",
     "PostgreSQL dev Compose smoke",
+    "Frontend build & typecheck",
 )
 REQUIRED_CI_JOB_SET: frozenset[str] = frozenset(REQUIRED_CI_JOBS)
 REQUIRED_CI_CHECK_NAMES: frozenset[str] = REQUIRED_CI_JOB_SET | frozenset(
