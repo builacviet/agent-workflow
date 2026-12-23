@@ -1,0 +1,570 @@
+import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { Plus, RefreshCw, Save } from 'lucide-react';
+import {
+  listAgents,
+  listRoleRouting,
+  upsertAgent,
+  upsertRoleRouting,
+} from '../api/client';
+import type { AgentConfig, RoleRoutingConfig } from '../types/api';
+
+interface AgentDraft {
+  agent_id: string;
+  runtime: string;
+  provider: string;
+  default_model: string;
+  default_effort: string;
+  allowed_models_text: string;
+  enabled: boolean;
+}
+
+function toDraft(agent: AgentConfig): AgentDraft {
+  return {
+    agent_id: agent.agent_id,
+    runtime: agent.runtime,
+    provider: agent.provider,
+    default_model: agent.default_model,
+    default_effort: agent.default_effort ?? '',
+    allowed_models_text: agent.allowed_models.join(', '),
+    enabled: agent.enabled,
+  };
+}
+
+export function AgentsRoutingView() {
+  const [agents, setAgents] = useState<AgentDraft[]>([]);
+  const [routings, setRoutings] = useState<RoleRoutingConfig[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [savingAgentId, setSavingAgentId] = useState<string | null>(null);
+  const [savingRoutingKey, setSavingRoutingKey] = useState<string | null>(null);
+
+  // Add Agent form state
+  const [showAddAgent, setShowAddAgent] = useState(false);
+  const [newAgent, setNewAgent] = useState<AgentDraft>({
+    agent_id: '',
+    runtime: 'codex',
+    provider: 'openai',
+    default_model: '',
+    default_effort: 'medium',
+    allowed_models_text: '',
+    enabled: true,
+  });
+
+  // Add Routing form state
+  const [newRouting, setNewRouting] = useState({
+    role: 'dev',
+    phase: 'dev.code',
+    default_agent: '',
+  });
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [agentList, routingList] = await Promise.all([
+        listAgents(),
+        listRoleRouting(),
+      ]);
+      setAgents(agentList.map(toDraft));
+      setRoutings(routingList);
+    } catch (err) {
+      setError((err as Error).message || 'Failed to load agents & routing.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const handleAgentField = <K extends keyof AgentDraft>(
+    agentId: string,
+    field: K,
+    value: AgentDraft[K],
+  ) => {
+    setAgents((prev) =>
+      prev.map((a) => (a.agent_id === agentId ? { ...a, [field]: value } : a)),
+    );
+  };
+
+  const handleSaveAgent = async (draft: AgentDraft) => {
+    setError('');
+    setNotice('');
+    setSavingAgentId(draft.agent_id);
+    try {
+      const allowedModels = draft.allowed_models_text
+        .split(',')
+        .map((m) => m.trim())
+        .filter(Boolean);
+      await upsertAgent({
+        agent_id: draft.agent_id,
+        runtime: draft.runtime.trim(),
+        provider: draft.provider.trim(),
+        default_model: draft.default_model.trim(),
+        default_effort: draft.default_effort.trim() || null,
+        allowed_models: allowedModels,
+        enabled: draft.enabled,
+      });
+      setNotice(`Saved agent "${draft.agent_id}".`);
+      await loadData();
+    } catch (err) {
+      setError((err as Error).message || `Failed to save agent ${draft.agent_id}.`);
+    } finally {
+      setSavingAgentId(null);
+    }
+  };
+
+  const handleCreateAgent = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newAgent.agent_id.trim() || !newAgent.default_model.trim()) {
+      setError('Agent ID and default model are required.');
+      return;
+    }
+    await handleSaveAgent({
+      ...newAgent,
+      agent_id: newAgent.agent_id.trim(),
+    });
+    setShowAddAgent(false);
+    setNewAgent({
+      agent_id: '',
+      runtime: 'codex',
+      provider: 'openai',
+      default_model: '',
+      default_effort: 'medium',
+      allowed_models_text: '',
+      enabled: true,
+    });
+  };
+
+  const handleRoutingChange = (
+    role: string,
+    phase: string,
+    defaultAgent: string,
+  ) => {
+    setRoutings((prev) =>
+      prev.map((r) =>
+        r.role === role && r.phase === phase
+          ? { ...r, default_agent: defaultAgent }
+          : r,
+      ),
+    );
+  };
+
+  const handleSaveRouting = async (routing: {
+    role: string;
+    phase: string;
+    default_agent: string;
+  }) => {
+    const key = `${routing.role}:${routing.phase}`;
+    setError('');
+    setNotice('');
+    setSavingRoutingKey(key);
+    try {
+      await upsertRoleRouting({
+        role: routing.role.trim(),
+        phase: routing.phase.trim(),
+        default_agent: routing.default_agent.trim(),
+      });
+      setNotice(`Saved routing ${routing.role} / ${routing.phase}.`);
+      await loadData();
+    } catch (err) {
+      setError((err as Error).message || 'Failed to save role routing.');
+    } finally {
+      setSavingRoutingKey(null);
+    }
+  };
+
+  const handleCreateRouting = async (e: FormEvent) => {
+    e.preventDefault();
+    if (
+      !newRouting.role.trim() ||
+      !newRouting.phase.trim() ||
+      !newRouting.default_agent.trim()
+    ) {
+      setError('Role, phase, and default agent are required.');
+      return;
+    }
+    await handleSaveRouting(newRouting);
+    setNewRouting({ role: 'dev', phase: 'dev.code', default_agent: '' });
+  };
+
+  return (
+    <div className="flex h-full flex-col overflow-y-auto">
+      <header className="flex items-center justify-between border-b border-[#E5E7EB] bg-white px-6 py-3.5">
+        <div>
+          <h1 className="text-base font-semibold text-[#111827]">
+            Agents &amp; Role Routing
+          </h1>
+          <p className="text-xs text-[#6B7280]">
+            Manage dynamic agent registry and per-phase routing defaults
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-xs font-medium text-[#111827] hover:bg-[#F7F8FA]"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAddAgent((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#111827] px-3 py-1.5 text-xs font-medium text-white hover:bg-black"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Add Agent</span>
+          </button>
+        </div>
+      </header>
+
+      <div className="space-y-6 p-6">
+        {error && (
+          <div className="rounded-md border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700">
+            {error}
+          </div>
+        )}
+        {notice && (
+          <div className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-700">
+            {notice}
+          </div>
+        )}
+
+        {showAddAgent && (
+          <form
+            onSubmit={handleCreateAgent}
+            className="rounded-lg border border-[#E5E7EB] bg-white p-4"
+          >
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
+              New Agent Configuration
+            </h2>
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <input
+                type="text"
+                placeholder="agent_id (e.g. codex-main)"
+                value={newAgent.agent_id}
+                onChange={(e) =>
+                  setNewAgent((p) => ({ ...p, agent_id: e.target.value }))
+                }
+                className="rounded-md border border-[#E5E7EB] px-2.5 py-1.5 text-xs"
+              />
+              <input
+                type="text"
+                placeholder="runtime (e.g. codex)"
+                value={newAgent.runtime}
+                onChange={(e) =>
+                  setNewAgent((p) => ({ ...p, runtime: e.target.value }))
+                }
+                className="rounded-md border border-[#E5E7EB] px-2.5 py-1.5 text-xs"
+              />
+              <input
+                type="text"
+                placeholder="provider (e.g. openai)"
+                value={newAgent.provider}
+                onChange={(e) =>
+                  setNewAgent((p) => ({ ...p, provider: e.target.value }))
+                }
+                className="rounded-md border border-[#E5E7EB] px-2.5 py-1.5 text-xs"
+              />
+              <input
+                type="text"
+                placeholder="default_model"
+                value={newAgent.default_model}
+                onChange={(e) =>
+                  setNewAgent((p) => ({ ...p, default_model: e.target.value }))
+                }
+                className="rounded-md border border-[#E5E7EB] px-2.5 py-1.5 text-xs"
+              />
+              <input
+                type="text"
+                placeholder="default_effort (e.g. medium)"
+                value={newAgent.default_effort}
+                onChange={(e) =>
+                  setNewAgent((p) => ({ ...p, default_effort: e.target.value }))
+                }
+                className="rounded-md border border-[#E5E7EB] px-2.5 py-1.5 text-xs"
+              />
+              <input
+                type="text"
+                placeholder="allowed_models (comma-separated)"
+                value={newAgent.allowed_models_text}
+                onChange={(e) =>
+                  setNewAgent((p) => ({
+                    ...p,
+                    allowed_models_text: e.target.value,
+                  }))
+                }
+                className="rounded-md border border-[#E5E7EB] px-2.5 py-1.5 text-xs"
+              />
+            </div>
+            <div className="mt-3 flex items-center justify-between">
+              <label className="flex items-center gap-2 text-xs text-[#111827]">
+                <input
+                  type="checkbox"
+                  checked={newAgent.enabled}
+                  onChange={(e) =>
+                    setNewAgent((p) => ({ ...p, enabled: e.target.checked }))
+                  }
+                />
+                Enabled
+              </label>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddAgent(false)}
+                  className="rounded-md border border-[#E5E7EB] px-3 py-1.5 text-xs text-[#6B7280]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-md bg-[#111827] px-3 py-1.5 text-xs font-medium text-white"
+                >
+                  Create Agent
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+
+        {/* Agents Table */}
+        <section className="overflow-hidden rounded-lg border border-[#E5E7EB] bg-white">
+          <div className="border-b border-[#E5E7EB] px-4 py-3">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
+              Agents Registry ({agents.length})
+            </h2>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#E5E7EB] bg-[#F7F8FA] text-[11px] font-medium text-[#6B7280]">
+                  <th className="px-4 py-2.5">Agent ID</th>
+                  <th className="px-4 py-2.5">Runtime / Provider</th>
+                  <th className="px-4 py-2.5">Enabled</th>
+                  <th className="px-4 py-2.5">Default Model</th>
+                  <th className="px-4 py-2.5">Default Effort</th>
+                  <th className="px-4 py-2.5">Allowed Models</th>
+                  <th className="px-4 py-2.5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E7EB]">
+                {agents.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      className="px-4 py-6 text-center text-xs text-[#6B7280]"
+                    >
+                      No agents configured.
+                    </td>
+                  </tr>
+                ) : (
+                  agents.map((agent) => (
+                    <tr key={agent.agent_id} className="hover:bg-[#F7F8FA]/60">
+                      <td className="px-4 py-2.5 font-mono font-medium text-[#111827]">
+                        {agent.agent_id}
+                      </td>
+                      <td className="px-4 py-2.5 text-[#6B7280]">
+                        {agent.runtime} / {agent.provider}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={agent.enabled}
+                          onClick={() =>
+                            handleAgentField(
+                              agent.agent_id,
+                              'enabled',
+                              !agent.enabled,
+                            )
+                          }
+                          className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border transition-colors ${
+                            agent.enabled
+                              ? 'border-emerald-600 bg-emerald-500'
+                              : 'border-gray-300 bg-gray-200'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                              agent.enabled ? 'translate-x-4' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </button>
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <input
+                          type="text"
+                          value={agent.default_model}
+                          onChange={(e) =>
+                            handleAgentField(
+                              agent.agent_id,
+                              'default_model',
+                              e.target.value,
+                            )
+                          }
+                          className="w-40 rounded border border-[#E5E7EB] bg-white px-2 py-1 font-mono text-xs text-[#111827] focus:border-[#111827] focus:outline-none"
+                        />
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <select
+                          value={agent.default_effort}
+                          onChange={(e) =>
+                            handleAgentField(
+                              agent.agent_id,
+                              'default_effort',
+                              e.target.value,
+                            )
+                          }
+                          className="rounded border border-[#E5E7EB] bg-white px-2 py-1 text-xs text-[#111827] focus:border-[#111827] focus:outline-none"
+                        >
+                          <option value="">(default)</option>
+                          <option value="low">low</option>
+                          <option value="medium">medium</option>
+                          <option value="high">high</option>
+                          <option value="xhigh">xhigh</option>
+                        </select>
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <input
+                          type="text"
+                          value={agent.allowed_models_text}
+                          onChange={(e) =>
+                            handleAgentField(
+                              agent.agent_id,
+                              'allowed_models_text',
+                              e.target.value,
+                            )
+                          }
+                          placeholder="model-a, model-b"
+                          className="w-56 rounded border border-[#E5E7EB] bg-white px-2 py-1 font-mono text-xs text-[#111827] focus:border-[#111827] focus:outline-none"
+                        />
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <button
+                          type="button"
+                          disabled={savingAgentId === agent.agent_id}
+                          onClick={() => void handleSaveAgent(agent)}
+                          className="inline-flex items-center gap-1 rounded border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs font-medium text-[#111827] hover:bg-[#F7F8FA] disabled:opacity-50"
+                        >
+                          <Save className="h-3 w-3" />
+                          <span>
+                            {savingAgentId === agent.agent_id ? 'Saving' : 'Save'}
+                          </span>
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* Role Routing Table */}
+        <section className="overflow-hidden rounded-lg border border-[#E5E7EB] bg-white">
+          <div className="border-b border-[#E5E7EB] px-4 py-3">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
+              Role Routing ({routings.length})
+            </h2>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#E5E7EB] bg-[#F7F8FA] text-[11px] font-medium text-[#6B7280]">
+                  <th className="px-4 py-2.5">Role</th>
+                  <th className="px-4 py-2.5">Phase</th>
+                  <th className="px-4 py-2.5">Default Agent</th>
+                  <th className="px-4 py-2.5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E7EB]">
+                {routings.map((r) => {
+                  const key = `${r.role}:${r.phase}`;
+                  return (
+                    <tr key={key} className="hover:bg-[#F7F8FA]/60">
+                      <td className="px-4 py-2.5 font-mono font-medium text-[#111827]">
+                        {r.role}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-[#6B7280]">
+                        {r.phase}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <input
+                          type="text"
+                          value={r.default_agent}
+                          onChange={(e) =>
+                            handleRoutingChange(r.role, r.phase, e.target.value)
+                          }
+                          className="w-56 rounded border border-[#E5E7EB] bg-white px-2 py-1 font-mono text-xs text-[#111827] focus:border-[#111827] focus:outline-none"
+                        />
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <button
+                          type="button"
+                          disabled={savingRoutingKey === key}
+                          onClick={() => void handleSaveRouting(r)}
+                          className="inline-flex items-center gap-1 rounded border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs font-medium text-[#111827] hover:bg-[#F7F8FA] disabled:opacity-50"
+                        >
+                          <Save className="h-3 w-3" />
+                          <span>
+                            {savingRoutingKey === key ? 'Saving' : 'Save'}
+                          </span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <form
+            onSubmit={handleCreateRouting}
+            className="flex flex-wrap items-center gap-2 border-t border-[#E5E7EB] bg-[#F7F8FA] px-4 py-3"
+          >
+            <input
+              type="text"
+              placeholder="role (e.g. dev)"
+              value={newRouting.role}
+              onChange={(e) =>
+                setNewRouting((p) => ({ ...p, role: e.target.value }))
+              }
+              className="rounded border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs"
+            />
+            <input
+              type="text"
+              placeholder="phase (e.g. dev.code)"
+              value={newRouting.phase}
+              onChange={(e) =>
+                setNewRouting((p) => ({ ...p, phase: e.target.value }))
+              }
+              className="rounded border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs"
+            />
+            <input
+              type="text"
+              placeholder="default_agent"
+              value={newRouting.default_agent}
+              onChange={(e) =>
+                setNewRouting((p) => ({ ...p, default_agent: e.target.value }))
+              }
+              className="rounded border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1 rounded bg-[#111827] px-3 py-1 text-xs font-medium text-white hover:bg-black"
+            >
+              <Plus className="h-3 w-3" />
+              <span>Add Routing</span>
+            </button>
+          </form>
+        </section>
+      </div>
+    </div>
+  );
+}
