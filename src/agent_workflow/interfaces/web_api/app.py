@@ -363,15 +363,22 @@ def create_web_api_app(
             return _handle_exception(exc)
 
     async def events_stream(request: Request) -> Response:
-        raw_since = (
-            request.headers.get("last-event-id")
-            or request.query_params.get("since_event_id")
-            or "0"
-        )
-        try:
-            since_event_id = max(0, int(raw_since))
-        except ValueError:
-            return _json_error(400, "since_event_id must be a non-negative integer")
+        last_event_id = request.headers.get("last-event-id")
+        if last_event_id is not None:
+            try:
+                since_event_id = max(0, int(last_event_id))
+            except ValueError:
+                return _json_error(400, "since_event_id must be a non-negative integer")
+        elif "since_event_id" in request.query_params:
+            try:
+                since_event_id = max(0, int(request.query_params["since_event_id"]))
+            except ValueError:
+                return _json_error(400, "since_event_id must be a non-negative integer")
+        else:
+            current_events = backend.list_task_events(since_event_id=0, limit=2**31 - 1)
+            since_event_id = max(
+                (int(item.event_id) for item in current_events), default=0
+            )
         return StreamingResponse(
             stream_task_events(
                 lambda since, limit: backend.list_task_events(

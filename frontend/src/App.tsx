@@ -79,10 +79,10 @@ export function App() {
     const unsubscribe = subscribeTaskEvents(
       (event) => {
         const toastId = `${event.event_id}-${Date.now()}`;
-        setToasts((prev) => [...prev.slice(-4), { id: toastId, event }]);
+        setToasts((prev) => [...prev, { id: toastId, event }].slice(-3));
         setTimeout(() => {
           setToasts((prev) => prev.filter((item) => item.id !== toastId));
-        }, 8000);
+        }, 5000);
         void fetchTasks();
       },
       setSseConnected,

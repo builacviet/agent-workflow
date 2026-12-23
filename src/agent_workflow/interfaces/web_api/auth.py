@@ -16,17 +16,13 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp
 
 _EXEMPT_PATHS = frozenset({"/healthz", "/metrics"})
-_WWW_AUTHENTICATE = 'Basic realm="Agent Workflow Admin"'
 
 
 def _unauthorized_response() -> JSONResponse:
     return JSONResponse(
         {"detail": "Unauthorized"},
         status_code=401,
-        headers={
-            "WWW-Authenticate": _WWW_AUTHENTICATE,
-            "Cache-Control": "no-store",
-        },
+        headers={"Cache-Control": "no-store"},
     )
 
 

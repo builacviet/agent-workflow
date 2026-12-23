@@ -21,7 +21,7 @@ export function ToastContainer({
 
   return (
     <div className="fixed bottom-4 right-4 z-40 flex w-80 flex-col gap-2">
-      {toasts.map(({ id, event }) => {
+      {toasts.slice(-3).map(({ id, event }) => {
         const level = event.toast.level;
         const Icon =
           level === 'error'
