@@ -18,7 +18,11 @@ from agent_workflow.application.exceptions import (
     InvalidApplicationRequestError,
     RuntimeContractError,
 )
-from agent_workflow.application.review.dtos import ReviewFinding, ReviewTask
+from agent_workflow.application.review.dtos import (
+    ReviewEvent,
+    ReviewFinding,
+    ReviewTask,
+)
 from agent_workflow.application.review.use_cases.get_review_context import (
     GetReviewContextOutput,
 )
@@ -112,6 +116,23 @@ def test_format_corrective_comment_markdown_zero_llm_template_and_bounds():
     assert bounded.endswith("...")
 
 
+def test_format_corrective_comment_markdown_distinguishes_ci_auto_repair_attempt():
+    req = _comment_request(
+        review_round=1,
+        previous_reviewed_sha=None,
+        unresolved_findings_count=0,
+        comment_kind="ci_repair",
+        ci_repair_attempt=1,
+        max_ci_repair_attempts=2,
+    )
+    body = format_corrective_comment_markdown(req)
+
+    assert "### CI Auto-Repair Fix Pushed — Attempt 1/2" in body
+    assert "Corrective Fix Pushed — Round" not in body
+    assert "Previous Reviewed SHA" not in body
+    assert "Findings Addressed" not in body
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -120,6 +141,14 @@ def test_format_corrective_comment_markdown_zero_llm_template_and_bounds():
         {"pr_number": 0},
         {"review_round": 0},
         {"head_sha": ""},
+        {"comment_kind": "unknown"},
+        {"comment_kind": "ci_repair", "ci_repair_attempt": None},
+        {"comment_kind": "ci_repair", "ci_repair_attempt": 0},
+        {
+            "comment_kind": "ci_repair",
+            "ci_repair_attempt": 1,
+            "max_ci_repair_attempts": 0,
+        },
     ],
 )
 def test_format_corrective_comment_markdown_fails_closed(overrides):
@@ -377,13 +406,21 @@ def _execution_fixture(
     corrective_commenter: ICorrectivePrCommenter | None,
     publish_fails: bool = False,
     pr_url: str = f"https://github.com/{REPOSITORY}/pull/42",
+    completed_review_rounds: int | None = None,
+    events: tuple[ReviewEvent, ...] = (),
+    unresolved_findings: tuple[tuple[ReviewFinding, str], ...] | None = None,
 ):
+    rounds = (
+        (1 if status == WorkflowStatus.CHANGES_REQUESTED else 0)
+        if completed_review_rounds is None
+        else completed_review_rounds
+    )
     claim = DispatchClaim(
         "a" * 32,
         "SH-04E-2",
         PREV_SHA,
         9_999_999_999.0,
-        1 if status == WorkflowStatus.CHANGES_REQUESTED else 0,
+        rounds,
         identity=DispatchIdentity(1, 2, "builacviet-wfc-coder", 123),
     )
     task = ReviewTask(
@@ -397,7 +434,7 @@ def _execution_fixture(
         requested_effort="medium",
         require_verified_effort=0,
         max_review_rounds=2,
-        completed_review_rounds=1 if status == WorkflowStatus.CHANGES_REQUESTED else 0,
+        completed_review_rounds=rounds,
         status=status,
         created_at=0,
         updated_at=0,
@@ -416,23 +453,29 @@ def _execution_fixture(
         suggested_correction="Do it",
         required_verification="pytest",
     )
+    findings = (
+        (
+            ((finding, "NOT_VERIFIED"),)
+            if status == WorkflowStatus.CHANGES_REQUESTED
+            else ()
+        )
+        if unresolved_findings is None
+        else unresolved_findings
+    )
+    is_review_correction = status == WorkflowStatus.CHANGES_REQUESTED and rounds > 0
     details = CoderAssignmentOutput(
         GetReviewContextOutput(
             task=task,
-            review_round=2 if status == WorkflowStatus.CHANGES_REQUESTED else 1,
-            rounds_remaining=1 if status == WorkflowStatus.CHANGES_REQUESTED else 2,
-            previous_reviewed_sha=PREV_SHA
-            if status == WorkflowStatus.CHANGES_REQUESTED
-            else None,
+            review_round=min(rounds + 1, 2),
+            rounds_remaining=2 - rounds,
+            previous_reviewed_sha=PREV_SHA if is_review_correction else None,
             previous_verdict=WorkflowStatus.CHANGES_REQUESTED
-            if status == WorkflowStatus.CHANGES_REQUESTED
+            if is_review_correction
             else None,
             previous_reviews=(),
-            events=(),
+            events=events,
         ),
-        ((finding, "NOT_VERIFIED"),)
-        if status == WorkflowStatus.CHANGES_REQUESTED
-        else (),
+        findings,
     )
     assignment = {
         "task_id": task.task_id,
@@ -567,3 +610,41 @@ def test_agent_execution_skips_corrective_comment_when_publish_fails():
     with pytest.raises(RuntimeContractError, match="push failed"):
         service.execute(claim, assignment, lambda: None)
     commenter.post_comment.assert_not_called()
+
+
+@pytest.mark.parametrize("repair_round", [1, 2])
+def test_agent_execution_posts_ci_auto_repair_comment_label_when_triggered_by_ci(
+    repair_round: int,
+):
+    commenter = Mock(spec=ICorrectivePrCommenter)
+    commenter.post_comment.return_value = CorrectiveCommentResult(
+        published=True, duplicate=False, comment_id=202
+    )
+    ci_event = ReviewEvent(
+        event_id=10,
+        task_id="SH-04E-2",
+        previous_status=WorkflowStatus.READY_IN_REVIEW,
+        next_status=WorkflowStatus.CHANGES_REQUESTED,
+        action="CI_FAILURE_REPAIR_REQUESTED",
+        sha=PREV_SHA,
+        timestamp=123.0,
+        metadata=json.dumps({"repair_round": repair_round}),
+    )
+    service, claim, assignment, _, _ = _execution_fixture(
+        status=WorkflowStatus.CHANGES_REQUESTED,
+        corrective_commenter=commenter,
+        completed_review_rounds=0,
+        events=(ci_event,),
+        unresolved_findings=(),
+    )
+
+    result = service.execute(claim, assignment, lambda: None)
+    assert result.head_sha == HEAD_SHA
+    commenter.post_comment.assert_called_once()
+    posted = commenter.post_comment.call_args.args[0]
+    assert posted.comment_kind == "ci_repair"
+    assert posted.ci_repair_attempt == repair_round
+    assert posted.max_ci_repair_attempts == 2
+    markdown = format_corrective_comment_markdown(posted)
+    assert f"### CI Auto-Repair Fix Pushed — Attempt {repair_round}/2" in markdown
+    assert "Corrective Fix Pushed — Round" not in markdown

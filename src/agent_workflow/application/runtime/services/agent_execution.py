@@ -12,6 +12,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
+from agent_workflow.application.ci.use_cases.request_ci_repair import (
+    MAX_CI_REPAIR_ROUNDS,
+)
 from agent_workflow.application.dispatch.ports import DispatchClaim
 from agent_workflow.application.exceptions import (
     InvalidApplicationRequestError,
@@ -23,6 +26,7 @@ from agent_workflow.application.review.use_cases.get_review_context import (
 )
 from agent_workflow.application.runtime.context_brief import IWorkerContextCompiler
 from agent_workflow.application.runtime.corrective_comment import (
+    CorrectiveCommentKind,
     CorrectiveCommentRequest,
     ICorrectivePrCommenter,
 )
@@ -715,6 +719,51 @@ class AgentExecutionService:
                 pass
             raise
 
+    @staticmethod
+    def _resolve_corrective_comment_kind(
+        details: CoderAssignmentOutput,
+    ) -> tuple[CorrectiveCommentKind, int | None]:
+        events = details.context.events
+        latest_changes = next(
+            (
+                event
+                for event in reversed(events)
+                if event.next_status == WorkflowStatus.CHANGES_REQUESTED
+            ),
+            None,
+        )
+        if (
+            latest_changes is not None
+            and latest_changes.action == "CI_FAILURE_REPAIR_REQUESTED"
+        ):
+            attempt: int | None = None
+            try:
+                parsed = json.loads(latest_changes.metadata)
+                if isinstance(parsed, dict):
+                    raw_round = parsed.get("repair_round")
+                    if type(raw_round) is int and raw_round > 0:
+                        attempt = raw_round
+            except (ValueError, TypeError):
+                attempt = None
+            if attempt is None:
+                attempt = max(
+                    1,
+                    sum(
+                        1
+                        for event in events
+                        if event.action == "CI_FAILURE_REPAIR_REQUESTED"
+                    ),
+                )
+            return "ci_repair", attempt
+        if (
+            latest_changes is None
+            and details.context.task.completed_review_rounds == 0
+            and details.context.previous_verdict is None
+            and not details.unresolved_findings
+        ):
+            return "ci_repair", 1
+        return "review", None
+
     def _post_corrective_comment_fail_safe(
         self,
         *,
@@ -724,6 +773,7 @@ class AgentExecutionService:
         test_summary: str,
     ) -> None:
         task = details.context.task
+        comment_kind, ci_repair_attempt = self._resolve_corrective_comment_kind(details)
         try:
             pr_number = int(pr_url.rsplit("/", 1)[1])
             request = CorrectiveCommentRequest(
@@ -736,6 +786,9 @@ class AgentExecutionService:
                 branch=task.branch,
                 unresolved_findings_count=len(details.unresolved_findings),
                 test_summary=test_summary,
+                comment_kind=comment_kind,
+                ci_repair_attempt=ci_repair_attempt,
+                max_ci_repair_attempts=MAX_CI_REPAIR_ROUNDS,
             )
             self._corrective_commenter.post_comment(request)
         except Exception as exc:

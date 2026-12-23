@@ -102,9 +102,12 @@ def test_sqlalchemy_ci_repair_repository_transitions_and_records_event():
         assert transitioned is True
 
     task = session.get(Task, "AUTO-02")
+    binding = session.get(CITask, "AUTO-02")
     assert task is not None
+    assert binding is not None
     assert task.status == WorkflowStatus.CHANGES_REQUESTED
     assert task.updated_at == 200.0
+    assert binding.repair_heads == 1
     events = session.query(TaskEvent).filter_by(task_id="AUTO-02").all()
     assert len(events) == 1
     assert events[0].action == "CI_FAILURE_REPAIR_REQUESTED"
@@ -150,6 +153,89 @@ def test_sqlalchemy_ci_repair_repository_fails_closed_at_repair_limit():
     assert task is not None
     assert task.status == WorkflowStatus.READY_IN_REVIEW
     assert session.query(TaskEvent).filter_by(task_id="AUTO-02").count() == 0
+
+
+def test_sqlalchemy_ci_repair_repository_increments_repair_heads_and_blocks_third():
+    session = _make_sqlite_session()
+    with session.begin():
+        session.add(_make_task(HEAD_1))
+        session.flush()
+        session.add(
+            CITask(
+                task_id="AUTO-02",
+                pr_number=42,
+                head_sha=HEAD_1,
+                verdict=CiVerdict.FAILURE,
+                repair_heads=0,
+            )
+        )
+
+    repo = SqlAlchemyCiRepairRepository(session)
+    with session.begin():
+        assert (
+            repo.request_repair(
+                task_id="AUTO-02",
+                pr_number=42,
+                head_sha=HEAD_1,
+                repair_round=1,
+                failure_summary="1st CI failure",
+                now=200.0,
+            )
+            is True
+        )
+    with session.begin():
+        task = session.get(Task, "AUTO-02")
+        binding = session.get(CITask, "AUTO-02")
+        assert task is not None and binding is not None
+        assert binding.repair_heads == 1
+        assert task.status == WorkflowStatus.CHANGES_REQUESTED
+        task.status = WorkflowStatus.READY_IN_REVIEW
+        task.current_head_sha = HEAD_2
+        binding.head_sha = HEAD_2
+        binding.verdict = CiVerdict.FAILURE
+
+    with session.begin():
+        assert (
+            repo.request_repair(
+                task_id="AUTO-02",
+                pr_number=42,
+                head_sha=HEAD_2,
+                repair_round=2,
+                failure_summary="2nd CI failure",
+                now=300.0,
+            )
+            is True
+        )
+    with session.begin():
+        task = session.get(Task, "AUTO-02")
+        binding = session.get(CITask, "AUTO-02")
+        assert task is not None and binding is not None
+        assert binding.repair_heads == 2
+        assert task.status == WorkflowStatus.CHANGES_REQUESTED
+        task.status = WorkflowStatus.READY_IN_REVIEW
+        task.current_head_sha = HEAD_3
+        binding.head_sha = HEAD_3
+        binding.verdict = CiVerdict.FAILURE
+
+    with session.begin():
+        assert (
+            repo.request_repair(
+                task_id="AUTO-02",
+                pr_number=42,
+                head_sha=HEAD_3,
+                repair_round=3,
+                failure_summary="3rd CI failure",
+                now=400.0,
+            )
+            is False
+        )
+    with session.begin():
+        task = session.get(Task, "AUTO-02")
+        binding = session.get(CITask, "AUTO-02")
+        assert task is not None and binding is not None
+        assert binding.repair_heads == 2
+        assert task.status == WorkflowStatus.READY_IN_REVIEW
+        assert session.query(TaskEvent).filter_by(task_id="AUTO-02").count() == 2
 
 
 def test_ci_failure_auto_repair_then_pass_and_limit_through_ci_controller():
@@ -249,18 +335,19 @@ def test_ci_failure_auto_repair_then_pass_and_limit_through_ci_controller():
     resp = ci_controller.run_ci_pass(uc_fail, ci_controller.CiRunRequest(startup=False))
     assert resp == ci_controller.CiRunResponse(observed_count=1, blocked_count=0)
 
-    # 2) Simulate repair handoff -> new HEAD_2, repair_heads=1, READY_IN_REVIEW, CI PASS
+    # 2) Simulate repair handoff -> new HEAD_2, READY_IN_REVIEW, CI PASS
+    # Note: repair_heads was already incremented to 1 by SqlAlchemyCiRepairRepository.
     with session.begin():
         task = session.get(Task, "AUTO-02")
         assert task is not None
         assert task.status == WorkflowStatus.CHANGES_REQUESTED
         binding = session.get(CITask, "AUTO-02")
         assert binding is not None
+        assert binding.repair_heads == 1
         task.status = WorkflowStatus.READY_IN_REVIEW
         task.current_head_sha = HEAD_2
         binding.head_sha = HEAD_2
         binding.verdict = CiVerdict.BLOCKED
-        binding.repair_heads = 1
 
     reader.tracked.return_value = (
         CiTrackedTaskSnapshot("AUTO-02", 42, HEAD_2, "BLOCKED", 1),
