@@ -420,7 +420,7 @@ def test_basic_auth_fail_closed_and_healthz_exempt(tmp_path: Path) -> None:
     # Protected endpoints fail closed when env is missing
     res = client.get("/api/tasks", headers=_basic_auth_header("admin", "pass"))
     assert res.status_code == 401
-    assert "WWW-Authenticate" in res.headers
+    assert "WWW-Authenticate" not in res.headers
 
 
 def test_metrics_does_not_leak_secrets(
@@ -439,11 +439,12 @@ def test_metrics_does_not_leak_secrets(
 def test_basic_auth_rejects_invalid_and_accepts_valid(tmp_path: Path) -> None:
     client, _ = _make_client(tmp_path)
 
-    assert client.get("/api/tasks").status_code == 401
-    assert (
-        client.get("/api/tasks", headers={"Authorization": "Bearer abc"}).status_code
-        == 401
-    )
+    missing = client.get("/api/tasks")
+    assert missing.status_code == 401
+    assert "WWW-Authenticate" not in missing.headers
+    invalid = client.get("/api/tasks", headers={"Authorization": "Bearer abc"})
+    assert invalid.status_code == 401
+    assert "WWW-Authenticate" not in invalid.headers
     assert (
         client.get("/api/tasks", headers={"Authorization": "Basic !!!"}).status_code
         == 401
@@ -668,6 +669,25 @@ def test_sse_events_and_logs_stream_formatting(tmp_path: Path) -> None:
     assert "2026-12-23T04:00:00Z [INFO] [code] dispatch_started" in logs_res.text
     assert "ghp_supersecret123456" not in logs_res.text
     assert "[REDACTED]" in logs_res.text
+
+
+def test_sse_fresh_connection_skips_history_and_reconnect_resumes(
+    tmp_path: Path,
+) -> None:
+    client, _ = _make_client(tmp_path, max_sse_iterations=1)
+    headers = _basic_auth_header("admin", "super-secret-password")
+
+    fresh = client.get("/api/events/stream", headers=headers)
+    assert fresh.status_code == 200
+    assert "event: task_status" not in fresh.text
+
+    resumed = client.get(
+        "/api/events/stream",
+        headers={**headers, "Last-Event-ID": "10"},
+    )
+    assert resumed.status_code == 200
+    assert '"event_id":11' in resumed.text
+    assert '"event_id":10' not in resumed.text
 
 
 def test_task_log_reader_loki_and_jsonl_fallback(tmp_path: Path) -> None:
