@@ -128,12 +128,22 @@ export function PhasePipelineStepper({
                   <span className="text-[#111827]">
                     {formatDurationMs(step.duration_ms)}
                   </span>
-                  <span>
+                  <span
+                    className={
+                      !hasTokens && !hasChars && step.outcome
+                        ? status === 'done'
+                          ? 'font-semibold text-emerald-700'
+                          : status === 'failed'
+                            ? 'font-semibold text-red-700'
+                            : 'font-semibold text-amber-700'
+                        : undefined
+                    }
+                  >
                     {hasTokens
                       ? `${formatCompactNumber(step.total_tokens)} tok`
                       : hasChars
                         ? `${formatCompactNumber(step.prompt_chars)} ch`
-                        : '—'}
+                        : step.outcome || '—'}
                   </span>
                 </div>
 

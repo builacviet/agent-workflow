@@ -10,6 +10,7 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from agent_workflow.domain.states import CiVerdict
 from agent_workflow.observability.redaction import sanitize_log_text
 
 PIPELINE_PHASES: tuple[str, ...] = (
@@ -107,6 +108,46 @@ def _infer_active_phase_from_detail(task_detail: Any | None) -> str | None:
     return None
 
 
+def _extract_ci_verdict(task_detail: Any | None) -> str | None:
+    if task_detail is None:
+        return None
+    ci_summary = (
+        task_detail.get("ci_summary")
+        if isinstance(task_detail, Mapping)
+        else getattr(task_detail, "ci_summary", None)
+    )
+    if ci_summary is None:
+        return None
+    verdict = _read_attr(ci_summary, "verdict").strip().upper()
+    return verdict or None
+
+
+def _apply_ci_verdict(
+    ci_state: dict[str, Any],
+    task_detail: Any | None,
+) -> None:
+    verdict = _extract_ci_verdict(task_detail)
+    if verdict is None:
+        return
+    if verdict == CiVerdict.SUCCESS:
+        ci_state["status"] = "done"
+        ci_state["outcome"] = "PASS"
+        return
+    if verdict == CiVerdict.FAILURE:
+        ci_state["status"] = "failed"
+        ci_state["outcome"] = "FAIL"
+        return
+    if verdict == CiVerdict.BLOCKED:
+        task_status = _read_attr(task_detail, "status").strip().upper()
+        is_waiting_ci = ci_state["status"] == "active" or task_status in {
+            "AWAITING_HANDOFF",
+            "CI_PENDING",
+            "AWAITING_CI",
+        }
+        ci_state["status"] = "active" if is_waiting_ci else "pending"
+        ci_state["outcome"] = "WAIT"
+
+
 def aggregate_phase_telemetry(
     task_id: str,
     log_entries: Iterable[Any],
@@ -176,6 +217,8 @@ def aggregate_phase_telemetry(
     active_phase = _infer_active_phase_from_detail(task_detail)
     if active_phase is not None and state[active_phase]["status"] == "pending":
         state[active_phase]["status"] = "active"
+
+    _apply_ci_verdict(state["ci"], task_detail)
 
     phases = [state[phase] for phase in PIPELINE_PHASES]
     total_duration_ms = round(

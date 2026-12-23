@@ -10,6 +10,7 @@ from starlette.testclient import TestClient
 
 from agent_workflow.application.exceptions import PersistenceUnavailableError
 from agent_workflow.composition.web_api_deps import (
+    CISummary,
     DispatchBannerDetail,
     LogEntry,
     TaskLogReader,
@@ -224,3 +225,94 @@ def test_web_api_get_task_phases_endpoint_and_fail_safe(tmp_path: Path) -> None:
     assert degraded_resp.status_code == 200
     degraded_body = degraded_resp.json()
     assert all(item["status"] == "pending" for item in degraded_body["phases"])
+
+
+def test_aggregate_phase_telemetry_maps_ci_verdict_from_task_detail() -> None:
+    success_detail = SimpleNamespace(
+        task_id="SH-05-2D",
+        status="READY_IN_REVIEW",
+        latest_dispatch=None,
+        ci_summary=CISummary(
+            pr_number=42,
+            head_sha="a" * 40,
+            verdict="SUCCESS",
+            repair_heads=0,
+            pr_checked_at=1700000000.0,
+            latest_observation_reason="all checks passed",
+            latest_observation_at="2026-12-23T02:00:00Z",
+        ),
+    )
+    success_res = aggregate_phase_telemetry("SH-05-2D", [], task_detail=success_detail)
+    success_ci = {p["phase"]: p for p in success_res["phases"]}["ci"]
+    assert success_ci["status"] == "done"
+    assert success_ci["outcome"] == "PASS"
+
+    failure_detail = SimpleNamespace(
+        task_id="SH-05-2D",
+        status="AWAITING_HANDOFF",
+        latest_dispatch=None,
+        ci_summary=CISummary(
+            pr_number=42,
+            head_sha="a" * 40,
+            verdict="FAILURE",
+            repair_heads=1,
+            pr_checked_at=1700000000.0,
+            latest_observation_reason="pytest failed",
+            latest_observation_at="2026-12-23T02:00:00Z",
+        ),
+    )
+    failure_res = aggregate_phase_telemetry("SH-05-2D", [], task_detail=failure_detail)
+    failure_ci = {p["phase"]: p for p in failure_res["phases"]}["ci"]
+    assert failure_ci["status"] == "failed"
+    assert failure_ci["outcome"] == "FAIL"
+
+    waiting_detail = SimpleNamespace(
+        task_id="SH-05-2D",
+        status="AWAITING_HANDOFF",
+        latest_dispatch=None,
+        ci_summary={"verdict": "BLOCKED"},
+    )
+    waiting_res = aggregate_phase_telemetry("SH-05-2D", [], task_detail=waiting_detail)
+    waiting_ci = {p["phase"]: p for p in waiting_res["phases"]}["ci"]
+    assert waiting_ci["status"] == "active"
+    assert waiting_ci["outcome"] == "WAIT"
+
+    escalated_detail = SimpleNamespace(
+        task_id="SH-05-2D",
+        status="ESCALATED",
+        latest_dispatch=None,
+        ci_summary={"verdict": "BLOCKED"},
+    )
+    escalated_res = aggregate_phase_telemetry(
+        "SH-05-2D", [], task_detail=escalated_detail
+    )
+    escalated_ci = {p["phase"]: p for p in escalated_res["phases"]}["ci"]
+    assert escalated_ci["status"] == "pending"
+    assert escalated_ci["outcome"] == "WAIT"
+
+
+def test_web_api_get_task_phases_includes_ci_verdict() -> None:
+    env = {"ADMIN_UI_USER": "admin", "ADMIN_UI_PASSWORD": "secret"}
+    headers = _basic_auth_header("admin", "secret")
+    detail = SimpleNamespace(
+        task_id="SH-05-2D",
+        status="READY_IN_REVIEW",
+        latest_dispatch=None,
+        ci_summary=CISummary(
+            pr_number=99,
+            head_sha="b" * 40,
+            verdict="SUCCESS",
+            repair_heads=0,
+            pr_checked_at=1700000000.0,
+            latest_observation_reason=None,
+            latest_observation_at=None,
+        ),
+    )
+    backend = _PhasesFakeBackend(task_detail=detail)
+    client = TestClient(create_web_api_app(backend, environ=env))  # type: ignore[arg-type]
+
+    resp = client.get("/api/tasks/SH-05-2D/phases", headers=headers)
+    assert resp.status_code == 200
+    by_phase = {item["phase"]: item for item in resp.json()["phases"]}
+    assert by_phase["ci"]["status"] == "done"
+    assert by_phase["ci"]["outcome"] == "PASS"

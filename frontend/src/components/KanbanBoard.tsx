@@ -102,7 +102,9 @@ export function KanbanBoard({
     }
     for (const task of filteredTasks) {
       const colId = mapStatusToColumn(task.status);
-      grouped[colId].push(task);
+      if (colId && grouped[colId]) {
+        grouped[colId].push(task);
+      }
     }
     return grouped;
   }, [filteredTasks]);
@@ -175,7 +177,7 @@ export function KanbanBoard({
 
       {/* Columns */}
       <div className="flex-1 overflow-x-auto p-6">
-        <div className="grid min-w-[1140px] grid-cols-6 gap-4">
+        <div className="grid min-w-[1330px] grid-cols-7 gap-4">
           {KANBAN_COLUMNS.map((column) => {
             const colTasks = tasksByColumn[column.id] || [];
             return (

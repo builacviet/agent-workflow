@@ -4,6 +4,7 @@ export type KanbanColumnId =
   | 'AWAITING'
   | 'BLOCKED'
   | 'IN_REVIEW'
+  | 'APPROVED'
   | 'MERGED';
 
 export interface KanbanColumnDef {
@@ -18,25 +19,29 @@ export const KANBAN_COLUMNS: KanbanColumnDef[] = [
   { id: 'AWAITING', label: 'AWAITING', dotColor: 'bg-amber-500' },
   { id: 'BLOCKED', label: 'BLOCKED', dotColor: 'bg-red-500' },
   { id: 'IN_REVIEW', label: 'IN_REVIEW', dotColor: 'bg-amber-500' },
+  { id: 'APPROVED', label: 'APPROVED', dotColor: 'bg-teal-500' },
   { id: 'MERGED', label: 'MERGED', dotColor: 'bg-emerald-500' },
 ];
 
-export function mapStatusToColumn(status: string): KanbanColumnId {
+export function mapStatusToColumn(status: string): KanbanColumnId | null {
   const normalized = status.toUpperCase();
+  if (normalized === 'CANCELLED') return null;
   if (normalized === 'DRAFT') return 'DRAFT';
   if (normalized === 'QUEUED') return 'QUEUED';
   if (
     normalized === 'BLOCKED' ||
     normalized === 'PRE_PUBLISH_BLOCKED' ||
-    normalized === 'ESCALATED' ||
-    normalized === 'CANCELLED'
+    normalized === 'ESCALATED'
   ) {
     return 'BLOCKED';
   }
   if (normalized === 'IN_REVIEW' || normalized === 'REVIEWING') {
     return 'IN_REVIEW';
   }
-  if (normalized === 'MERGED' || normalized === 'APPROVED') {
+  if (normalized === 'APPROVED') {
+    return 'APPROVED';
+  }
+  if (normalized === 'MERGED') {
     return 'MERGED';
   }
   return 'AWAITING';
