@@ -283,7 +283,7 @@ def test_reconcile_ci_triggers_repair_when_compose_smoke_fails_and_other_jobs_pa
         "head": {"sha": HEAD},
     }
     checks.list_check_runs.return_value = {
-        "total_count": 3,
+        "total_count": len(REQUIRED_CI_JOBS),
         "check_runs": [
             {
                 "id": 5 + idx,
@@ -339,7 +339,7 @@ def test_reconcile_ci_triggers_repair_when_compose_smoke_fails_and_other_jobs_pa
 def test_controller_checks_client_attaches_failed_steps():
     responses = {
         f"/repos/{REPO}/commits/{HEAD}/check-runs?filter=all&per_page=100&page=1": {
-            "total_count": 3,
+            "total_count": len(REQUIRED_CI_JOBS),
             "check_runs": [
                 {
                     "id": 99 + idx,
@@ -372,7 +372,7 @@ def test_controller_checks_client_attaches_failed_steps():
             ],
         },
         f"/repos/{REPO}/actions/runs/77/jobs?filter=all&per_page=100&page=1": {
-            "total_count": 3,
+            "total_count": len(REQUIRED_CI_JOBS),
             "jobs": [
                 {
                     "id": 99 + idx,
@@ -402,7 +402,7 @@ def test_controller_checks_client_attaches_failed_steps():
         request_json=lambda _m, path, _t: responses[path],
     )
     result = client.list_check_runs(REPO, HEAD)
-    assert result["total_count"] == 3
+    assert result["total_count"] == len(REQUIRED_CI_JOBS)
     assert result["check_runs"][0]["failed_steps"] == ["Run pytest"]
 
 

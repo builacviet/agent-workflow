@@ -92,7 +92,7 @@ def test_c01_true_head_success_and_serializable_evidence():
     client = FakeGitHub()
     ev = verdict(client)
     assert ev.verdict == "SUCCESS" and ev.tested_sha == HEAD
-    assert ev.check_run_id == 21 and ev.check_name == "Python tests"
+    assert ev.check_run_id == 22 and ev.check_name == "Python tests"
     assert ev.as_dict()["observed_at"] == WHEN.isoformat()
     assert client.calls == ["pr", ("checks", HEAD), "pr"]
 
@@ -113,6 +113,14 @@ def test_c01_true_head_success_and_serializable_evidence():
         (
             [
                 run(id=19, name="Python tests"),
+                run(id=20, name="PostgreSQL Alembic migration"),
+                run(id=21, name="PostgreSQL dev Compose smoke"),
+            ],
+            "REQUIRED_CHECK_MISSING",
+        ),
+        (
+            [
+                run(id=19, name="Python tests"),
                 run(
                     id=20,
                     name="PostgreSQL Alembic migration",
@@ -120,6 +128,7 @@ def test_c01_true_head_success_and_serializable_evidence():
                     conclusion=None,
                 ),
                 run(id=21, name="PostgreSQL dev Compose smoke"),
+                run(id=22, name="Frontend build & typecheck"),
             ],
             "CHECK_PENDING",
         ),
@@ -128,6 +137,7 @@ def test_c01_true_head_success_and_serializable_evidence():
                 run(id=19, name="Python tests"),
                 run(id=20, name="PostgreSQL Alembic migration", conclusion="neutral"),
                 run(id=21, name="PostgreSQL dev Compose smoke"),
+                run(id=22, name="Frontend build & typecheck"),
             ],
             "CHECK_CONCLUSION_UNVERIFIED",
         ),
@@ -136,6 +146,7 @@ def test_c01_true_head_success_and_serializable_evidence():
                 run(id=19, name="Python tests"),
                 run(id=20, name="PostgreSQL Alembic migration", conclusion=None),
                 run(id=21, name="PostgreSQL dev Compose smoke"),
+                run(id=22, name="Frontend build & typecheck"),
             ],
             "CHECK_CONCLUSION_UNVERIFIED",
         ),

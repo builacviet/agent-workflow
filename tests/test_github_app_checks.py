@@ -102,10 +102,20 @@ def test_app_adapter_paginates_all_checks_before_verdict():
                             "status": "completed",
                             "conclusion": "success",
                         },
+                        {
+                            "id": 203,
+                            "name": "Frontend build & typecheck",
+                            "head_sha": SHA,
+                            "run_id": 456,
+                            "run_attempt": 1,
+                            "workflow_name": "V1 CI",
+                            "status": "completed",
+                            "conclusion": "success",
+                        },
                     ]
                 )
             return {
-                "total_count": 103,
+                "total_count": 104,
                 "jobs": jobs,
             }
         assert "/check-runs?" in path and "filter=all" in path
@@ -145,10 +155,20 @@ def test_app_adapter_paginates_all_checks_before_verdict():
                         "conclusion": "success",
                         "completed_at": "2026-11-10T00:00:00Z",
                     },
+                    {
+                        "id": 203,
+                        "name": "Frontend build & typecheck",
+                        "head_sha": SHA,
+                        "check_suite": {"id": 456},
+                        "app": {"slug": "github-actions"},
+                        "status": "completed",
+                        "conclusion": "success",
+                        "completed_at": "2026-11-10T00:00:00Z",
+                    },
                 ]
             )
         return {
-            "total_count": 103,
+            "total_count": 104,
             "check_runs": check_runs,
         }
 
@@ -369,7 +389,7 @@ def test_n1_cancelled_or_timed_out_job_recovers_on_green_rerun(cancel_conclusion
     run["jobs"].append((602, 2, "success"))
     recovered = _n1_history_verdict([run])
     assert (recovered.verdict, recovered.reason) == ("SUCCESS", "REQUIRED_CHECK_PASSED")
-    assert (recovered.check_run_id, recovered.run_attempt) == (6022, 2)
+    assert (recovered.check_run_id, recovered.run_attempt) == (6023, 2)
 
 
 def test_n1_cancelled_run_without_allocated_job_does_not_wedge_other_run():
@@ -494,7 +514,7 @@ def test_app_adapter_accepts_pull_request_event_with_exact_head_and_ignores_othe
             }
         if "/commits/" in path and "/check-runs?" in path:
             return {
-                "total_count": 3,
+                "total_count": len(REQUIRED_CI_JOBS),
                 "check_runs": [
                     {
                         "id": 701 + idx,
@@ -541,7 +561,7 @@ def test_app_adapter_accepts_pull_request_event_with_exact_head_and_ignores_othe
             }
         if "/actions/runs/901/jobs?" in path:
             return {
-                "total_count": 3,
+                "total_count": len(REQUIRED_CI_JOBS),
                 "jobs": [
                     {
                         "id": 701 + idx,
@@ -581,6 +601,7 @@ def test_app_adapter_reports_failure_when_postgres_job_fails_and_other_jobs_pass
         "Python tests": "success",
         "PostgreSQL Alembic migration": "failure",
         "PostgreSQL dev Compose smoke": "success",
+        "Frontend build & typecheck": "success",
     }
 
     def api(method, path, token):
@@ -593,7 +614,7 @@ def test_app_adapter_reports_failure_when_postgres_job_fails_and_other_jobs_pass
             }
         if "/commits/" in path and "/check-runs?" in path:
             return {
-                "total_count": 3,
+                "total_count": len(REQUIRED_CI_JOBS),
                 "check_runs": [
                     {
                         "id": 701 + idx,
@@ -628,7 +649,7 @@ def test_app_adapter_reports_failure_when_postgres_job_fails_and_other_jobs_pass
             }
         if "/actions/runs/901/jobs?" in path:
             return {
-                "total_count": 3,
+                "total_count": len(REQUIRED_CI_JOBS),
                 "jobs": [
                     {
                         "id": 701 + idx,
