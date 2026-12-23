@@ -57,6 +57,12 @@ from agent_workflow.observability.redaction import sanitize_log_text
 
 _LOGGER = logging.getLogger(__name__)
 _MAX_BODY_BYTES = 1024 * 1024  # 1 MiB
+_PROMETHEUS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
+_METRICS_BODY = (
+    "# HELP agent_workflow_service_up Whether the service is up (1 = up).\n"
+    "# TYPE agent_workflow_service_up gauge\n"
+    'agent_workflow_service_up{service="admin-api"} 1\n'
+)
 
 
 class IWebApiBackend(Protocol):
@@ -176,6 +182,13 @@ def create_web_api_app(
 
     async def healthz(_request: Request) -> Response:
         return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
+
+    async def metrics(_request: Request) -> Response:
+        return Response(
+            content=_METRICS_BODY,
+            media_type=_PROMETHEUS_CONTENT_TYPE,
+            headers={"Cache-Control": "no-store"},
+        )
 
     async def list_tasks(request: Request) -> Response:
         status = request.query_params.get("status") or None
@@ -372,6 +385,7 @@ def create_web_api_app(
 
     routes = [
         Route("/healthz", healthz, methods=["GET"]),
+        Route("/metrics", metrics, methods=["GET"]),
         Route("/api/tasks", list_tasks, methods=["GET"]),
         Route("/api/tasks", create_task, methods=["POST"]),
         Route("/api/tasks/{task_id}", get_task, methods=["GET"]),

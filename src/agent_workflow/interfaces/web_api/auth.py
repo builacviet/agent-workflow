@@ -15,7 +15,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp
 
-_EXEMPT_PATHS = frozenset({"/healthz"})
+_EXEMPT_PATHS = frozenset({"/healthz", "/metrics"})
 _WWW_AUTHENTICATE = 'Basic realm="Agent Workflow Admin"'
 
 
@@ -77,7 +77,7 @@ def verify_basic_auth_header(
 
 
 class AdminBasicAuthMiddleware(BaseHTTPMiddleware):
-    """Protect all Web Admin API endpoints except /healthz with HTTP Basic Auth."""
+    """Protect all Web Admin API endpoints except /healthz and /metrics with HTTP Basic Auth."""
 
     def __init__(
         self,
