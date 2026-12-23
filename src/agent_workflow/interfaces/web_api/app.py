@@ -36,6 +36,7 @@ from agent_workflow.application.task.backlog_dtos import (
 from agent_workflow.domain.exceptions import BusinessRuleError, DomainError
 from agent_workflow.domain.runtime.dynamic_config import AgentConfig, RoleRoutingConfig
 from agent_workflow.interfaces.web_api.auth import AdminBasicAuthMiddleware
+from agent_workflow.interfaces.web_api.phases import aggregate_phase_telemetry
 from agent_workflow.interfaces.web_api.schemas import (
     CreateTaskRequest,
     ReopenTaskRequest,
@@ -208,6 +209,31 @@ def create_web_api_app(
             if detail is None:
                 return _json_error(404, "unknown task")
             return JSONResponse({"task": serialize_task_detail(detail)})
+        except Exception as exc:
+            return _handle_exception(exc)
+
+    async def get_task_phases(request: Request) -> Response:
+        task_id = request.path_params["task_id"]
+        try:
+            detail = backend.get_task_detail(task_id)
+            if detail is None:
+                return _json_error(404, "unknown task")
+            try:
+                log_entries = backend.read_task_logs(task_id, limit=500)
+            except (
+                CorruptedPersistenceDataError,
+                PersistenceUnavailableError,
+                OSError,
+                ValueError,
+            ):
+                log_entries = []
+            return JSONResponse(
+                aggregate_phase_telemetry(
+                    task_id,
+                    log_entries,
+                    task_detail=detail,
+                )
+            )
         except Exception as exc:
             return _handle_exception(exc)
 
@@ -389,6 +415,7 @@ def create_web_api_app(
         Route("/api/tasks", list_tasks, methods=["GET"]),
         Route("/api/tasks", create_task, methods=["POST"]),
         Route("/api/tasks/{task_id}", get_task, methods=["GET"]),
+        Route("/api/tasks/{task_id}/phases", get_task_phases, methods=["GET"]),
         Route("/api/tasks/{task_id}", update_task, methods=["PATCH"]),
         Route("/api/tasks/{task_id}/authorize", authorize_task, methods=["POST"]),
         Route("/api/tasks/{task_id}/reopen", reopen_task, methods=["POST"]),
