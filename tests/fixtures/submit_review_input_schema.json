@@ -11,6 +11,8 @@
         "severity": {
           "enum": [
             "low",
+            "minor",
+            "suggestion",
             "medium",
             "high",
             "critical"

@@ -29,7 +29,7 @@ class ClaimReviewUseCase:
         clock: Callable[[], float],
         token: Callable[[], str],
         require_ci: bool,
-        lease_seconds: int = 900,
+        lease_seconds: int = 300,
     ):
         self.uow = uow
         self.repository = repository

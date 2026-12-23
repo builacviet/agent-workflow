@@ -84,3 +84,28 @@ def test_expired_claim_is_recovered_before_reclaim():
     repo.expire.assert_called_once_with(repo.lock_task.return_value, old, 100)
     assert result.claim_token == "new"
     uow.commit.assert_called_once_with()
+
+
+def test_default_claim_lease_is_five_minutes_and_expires_at_boundary():
+    uow = MagicMock(spec=IUnitOfWork)
+    repo = Mock()
+    repo.lock_task.return_value = TASK
+    repo.active_claim.return_value = None
+    repo.has_successful_ci.return_value = True
+    case = ClaimReviewUseCase(
+        uow, repo, clock=lambda: 100, token=lambda: "token", require_ci=True
+    )
+
+    result = case.execute(ClaimReviewInput("T", HEAD, "lead"))
+
+    assert result.lease_expiration == 400
+    claim = repo.claim.call_args.args[1]
+    assert claim.expires_at == 100 + 300
+
+    repo.lock_task.return_value = replace(TASK, status="IN_REVIEW")
+    repo.active_claim.return_value = claim
+    case.clock = lambda: 400
+    repo.claim.reset_mock()
+    case.execute(ClaimReviewInput("T", HEAD, "lead"))
+    repo.expire.assert_called_once_with(repo.lock_task.return_value, claim, 400)
+    assert repo.claim.called

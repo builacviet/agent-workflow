@@ -59,7 +59,7 @@ def test_claim_checks_ci_and_commits_only_after_validation():
     calls.reset_mock()
     repo.has_successful_ci.return_value = True
     result = case.execute(ClaimReviewInput("T", HEAD, "lead"))
-    assert result.claim_token == "token" and result.lease_expiration == 1000
+    assert result.claim_token == "token" and result.lease_expiration == 400
     repo.claim.assert_called_once()
     assert calls.mock_calls == [
         call.uow.__enter__(),
@@ -67,7 +67,7 @@ def test_claim_checks_ci_and_commits_only_after_validation():
         call.repo.active_claim("T"),
         call.repo.has_successful_ci("T", HEAD),
         call.repo.claim(
-            TASK, ClaimFacts("token", "lead", HEAD, 1000, "ACTIVE", None), 100
+            TASK, ClaimFacts("token", "lead", HEAD, 400, "ACTIVE", None), 100
         ),
         call.uow.commit(),
         call.uow.__exit__(None, None, None),

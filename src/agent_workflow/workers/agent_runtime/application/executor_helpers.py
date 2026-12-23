@@ -60,12 +60,14 @@ REVIEW_VERDICT_CONTRACT = (
     "with keys: verdict, summary, findings, prior_resolutions, "
     "blocking_count, reviewed_head_sha. "
     "verdict must be APPROVED, CHANGES_REQUESTED, or ESCALATED. "
-    "Each finding has finding_id, severity (low, medium, high, critical), "
+    "Each finding has finding_id, severity (low, minor, suggestion, medium, high, critical), "
     "acceptance_criterion, file_path, optional positive integer line, "
     "description, suggested_correction, and required_verification. "
     "prior_resolutions maps prior finding IDs to FIXED, NOT_FIXED, "
     "PARTIALLY_FIXED, or NOT_VERIFIED; use {} when there are none. "
     "blocking_count must be a non-negative integer. "
+    "APPROVED may include low, minor, or suggestion findings only when blocking_count is 0; "
+    "critical/high findings or blocking_count > 0 must not be APPROVED. "
     "reviewed_head_sha must be the exact reviewed HEAD."
 )
 

@@ -268,8 +268,8 @@ def test_run_review_pass_happy_path_approved(tmp_path: Path):
 
 
 def test_validate_verdict_payload_fails_closed_on_invalid_verdicts():
-    # APPROVED with non-empty findings must fail closed
-    with pytest.raises(BusinessRuleError, match="no new findings"):
+    # APPROVED with a blocking finding must fail closed
+    with pytest.raises(BusinessRuleError, match="approval cannot include blocking"):
         validate_verdict_payload(
             ReviewVerdictPayload(
                 verdict="APPROVED",
@@ -277,7 +277,7 @@ def test_validate_verdict_payload_fails_closed_on_invalid_verdicts():
                 findings=[
                     {
                         "finding_id": "F-1",
-                        "severity": "low",
+                        "severity": "high",
                         "acceptance_criterion": "AC-01",
                         "file_path": "src/a.py",
                         "description": "Minor issue",
@@ -286,6 +286,61 @@ def test_validate_verdict_payload_fails_closed_on_invalid_verdicts():
                     }
                 ],
                 prior_resolutions={},
+            ),
+            review_round=1,
+            prior_finding_ids=set(),
+        )
+
+
+@pytest.mark.parametrize("severity", ["low", "minor", "suggestion"])
+def test_approved_verdict_preserves_non_blocking_findings(severity):
+    finding = {
+        "finding_id": "F-1",
+        "severity": severity,
+        "acceptance_criterion": "AC-01",
+        "file_path": "src/a.py",
+        "description": "Small suggestion",
+        "suggested_correction": "Consider adjustment",
+        "required_verification": "pytest",
+    }
+    verdict, _, findings, _ = validate_verdict_payload(
+        ReviewVerdictPayload(
+            verdict="APPROVED",
+            summary="Approved",
+            findings=[finding],
+            prior_resolutions={},
+            blocking_count=0,
+        ),
+        review_round=1,
+        prior_finding_ids=set(),
+    )
+    assert verdict is WorkflowStatus.APPROVED
+    assert len(findings) == 1
+    assert findings[0].severity == severity
+
+
+@pytest.mark.parametrize(
+    ("severity", "blocking_count"), [("high", 0), ("critical", 0), ("low", 1)]
+)
+def test_approved_verdict_rejects_blocking_findings(severity, blocking_count):
+    with pytest.raises(BusinessRuleError, match="approval cannot include blocking"):
+        validate_verdict_payload(
+            ReviewVerdictPayload(
+                verdict="APPROVED",
+                summary="Approved",
+                findings=[
+                    {
+                        "finding_id": "F-1",
+                        "severity": severity,
+                        "acceptance_criterion": "AC-01",
+                        "file_path": "src/a.py",
+                        "description": "Issue",
+                        "suggested_correction": "Fix",
+                        "required_verification": "pytest",
+                    }
+                ],
+                prior_resolutions={},
+                blocking_count=blocking_count,
             ),
             review_round=1,
             prior_finding_ids=set(),

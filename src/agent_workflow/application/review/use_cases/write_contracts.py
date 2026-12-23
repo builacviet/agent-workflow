@@ -30,7 +30,7 @@ class ClaimReviewOutput:
     lease_expiration: float
 
 
-FindingSeverity = Literal["low", "medium", "high", "critical"]
+FindingSeverity = Literal["low", "minor", "suggestion", "medium", "high", "critical"]
 Resolution = Literal["FIXED", "NOT_FIXED", "PARTIALLY_FIXED", "NOT_VERIFIED"]
 
 _REVIEW_VERDICTS = (
