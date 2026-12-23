@@ -181,3 +181,21 @@ export interface TaskLogEvent {
   task_id: string;
   line: string;
 }
+
+export type PhasePipelineStatus = 'done' | 'active' | 'failed' | 'pending';
+
+export interface PhaseTelemetryItem {
+  phase: 'prepare' | 'code' | 'test' | 'publish' | 'ci' | 'review' | string;
+  status: PhasePipelineStatus;
+  duration_ms: number | null;
+  total_tokens: number | null;
+  prompt_chars: number | null;
+  outcome: string | null;
+}
+
+export interface TaskPhasesResponse {
+  task_id: string;
+  phases: PhaseTelemetryItem[];
+  total_duration_ms: number;
+  total_tokens: number;
+}

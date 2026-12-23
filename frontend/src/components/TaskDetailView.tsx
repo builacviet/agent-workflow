@@ -13,16 +13,18 @@ import {
 import {
   authorizeTask,
   getTaskDetail,
+  getTaskPhases,
   reopenTask,
   subscribeTaskLogs,
 } from '../api/client';
-import type { TaskDetail } from '../types/api';
+import type { TaskDetail, TaskPhasesResponse } from '../types/api';
 import {
   formatTimestamp,
   isBlockedStatus,
   shortSha,
 } from '../utils/status';
 import { EditTaskModal } from './EditTaskModal';
+import { PhasePipelineStepper } from './PhasePipelineStepper';
 import { StatusBadge } from './StatusBadge';
 
 interface TaskDetailViewProps {
@@ -37,6 +39,7 @@ export function TaskDetailView({
   onTaskMutated,
 }: TaskDetailViewProps) {
   const [task, setTask] = useState<TaskDetail | null>(null);
+  const [phasesData, setPhasesData] = useState<TaskPhasesResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
@@ -58,8 +61,12 @@ export function TaskDetailView({
     setLoading(true);
     setError('');
     try {
-      const data = await getTaskDetail(taskId);
+      const [data, phases] = await Promise.all([
+        getTaskDetail(taskId),
+        getTaskPhases(taskId).catch(() => null),
+      ]);
       setTask(data);
+      setPhasesData(phases);
     } catch (err) {
       setError((err as Error).message || 'Failed to load task detail.');
     } finally {
@@ -220,6 +227,12 @@ export function TaskDetailView({
       </header>
 
       <div className="space-y-5 p-6">
+        <PhasePipelineStepper
+          phases={phasesData?.phases ?? null}
+          totalDurationMs={phasesData?.total_duration_ms ?? 0}
+          totalTokens={phasesData?.total_tokens ?? 0}
+        />
+
         {actionError && (
           <div className="rounded-md border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700">
             {actionError}

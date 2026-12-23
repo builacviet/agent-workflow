@@ -4,6 +4,7 @@ import type {
   RoleRoutingConfig,
   TaskDetail,
   TaskLogEvent,
+  TaskPhasesResponse,
   TaskSummary,
   TaskToastEvent,
   TelegramSettings,
@@ -144,6 +145,14 @@ export async function getTaskDetail(taskId: string): Promise<TaskDetail> {
     `/api/tasks/${encodeURIComponent(taskId)}`,
   );
   return data.task;
+}
+
+export async function getTaskPhases(
+  taskId: string,
+): Promise<TaskPhasesResponse> {
+  return requestJson<TaskPhasesResponse>(
+    `/api/tasks/${encodeURIComponent(taskId)}/phases`,
+  );
 }
 
 export async function createTask(payload: CreateTaskPayload): Promise<TaskSummary> {
