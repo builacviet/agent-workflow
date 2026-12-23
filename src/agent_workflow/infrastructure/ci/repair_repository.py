@@ -52,6 +52,7 @@ class SqlAlchemyCiRepairRepository:
 
         task.status = WorkflowStatus.CHANGES_REQUESTED
         task.updated_at = now
+        binding.repair_heads += 1
         metadata = json.dumps(
             {
                 "failure_summary": failure_summary,

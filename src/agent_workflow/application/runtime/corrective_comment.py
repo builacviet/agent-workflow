@@ -6,11 +6,13 @@ Dependencies: Standard library and Application exceptions.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
 
 MAX_CORRECTIVE_COMMENT_CHARS = 2000
+DEFAULT_MAX_CI_REPAIR_ATTEMPTS = 2
+CorrectiveCommentKind = Literal["review", "ci_repair"]
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,9 @@ class CorrectiveCommentRequest:
     branch: str | None = None
     unresolved_findings_count: int = 0
     test_summary: str | None = None
+    comment_kind: CorrectiveCommentKind = "review"
+    ci_repair_attempt: int | None = None
+    max_ci_repair_attempts: int = DEFAULT_MAX_CI_REPAIR_ATTEMPTS
 
 
 @dataclass(frozen=True)
@@ -70,6 +75,22 @@ def format_corrective_comment_markdown(request: CorrectiveCommentRequest) -> str
         raise InvalidApplicationRequestError("pr_number must be a positive integer")
     if type(request.review_round) is not int or request.review_round <= 0:
         raise InvalidApplicationRequestError("review_round must be a positive integer")
+    if request.comment_kind not in ("review", "ci_repair"):
+        raise InvalidApplicationRequestError(
+            "comment_kind must be 'review' or 'ci_repair'"
+        )
+    if request.comment_kind == "ci_repair":
+        if type(request.ci_repair_attempt) is not int or request.ci_repair_attempt <= 0:
+            raise InvalidApplicationRequestError(
+                "ci_repair_attempt must be a positive integer for ci_repair comments"
+            )
+        if (
+            type(request.max_ci_repair_attempts) is not int
+            or request.max_ci_repair_attempts <= 0
+        ):
+            raise InvalidApplicationRequestError(
+                "max_ci_repair_attempts must be a positive integer"
+            )
     if not isinstance(request.head_sha, str) or not request.head_sha.strip():
         raise InvalidApplicationRequestError("head_sha must not be blank")
 
@@ -79,10 +100,15 @@ def format_corrective_comment_markdown(request: CorrectiveCommentRequest) -> str
     short_sha = head_sha[:7]
     commit_url = f"https://github.com/{repository}/commit/{head_sha}"
     marker = corrective_comment_marker(task_id, request.review_round, head_sha)
+    heading = (
+        f"### CI Auto-Repair Fix Pushed — Attempt {request.ci_repair_attempt}/{request.max_ci_repair_attempts}"
+        if request.comment_kind == "ci_repair"
+        else f"### Corrective Fix Pushed — Round {request.review_round}"
+    )
 
     lines: list[str] = [
         marker,
-        f"### Corrective Fix Pushed — Round {request.review_round}",
+        heading,
         "",
         f"- **Task:** `{task_id}`",
         f"- **Commit:** [`{short_sha}`]({commit_url}) (`{head_sha}`)",
