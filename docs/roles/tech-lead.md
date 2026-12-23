@@ -16,6 +16,7 @@ Follow AGENTS.md for scope, authority, identity, language and security. The **Po
 | --- | --- |
 | GitHub | Read source, exact base/HEAD, complete diffs, PR/native review records, CI jobs/logs and merge. Verify the actual authenticated account. An Owner-connected reader is not a dedicated TL reviewer; use it for writes only with explicit Owner authorization, never as a substitute for independent review. |
 | Agent Workflow MCP (Auth0 CIMD) | Read and manage the PostgreSQL Task DB backlog (`create_task`, `update_task`, `list_tasks`, `reopen_blocked_task`) plus dedicated TL GitHub App review tools (`tl_github_*`). Verify actual authenticated Auth0 subject and client ID. |
+| Web Admin UI (`admin-ui` / `admin-api`) | Local Owner dashboard (React + Vite SPA proxied via Nginx `/api/` with SSE) backed by PostgreSQL. Supports Kanban overview (including dedicated `APPROVED` column), `TaskDetailView` (Phase Pipeline Stepper & CI verdict), `Authorize` action for `DRAFT` tasks, and dynamic `Agents & Routing` configuration. Do not assume the UI lacks an action without checking current source/docs. |
 
 Use the dedicated TL MCP tools for interactive oversight and manual review:
 
