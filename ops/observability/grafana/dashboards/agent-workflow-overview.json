@@ -69,7 +69,7 @@
       },
       "targets": [
         {
-          "expr": "up",
+          "expr": "up{job=~\"prometheus|loki|alloy|webhook|mcp|admin-api\"}",
           "legendFormat": "{{job}}",
           "refId": "A"
         }

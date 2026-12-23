@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import logging
+import random
 import re
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from threading import Lock
 
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
@@ -22,7 +26,21 @@ from agent_workflow.observability.correlation import (
 )
 
 CONNECT_TIMEOUT_SECONDS = 5
+DEFAULT_STARTUP_MAX_ATTEMPTS = 5
+DEFAULT_STARTUP_BASE_DELAY_SECONDS = 0.5
+DEFAULT_STARTUP_MAX_DELAY_SECONDS = 8.0
 EXPECTED_REVISION = "pg02k_dynamic_agent_config"
+_LOGGER = logging.getLogger(__name__)
+
+
+class _SchemaRevisionError(PostgresUnavailableError):
+    """Non-retryable schema revision mismatch."""
+
+
+class _TransientPostgresError(PostgresUnavailableError):
+    """Transient PostgreSQL connection error eligible for bounded startup retry."""
+
+
 _CORRELATION_COMMENT = re.compile(
     r"\A(?:/\* correlation_id=[A-Za-z0-9_-]{1,128} \*/ )+"
 )
@@ -65,22 +83,64 @@ class PostgresFactory:
             raise
 
     @classmethod
-    def open(cls, config: AppConfig) -> PostgresFactory:
+    def open(
+        cls,
+        config: AppConfig,
+        *,
+        max_attempts: int = DEFAULT_STARTUP_MAX_ATTEMPTS,
+        base_delay: float = DEFAULT_STARTUP_BASE_DELAY_SECONDS,
+        max_delay: float = DEFAULT_STARTUP_MAX_DELAY_SECONDS,
+        sleep: Callable[[float], None] = time.sleep,
+        jitter: Callable[[float], float] | None = None,
+    ) -> PostgresFactory:
         if config.pg_runtime_dsn is None:
             raise ValueError("PG_RUNTIME_DSN is required")
+        if max_attempts < 1:
+            raise ValueError("max_attempts must be >= 1")
+        if base_delay < 0 or max_delay < 0:
+            raise ValueError("retry delays must be non-negative")
         dsn = validate_pg_runtime_dsn(config.pg_runtime_dsn)
-        try:
-            engine = create_engine(
-                dsn,
-                poolclass=NullPool,
-                connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS},
-                hide_parameters=True,
-            )
-        except Exception:
-            raise PostgresUnavailableError(
-                "PostgreSQL connection or schema readiness check failed"
-            ) from None
-        return cls(engine)
+        jitter_fn = (
+            (lambda delay: random.uniform(0.0, delay * 0.25))
+            if jitter is None
+            else jitter
+        )
+        for attempt in range(1, max_attempts + 1):
+            try:
+                engine = create_engine(
+                    dsn,
+                    poolclass=NullPool,
+                    connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS},
+                    hide_parameters=True,
+                )
+                return cls(engine)
+            except (_TransientPostgresError, OperationalError, OSError):
+                if attempt >= max_attempts:
+                    raise PostgresUnavailableError(
+                        "PostgreSQL connection or schema readiness check failed"
+                    ) from None
+                raw_delay = min(max_delay, base_delay * (2 ** (attempt - 1)))
+                delay = max(0.0, raw_delay + max(0.0, jitter_fn(raw_delay)))
+                _LOGGER.warning(
+                    "postgres_startup_retry attempt=%s max_attempts=%s delay_seconds=%.3f",
+                    attempt,
+                    max_attempts,
+                    delay,
+                )
+                sleep(delay)
+            except _SchemaRevisionError:
+                raise PostgresUnavailableError(
+                    "PostgreSQL connection or schema readiness check failed"
+                ) from None
+            except PostgresUnavailableError:
+                raise
+            except Exception:
+                raise PostgresUnavailableError(
+                    "PostgreSQL connection or schema readiness check failed"
+                ) from None
+        raise PostgresUnavailableError(
+            "PostgreSQL connection or schema readiness check failed"
+        )
 
     def assert_schema_ready(self) -> None:
         if self._closed:
@@ -93,7 +153,15 @@ class PostgresFactory:
                     .all()
                 )
                 if revisions != [EXPECTED_REVISION]:
-                    raise ValueError("unexpected schema revision")
+                    raise _SchemaRevisionError(
+                        "PostgreSQL connection or schema readiness check failed"
+                    )
+        except _SchemaRevisionError:
+            raise
+        except (OperationalError, OSError):
+            raise _TransientPostgresError(
+                "PostgreSQL connection or schema readiness check failed"
+            ) from None
         except Exception:
             raise PostgresUnavailableError(
                 "PostgreSQL connection or schema readiness check failed"
