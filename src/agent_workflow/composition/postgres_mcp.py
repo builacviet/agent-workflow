@@ -35,6 +35,9 @@ from agent_workflow.composition.review_deps import (
     create_get_review_context_use_case,
 )
 from agent_workflow.composition.task_handoff_deps import PostgresHandoffProvider
+from agent_workflow.infrastructure.database.readers.dynamic_config_reader import (
+    PostgresDynamicConfigReader,
+)
 from agent_workflow.infrastructure.database.readers.review_queue_reader import (
     PostgresReviewQueueReader,
 )
@@ -136,9 +139,20 @@ def postgres_mcp_task_backlog_writes(
     ):
         uow = SqlAlchemyUnitOfWork(session)
         repository = PostgresTaskBacklogRepository(session)
+        agent_config_reader = PostgresDynamicConfigReader(session)
         yield (
-            CreateTaskUseCase(uow, repository, clock=time),
-            UpdateTaskUseCase(uow, repository, clock=time),
+            CreateTaskUseCase(
+                uow,
+                repository,
+                clock=time,
+                agent_config_reader=agent_config_reader,
+            ),
+            UpdateTaskUseCase(
+                uow,
+                repository,
+                clock=time,
+                agent_config_reader=agent_config_reader,
+            ),
         )
 
 

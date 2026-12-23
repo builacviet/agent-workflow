@@ -36,6 +36,9 @@ from agent_workflow.application.review.use_cases.write_contracts import (
     SubmitReviewOutput,
 )
 from agent_workflow.application.runtime.dtos import RuntimeSpec
+from agent_workflow.composition.dynamic_config_deps import (
+    load_effective_agents_and_roles,
+)
 from agent_workflow.infrastructure.database.readers.ci_digest_reader import (
     SqlAlchemyCiDigestReader,
 )
@@ -215,10 +218,13 @@ def compose_review_execution(
     )
 
     def resolve_reviewer_spec(context: GetReviewContextOutput) -> RuntimeSpec:
+        effective_agents, effective_roles = load_effective_agents_and_roles(
+            factory, app_config
+        )
         return resolve_phase_runtime_spec(
             spec_json=context.task.spec_json,
-            agents=app_config.agents,
-            roles=app_config.roles,
+            agents=effective_agents,
+            roles=effective_roles,
             phase_key="reviewer.review",
         )
 

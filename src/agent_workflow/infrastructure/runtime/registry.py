@@ -23,6 +23,10 @@ from agent_workflow.application.task.use_cases.get_coder_assignment import (
     CoderAssignmentOutput,
 )
 from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.domain.runtime.dynamic_config import (
+    AgentConfig,
+    RoleRoutingConfig,
+)
 from agent_workflow.domain.task.backlog import validate_phase_assignments
 from agent_workflow.infrastructure.config.controller_settings import (
     AgentSettings,
@@ -120,15 +124,80 @@ def resolve_phase_runtime_spec(
     raise RuntimeAdmissionError(f"no agent configured for {phase_key}")
 
 
+def apply_dynamic_config_overrides(
+    yaml_agents: tuple[AgentSettings, ...],
+    yaml_roles: tuple[RoleSettings, ...],
+    db_agents: tuple[AgentConfig, ...],
+    db_roles: tuple[RoleRoutingConfig, ...],
+) -> tuple[tuple[AgentSettings, ...], tuple[RoleSettings, ...]]:
+    """Overlay DB dynamic config onto YAML agents and roles, failing closed on invalid DB state."""
+    agents_by_id: dict[str, AgentSettings] = {agent.id: agent for agent in yaml_agents}
+    for db_agent in db_agents:
+        yaml_agent = agents_by_id.get(db_agent.agent_id)
+        if yaml_agent is None:
+            raise RuntimeAdmissionError(
+                f"dynamic agent {db_agent.agent_id!r} not found in YAML catalog"
+            )
+        try:
+            agents_by_id[db_agent.agent_id] = AgentSettings(
+                id=yaml_agent.id,
+                runtime=db_agent.runtime,
+                provider=db_agent.provider,
+                default_model=db_agent.default_model,
+                default_effort=db_agent.default_effort,
+                allowed_models=db_agent.allowed_models,
+                allowed_providers=yaml_agent.allowed_providers,
+                enabled=db_agent.enabled,
+                image=yaml_agent.image,
+                credential=yaml_agent.credential,
+            )
+        except ValueError as exc:
+            raise RuntimeAdmissionError(
+                f"invalid dynamic agent override for {db_agent.agent_id!r}: {exc}"
+            ) from None
+
+    roles_by_key: dict[tuple[str, str], RoleSettings] = {
+        (role.id, role.phase): role for role in yaml_roles
+    }
+    for db_role in db_roles:
+        key = (db_role.role, db_role.phase)
+        yaml_role = roles_by_key.get(key)
+        if yaml_role is None:
+            raise RuntimeAdmissionError(
+                f"dynamic role routing {db_role.role}.{db_role.phase} not found in YAML roles"
+            )
+        if db_role.default_agent not in agents_by_id:
+            raise RuntimeAdmissionError(
+                f"dynamic role routing {db_role.role}.{db_role.phase} references unknown agent {db_role.default_agent!r}"
+            )
+        try:
+            roles_by_key[key] = RoleSettings(
+                id=yaml_role.id,
+                phase=yaml_role.phase,
+                default_agent=db_role.default_agent,
+                role_instructions=yaml_role.role_instructions,
+                phase_instructions=yaml_role.phase_instructions,
+            )
+        except ValueError as exc:
+            raise RuntimeAdmissionError(
+                f"invalid dynamic role routing for {db_role.role}.{db_role.phase}: {exc}"
+            ) from None
+
+    return tuple(agents_by_id.values()), tuple(roles_by_key.values())
+
+
 def resolve_task_runtime_spec(
     config: WorkerSettings,
     agents: tuple[AgentSettings, ...],
     assignment: CoderAssignmentOutput,
+    *,
+    roles: tuple[RoleSettings, ...] = (),
 ) -> RuntimeSpec:
-    """Resolve dev.code phase_assignments from persisted task metadata against YAML agents."""
+    """Resolve dev.code phase_assignments from persisted task metadata against agent catalog."""
     return resolve_phase_runtime_spec(
         spec_json=assignment.context.task.spec_json,
         agents=agents,
+        roles=roles,
         phase_key="dev.code",
         fallback_config=config,
     )

@@ -23,6 +23,7 @@ from agent_workflow.application.exceptions import (
 from agent_workflow.application.notifications import IOwnerNotifier
 from agent_workflow.application.runtime.context_brief import IWorkerContextCompiler
 from agent_workflow.application.runtime.corrective_comment import ICorrectivePrCommenter
+from agent_workflow.application.runtime.dtos import RuntimeSpec
 from agent_workflow.application.runtime.ports import (
     IAgentRuntimePlugin,
     RuntimeAdapters,
@@ -31,9 +32,13 @@ from agent_workflow.application.runtime.services.agent_execution import (
     AgentExecutionService,
 )
 from agent_workflow.application.task.use_cases.get_coder_assignment import (
+    CoderAssignmentOutput,
     GetCoderAssignmentUseCase,
 )
 from agent_workflow.composition.ci_deps import PostgresCiWriteScope
+from agent_workflow.composition.dynamic_config_deps import (
+    load_effective_agents_and_roles,
+)
 from agent_workflow.composition.review_deps import create_get_review_context_use_case
 from agent_workflow.composition.task_handoff_deps import PostgresHandoffProvider
 from agent_workflow.composition.worker_deps import create_runtime_adapters
@@ -269,7 +274,9 @@ def create_dispatch_use_case(
             app_config=app_config,
         ),
         runtime_spec=partial(runtime_spec_from_config, config),
-        task_runtime_spec=partial(resolve_task_runtime_spec, config, app_config.agents),
+        task_runtime_spec=partial(
+            _resolve_dynamic_task_spec, config, factory, app_config
+        ),
         registry=registry,
         assignment_payload=worker_assignment_payload,
         dispatch=dispatch,
@@ -330,6 +337,29 @@ def _create_runtime_adapters(
         )
     ):
         raise TypeError("Worker dependencies must share the open Controller factory")
+    effective_agents, _ = load_effective_agents_and_roles(factory, app_config)
     return create_runtime_adapters(
-        config, dispatch, leadership, leadership_guard, app_config=app_config
+        config,
+        dispatch,
+        leadership,
+        leadership_guard,
+        app_config=app_config,
+        allowed_agents=effective_agents,
+    )
+
+
+def _resolve_dynamic_task_spec(
+    config: WorkerSettings,
+    factory: PostgresFactory,
+    app_config: AppConfig,
+    assignment: CoderAssignmentOutput,
+) -> RuntimeSpec:
+    effective_agents, effective_roles = load_effective_agents_and_roles(
+        factory, app_config
+    )
+    return resolve_task_runtime_spec(
+        config,
+        effective_agents,
+        assignment,
+        roles=effective_roles,
     )

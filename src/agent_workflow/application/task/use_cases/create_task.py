@@ -9,6 +9,9 @@ import time
 from collections.abc import Callable, Sequence
 
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
+from agent_workflow.application.runtime.dynamic_config_ports import (
+    IDynamicConfigReader,
+)
 from agent_workflow.application.shared.unit_of_work import IUnitOfWork
 from agent_workflow.application.task.backlog_dtos import (
     CreateTaskInput,
@@ -17,8 +20,12 @@ from agent_workflow.application.task.backlog_dtos import (
 )
 from agent_workflow.application.task.backlog_ports import ITaskBacklogRepository
 from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.domain.runtime.dynamic_config import (
+    validate_phase_assignments_against_agents,
+)
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.backlog import (
+    PhaseAssignment,
     validate_authorization_contract,
     validate_branch,
     validate_depends_on,
@@ -98,6 +105,18 @@ def _validate_acceptance_criteria(criteria: tuple[str, ...]) -> tuple[str, ...]:
     )
 
 
+def validate_task_phase_assignments_against_db(
+    phase_assignments: dict[str, PhaseAssignment] | object,
+    agent_config_reader: IDynamicConfigReader | None,
+) -> None:
+    """Validate non-empty phase_assignments against persisted DB agents when reader is provided."""
+    if agent_config_reader is None or not phase_assignments:
+        return
+    agent_ids = tuple(dict.fromkeys(item.agent for item in phase_assignments.values()))
+    agents = agent_config_reader.get_agents_by_ids(agent_ids)
+    validate_phase_assignments_against_agents(phase_assignments, agents)
+
+
 class CreateTaskUseCase:
     def __init__(
         self,
@@ -105,10 +124,12 @@ class CreateTaskUseCase:
         repository: ITaskBacklogRepository,
         *,
         clock: Callable[[], float] = time.time,
+        agent_config_reader: IDynamicConfigReader | None = None,
     ) -> None:
         self._uow = uow
         self._repository = repository
         self._clock = clock
+        self._agent_config_reader = agent_config_reader
 
     def execute(self, request: CreateTaskInput) -> TaskSummary:
         if type(request) is not CreateTaskInput:
@@ -162,6 +183,9 @@ class CreateTaskUseCase:
             )
 
         with self._uow:
+            validate_task_phase_assignments_against_db(
+                phase_assignments, self._agent_config_reader
+            )
             self._repository.acquire_backlog_lock()
             if self._repository.exists(task_id):
                 raise BusinessRuleError("task already exists")
