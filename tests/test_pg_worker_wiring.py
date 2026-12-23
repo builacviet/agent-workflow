@@ -109,6 +109,11 @@ def _codex_registry():
 def _compose_dispatch(
     monkeypatch, config, factory, dependencies, app_config, registry=None
 ):
+    monkeypatch.setattr(
+        dispatch_deps,
+        "load_effective_agents_and_roles",
+        lambda _factory, cfg: (cfg.agents, cfg.roles),
+    )
     config = {
         "app_id": 1,
         "installation_id": 2,

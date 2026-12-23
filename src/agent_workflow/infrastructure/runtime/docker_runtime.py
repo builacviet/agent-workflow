@@ -218,6 +218,7 @@ class DockerRuntime:
         sandbox: SandboxManager,
         fixture_runtime_image: str | None = None,
         allowed_agents: tuple[AgentSettings, ...] = (),
+        allowed_agents_provider: Callable[[], tuple[AgentSettings, ...]] | None = None,
         credentials: tuple[CredentialSettings, ...] = (),
     ) -> None:
         if (
@@ -237,6 +238,7 @@ class DockerRuntime:
         self.config = config
         self._fixture_runtime_image = fixture_runtime_image
         self._allowed_agents = allowed_agents
+        self._allowed_agents_provider = allowed_agents_provider
         self._credentials = {credential.id: credential for credential in credentials}
         self.dispatch = dispatch
         self.sandbox = sandbox
@@ -244,6 +246,11 @@ class DockerRuntime:
         self._code_stage_context: ContextVar[
             tuple[RuntimeSpec, str, WorkerSettings] | None
         ] = ContextVar("code_stage_context", default=None)
+
+    def _resolve_allowed_agents(self) -> tuple[AgentSettings, ...]:
+        if self._allowed_agents_provider is not None:
+            return self._allowed_agents_provider()
+        return self._allowed_agents
 
     def require_leadership(self) -> None:
         check_deadline()
@@ -264,7 +271,7 @@ class DockerRuntime:
                     agent.enabled
                     and agent.runtime in _BUILTIN_RUNTIMES
                     and agent.image == approved_image_id
-                    for agent in self._allowed_agents
+                    for agent in self._resolve_allowed_agents()
                 )
             ):
                 return
@@ -303,7 +310,9 @@ class DockerRuntime:
             or (request.role, request.phase) != ("dev", "code")
         ):
             raise RuntimeContractError("runtime request differs from claim or config")
-        agent = resolve_runtime_agent(self.config, request.spec, self._allowed_agents)
+        agent = resolve_runtime_agent(
+            self.config, request.spec, self._resolve_allowed_agents()
+        )
         if agent is not None and approved_image_id != agent.image:
             raise RuntimeContractError(
                 "approved runtime image differs from selected agent"

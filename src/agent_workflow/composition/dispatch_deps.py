@@ -337,14 +337,15 @@ def _create_runtime_adapters(
         )
     ):
         raise TypeError("Worker dependencies must share the open Controller factory")
-    effective_agents, _ = load_effective_agents_and_roles(factory, app_config)
     return create_runtime_adapters(
         config,
         dispatch,
         leadership,
         leadership_guard,
         app_config=app_config,
-        allowed_agents=effective_agents,
+        allowed_agents_provider=lambda: load_effective_agents_and_roles(
+            factory, app_config
+        )[0],
     )
 
 

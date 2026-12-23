@@ -30,6 +30,7 @@ def create_runtime_adapters(
     *,
     app_config: AppConfig,
     allowed_agents: tuple[AgentSettings, ...] | None = None,
+    allowed_agents_provider: Callable[[], tuple[AgentSettings, ...]] | None = None,
 ) -> RuntimeAdapters:
     """Borrow the Controller's adapters and its raising guard for this claim.
 
@@ -80,6 +81,7 @@ def create_runtime_adapters(
             allowed_agents=(
                 allowed_agents if allowed_agents is not None else app_config.agents
             ),
+            allowed_agents_provider=allowed_agents_provider,
             credentials=app_config.credentials,
         ),
         workspace=RuntimeWorkspace(config),

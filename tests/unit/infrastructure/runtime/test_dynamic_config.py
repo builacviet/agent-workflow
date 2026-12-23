@@ -620,3 +620,56 @@ def test_apply_dynamic_config_overrides_and_resolve_runtime_spec():
             ),
             (),
         )
+
+
+def test_docker_runtime_allowed_agents_provider_is_lazy(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from agent_workflow.infrastructure.config.resolved_controller import WorkerSettings
+    from agent_workflow.infrastructure.runtime import docker_runtime
+    from agent_workflow.infrastructure.runtime.docker_runtime import DockerRuntime
+    from agent_workflow.infrastructure.runtime.sandbox import SandboxManager
+
+    monkeypatch.setattr(docker_runtime, "validate_sandbox_state_dir", lambda path: path)
+
+    trusted_image = "sha256:" + "1" * 64
+    runtime_image = "sha256:" + "2" * 64
+    override_image = "sha256:" + "3" * 64
+    config = WorkerSettings(
+        repository="builacviet/agent-workflow",
+        runtime="codex",
+        provider="openai",
+        model="gpt-5.4",
+        effort="medium",
+        trusted_git_image_id=trusted_image,
+        agent_runtime_image_id=runtime_image,
+        worktrees_root=None,
+    )
+    calls = 0
+
+    def provider() -> tuple[AgentSettings, ...]:
+        nonlocal calls
+        calls += 1
+        return (
+            AgentSettings(
+                id="codex-override",
+                runtime="codex",
+                provider="openai",
+                model="gpt-5.4",
+                effort="medium",
+                enabled=True,
+                image=override_image,
+                credential="codex-auth",
+            ),
+        )
+
+    runtime = DockerRuntime(
+        config,
+        dispatch=Mock(is_pre_launch=Mock(return_value=False), retire_pre_launch=Mock()),
+        leadership_guard=lambda: True,
+        sandbox=SandboxManager(fence_dir=tmp_path / "fences"),
+        allowed_agents_provider=provider,
+    )
+    assert calls == 0
+    runtime.validate_image(override_image)
+    assert calls == 1

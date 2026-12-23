@@ -10,6 +10,7 @@ from agent_workflow.infrastructure.database.readers.review_context_reader import
 
 def test_canonical_mappings_share_one_registry() -> None:
     model_names = (
+        "AgentConfigRow",
         "AgentDispatch",
         "AgentExecutionEvidence",
         "CIObservation",
@@ -18,6 +19,7 @@ def test_canonical_mappings_share_one_registry() -> None:
         "Review",
         "ReviewAttempt",
         "ReviewFinding",
+        "RoleRoutingRow",
         "Task",
         "TaskDependency",
         "TaskEvent",
