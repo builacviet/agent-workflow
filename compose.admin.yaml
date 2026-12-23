@@ -1,0 +1,46 @@
+# Opt-in local Web Admin API service (profile 'admin').
+# Start alongside compose.yaml using:
+#   docker compose -f compose.yaml -f compose.admin.yaml --profile admin up -d admin-api
+# Never starts on plain `docker compose up`.
+name: agent-workflow
+
+services:
+  admin-api:
+    build:
+      context: .
+      dockerfile: docker/admin-api.Dockerfile
+    profiles:
+      - admin
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .runtime/controller-mcp.env
+    environment:
+      ADMIN_API_HOST: "0.0.0.0"
+      ADMIN_API_PORT: "8082"
+      ADMIN_UI_USER: ${ADMIN_UI_USER:?Set ADMIN_UI_USER}
+      ADMIN_UI_PASSWORD: ${ADMIN_UI_PASSWORD:?Set ADMIN_UI_PASSWORD}
+      ADMIN_TELEGRAM_SETTINGS_PATH: /tmp/admin-telegram-settings.json
+      LOKI_URL: ${LOKI_URL:-http://loki:3100}
+      CONTROLLER_LOG_PATH: /var/log/agent-workflow/logs/controller.jsonl
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+    ports:
+      - "127.0.0.1:${ADMIN_API_PORT:-8082}:8082"
+    volumes:
+      - ${WFC_SCRATCH_DIR:-./.runtime/scratch}:/var/log/agent-workflow:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8082/healthz', timeout=2)\" || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    restart: "no"

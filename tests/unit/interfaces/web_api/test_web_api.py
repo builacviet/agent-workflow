@@ -1,0 +1,734 @@
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+from starlette.testclient import TestClient
+
+from agent_workflow.application.exceptions import InvalidApplicationRequestError
+from agent_workflow.application.notifications import NotificationResult
+from agent_workflow.application.runtime.dynamic_config_dtos import (
+    DynamicConfigSnapshot,
+    UpsertAgentConfigInput,
+    UpsertRoleRoutingInput,
+)
+from agent_workflow.application.task.backlog_dtos import (
+    UNSET,
+    CreateTaskInput,
+    ReopenBlockedTaskInput,
+    TaskSummary,
+    UpdateTaskInput,
+)
+from agent_workflow.composition.web_api_deps import (
+    CISummary,
+    DispatchBannerDetail,
+    LogEntry,
+    TaskDetail,
+    TaskEventItem,
+    TaskLogReader,
+    TelegramSettingsStore,
+)
+from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.domain.runtime.dynamic_config import AgentConfig, RoleRoutingConfig
+from agent_workflow.domain.states import WorkflowStatus
+from agent_workflow.interfaces.web_api.app import create_web_api_app
+from agent_workflow.interfaces.web_api.sse import format_log_line
+from agent_workflow.observability.redaction import sanitize_log_text
+
+
+def _basic_auth_header(user: str, password: str) -> dict[str, str]:
+    token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+    return {"Authorization": f"Basic {token}"}
+
+
+class _FakeWebApiBackend:
+    def __init__(self, tmp_path: Path, env: dict[str, str]) -> None:
+        self.tasks: dict[str, TaskSummary] = {
+            "TASK-1": TaskSummary(
+                task_id="TASK-1",
+                title="First task",
+                status=WorkflowStatus.DRAFT,
+                repository="builacviet/agent-workflow",
+                branch="codex/task-1",
+                base_sha="a" * 40,
+                requested_effort="medium",
+                risk_level="low",
+                priority=100,
+                parent_task_id=None,
+                depends_on=(),
+                dependencies_met=True,
+                allowed_write_paths=("src/agent_workflow/interfaces/web_api",),
+                created_at=1000.0,
+                updated_at=1000.0,
+            ),
+            "TASK-2": TaskSummary(
+                task_id="TASK-2",
+                title="Other repo task",
+                status=WorkflowStatus.AWAITING_HANDOFF,
+                repository="other/repo",
+                branch="codex/task-2",
+                base_sha="b" * 40,
+                requested_effort="high",
+                risk_level="medium",
+                priority=50,
+                parent_task_id=None,
+                depends_on=(),
+                dependencies_met=True,
+                allowed_write_paths=(),
+                created_at=1001.0,
+                updated_at=1001.0,
+            ),
+        }
+        self.agents: dict[str, AgentConfig] = {
+            "codex": AgentConfig(
+                agent_id="codex",
+                runtime="codex",
+                provider="openai",
+                default_model="gpt-5.4",
+                default_effort="medium",
+                allowed_models=("gpt-5.4",),
+                enabled=True,
+                updated_at=1000.0,
+            )
+        }
+        self.routing: dict[tuple[str, str], RoleRoutingConfig] = {
+            ("dev", "code"): RoleRoutingConfig(
+                role="dev",
+                phase="code",
+                default_agent="codex",
+                updated_at=1000.0,
+            )
+        }
+        self.telegram_store = TelegramSettingsStore(
+            tmp_path / "telegram-settings.json",
+            environ=env,
+        )
+        self.test_send_calls = 0
+        self.events: list[TaskEventItem] = [
+            TaskEventItem(
+                event_id=10,
+                task_id="TASK-1",
+                previous_status="AWAITING_HANDOFF",
+                next_status="APPROVED",
+                action="REVIEW_APPROVED",
+                sha="a" * 40,
+                timestamp=1234.0,
+            ),
+            TaskEventItem(
+                event_id=11,
+                task_id="TASK-2",
+                previous_status="AWAITING_HANDOFF",
+                next_status="AWAITING_HANDOFF",
+                action="DISPATCH_BLOCKED",
+                sha="b" * 40,
+                timestamp=1235.0,
+            ),
+        ]
+        self.logs: list[LogEntry] = [
+            LogEntry(
+                ts="2026-12-23T04:00:00Z",
+                level="INFO",
+                phase="code",
+                event="dispatch_started",
+                message="token=ghp_supersecret123456 started",
+            )
+        ]
+
+    def list_tasks(
+        self,
+        *,
+        status: str | None = None,
+        repository: str | None = None,
+    ) -> tuple[TaskSummary, ...]:
+        if status is not None:
+            try:
+                parsed_status = WorkflowStatus(status)
+            except ValueError:
+                raise InvalidApplicationRequestError(
+                    f"unsupported workflow status: {status}"
+                ) from None
+        else:
+            parsed_status = None
+        items = list(self.tasks.values())
+        if parsed_status is not None:
+            items = [item for item in items if item.status == parsed_status]
+        if repository:
+            items = [item for item in items if item.repository == repository]
+        return tuple(items)
+
+    def get_task_detail(self, task_id: str) -> TaskDetail | None:
+        summary = self.tasks.get(task_id)
+        if summary is None:
+            return None
+        return TaskDetail(
+            task_id=summary.task_id,
+            title=summary.title,
+            description="Task description",
+            acceptance_criteria=("AC-01",),
+            definition_of_done="Done",
+            repository=summary.repository,
+            branch=summary.branch,
+            base_sha=summary.base_sha,
+            current_head_sha=None,
+            requested_effort=summary.requested_effort,
+            risk_level=summary.risk_level,
+            require_verified_effort=True,
+            max_review_rounds=2,
+            completed_review_rounds=0,
+            status=summary.status.value,
+            priority=summary.priority,
+            parent_task_id=summary.parent_task_id,
+            depends_on=summary.depends_on,
+            context_paths=("src/agent_workflow/app_config.py",),
+            allowed_write_paths=summary.allowed_write_paths,
+            phase_assignments={},
+            created_at=summary.created_at,
+            updated_at=summary.updated_at,
+            synthetic=False,
+            latest_dispatch=DispatchBannerDetail(
+                dispatch_id="disp-1",
+                role="dev",
+                phase="code",
+                status="BLOCKED",
+                round_number=1,
+                input_sha="a" * 40,
+                result_sha=None,
+                deadline=2000.0,
+                detail=sanitize_log_text(
+                    "failed with postgresql+psycopg://user:secretpass@db:5432/wfc"
+                ),
+            ),
+            ci_summary=CISummary(
+                pr_number=42,
+                head_sha="a" * 40,
+                verdict="PASSED",
+                repair_heads=0,
+                pr_checked_at=1500.0,
+                latest_observation_reason="All checks passed",
+                latest_observation_at="2026-12-23T04:00:00Z",
+            ),
+        )
+
+    def create_task(self, request: CreateTaskInput) -> TaskSummary:
+        if request.task_id in self.tasks:
+            raise BusinessRuleError("task already exists")
+        summary = TaskSummary(
+            task_id=request.task_id,
+            title=request.title,
+            status=(
+                WorkflowStatus.AWAITING_HANDOFF
+                if request.authorize
+                else WorkflowStatus.DRAFT
+            ),
+            repository=request.repository,
+            branch=request.branch,
+            base_sha=request.base_sha,
+            requested_effort=request.requested_effort,
+            risk_level=request.risk_level,
+            priority=request.priority,
+            parent_task_id=request.parent_task_id,
+            depends_on=request.depends_on,
+            dependencies_met=True,
+            allowed_write_paths=request.allowed_write_paths or (),
+            created_at=1002.0,
+            updated_at=1002.0,
+        )
+        self.tasks[request.task_id] = summary
+        return summary
+
+    def update_task(self, request: UpdateTaskInput) -> TaskSummary:
+        existing = self.tasks.get(request.task_id)
+        if existing is None:
+            raise BusinessRuleError("unknown task")
+        if existing.status != WorkflowStatus.DRAFT:
+            raise BusinessRuleError("only DRAFT tasks can be updated")
+        updated = TaskSummary(
+            task_id=existing.task_id,
+            title=existing.title if request.title is UNSET else str(request.title),
+            status=(
+                WorkflowStatus.AWAITING_HANDOFF
+                if request.authorize
+                else WorkflowStatus.DRAFT
+            ),
+            repository=existing.repository,
+            branch=(
+                existing.branch
+                if request.branch is UNSET
+                else (None if request.branch is None else str(request.branch))
+            ),
+            base_sha=(
+                existing.base_sha
+                if request.base_sha is UNSET
+                else (None if request.base_sha is None else str(request.base_sha))
+            ),
+            requested_effort=existing.requested_effort,
+            risk_level=existing.risk_level,
+            priority=existing.priority,
+            parent_task_id=existing.parent_task_id,
+            depends_on=existing.depends_on,
+            dependencies_met=existing.dependencies_met,
+            allowed_write_paths=existing.allowed_write_paths,
+            created_at=existing.created_at,
+            updated_at=1003.0,
+        )
+        self.tasks[existing.task_id] = updated
+        return updated
+
+    def reopen_task(self, request: ReopenBlockedTaskInput) -> TaskSummary:
+        existing = self.tasks.get(request.task_id)
+        if existing is None:
+            raise BusinessRuleError("unknown task")
+        if existing.status != WorkflowStatus.AWAITING_HANDOFF:
+            raise BusinessRuleError("task has no BLOCKED dispatch to reopen")
+        reopened = TaskSummary(
+            task_id=existing.task_id,
+            title=existing.title,
+            status=WorkflowStatus.DRAFT,
+            repository=existing.repository,
+            branch=existing.branch,
+            base_sha=existing.base_sha,
+            requested_effort=existing.requested_effort,
+            risk_level=existing.risk_level,
+            priority=existing.priority,
+            parent_task_id=existing.parent_task_id,
+            depends_on=existing.depends_on,
+            dependencies_met=existing.dependencies_met,
+            allowed_write_paths=existing.allowed_write_paths,
+            created_at=existing.created_at,
+            updated_at=1004.0,
+        )
+        self.tasks[existing.task_id] = reopened
+        return reopened
+
+    def get_dynamic_config(self) -> DynamicConfigSnapshot:
+        return DynamicConfigSnapshot(
+            agents=tuple(self.agents.values()),
+            role_routing=tuple(self.routing.values()),
+        )
+
+    def upsert_agent(self, request: UpsertAgentConfigInput) -> AgentConfig:
+        agent = AgentConfig(
+            agent_id=request.agent_id,
+            runtime=request.runtime,
+            provider=request.provider,
+            default_model=request.default_model,
+            default_effort=request.default_effort,
+            allowed_models=request.allowed_models,
+            enabled=request.enabled,
+            updated_at=2000.0,
+        )
+        self.agents[request.agent_id] = agent
+        return agent
+
+    def upsert_role_routing(self, request: UpsertRoleRoutingInput) -> RoleRoutingConfig:
+        if request.default_agent not in self.agents:
+            raise BusinessRuleError(
+                f"unknown default_agent for role routing: {request.default_agent}"
+            )
+        item = RoleRoutingConfig(
+            role=request.role,
+            phase=request.phase,
+            default_agent=request.default_agent,
+            updated_at=2000.0,
+        )
+        self.routing[(request.role, request.phase)] = item
+        return item
+
+    def get_telegram_settings(self) -> Any:
+        return self.telegram_store.get_settings()
+
+    def update_telegram_settings(
+        self,
+        *,
+        enabled: bool,
+        chat_id: str,
+        events: tuple[str, ...] | list[str],
+    ) -> Any:
+        return self.telegram_store.update_settings(
+            enabled=enabled,
+            chat_id=chat_id,
+            events=events,
+        )
+
+    def send_telegram_test(self) -> NotificationResult:
+        self.test_send_calls += 1
+        settings = self.telegram_store.get_settings()
+        if settings.bot_token_status != "configured":
+            raise BusinessRuleError("TELEGRAM_BOT_TOKEN is not configured")
+        if not settings.chat_id:
+            raise BusinessRuleError("Telegram chat_id is not configured")
+        return NotificationResult(sent=True)
+
+    def list_task_events(
+        self, *, since_event_id: int = 0, limit: int = 50
+    ) -> tuple[TaskEventItem, ...]:
+        return tuple(item for item in self.events if item.event_id > since_event_id)[
+            :limit
+        ]
+
+    def read_task_logs(self, task_id: str, *, limit: int = 100) -> list[LogEntry]:
+        if task_id == "bad/task":
+            raise BusinessRuleError("invalid task_id format")
+        return self.logs[-limit:]
+
+
+def _make_client(
+    tmp_path: Path,
+    *,
+    env: dict[str, str] | None = None,
+    max_sse_iterations: int = 1,
+) -> tuple[TestClient, _FakeWebApiBackend]:
+    active_env = (
+        {
+            "ADMIN_UI_USER": "admin",
+            "ADMIN_UI_PASSWORD": "super-secret-password",
+        }
+        if env is None
+        else env
+    )
+    backend = _FakeWebApiBackend(tmp_path, active_env)
+    app = create_web_api_app(
+        backend,
+        environ=active_env,
+        poll_interval=0.0,
+        max_sse_iterations=max_sse_iterations,
+    )
+    return TestClient(app), backend
+
+
+def test_basic_auth_fail_closed_and_healthz_exempt(tmp_path: Path) -> None:
+    client, _ = _make_client(tmp_path, env={})
+
+    # /healthz works even when auth env vars are missing
+    health = client.get("/healthz")
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok"}
+
+    # Protected endpoints fail closed when env is missing
+    res = client.get("/api/tasks", headers=_basic_auth_header("admin", "pass"))
+    assert res.status_code == 401
+    assert "WWW-Authenticate" in res.headers
+
+
+def test_basic_auth_rejects_invalid_and_accepts_valid(tmp_path: Path) -> None:
+    client, _ = _make_client(tmp_path)
+
+    assert client.get("/api/tasks").status_code == 401
+    assert (
+        client.get("/api/tasks", headers={"Authorization": "Bearer abc"}).status_code
+        == 401
+    )
+    assert (
+        client.get("/api/tasks", headers={"Authorization": "Basic !!!"}).status_code
+        == 401
+    )
+    assert (
+        client.get(
+            "/api/tasks", headers=_basic_auth_header("admin", "wrong")
+        ).status_code
+        == 401
+    )
+
+    ok = client.get(
+        "/api/tasks", headers=_basic_auth_header("admin", "super-secret-password")
+    )
+    assert ok.status_code == 200
+    assert len(ok.json()["tasks"]) == 2
+
+
+def test_task_crud_and_lifecycle_endpoints(tmp_path: Path) -> None:
+    client, _ = _make_client(tmp_path)
+    headers = _basic_auth_header("admin", "super-secret-password")
+
+    # Filter by repository and status
+    filtered = client.get(
+        "/api/tasks?repository=builacviet/agent-workflow&status=DRAFT",
+        headers=headers,
+    )
+    assert filtered.status_code == 200
+    assert [t["task_id"] for t in filtered.json()["tasks"]] == ["TASK-1"]
+
+    # Invalid status -> 400
+    bad_status = client.get("/api/tasks?status=BOGUS", headers=headers)
+    assert bad_status.status_code == 400
+
+    # Get task detail with sanitized dispatch banner and CI summary
+    detail = client.get("/api/tasks/TASK-1", headers=headers)
+    assert detail.status_code == 200
+    task_data = detail.json()["task"]
+    assert task_data["latest_dispatch"]["status"] == "BLOCKED"
+    assert "secretpass" not in task_data["latest_dispatch"]["detail"]
+    assert "[REDACTED]" in task_data["latest_dispatch"]["detail"]
+    assert task_data["ci_summary"]["pr_number"] == 42
+
+    # Missing task -> 404
+    assert client.get("/api/tasks/UNKNOWN", headers=headers).status_code == 404
+
+    # Create task -> 201
+    created = client.post(
+        "/api/tasks",
+        headers=headers,
+        json={
+            "task_id": "TASK-3",
+            "title": "New task",
+            "description": "Desc",
+            "acceptance_criteria": ["AC-01"],
+            "definition_of_done": "DoD",
+            "repository": "builacviet/agent-workflow",
+            "requested_effort": "medium",
+            "risk_level": "low",
+            "context_paths": ["src/agent_workflow/app_config.py"],
+        },
+    )
+    assert created.status_code == 201
+    assert created.json()["task"]["status"] == "DRAFT"
+
+    # Update DRAFT task -> 200
+    updated = client.patch(
+        "/api/tasks/TASK-3",
+        headers=headers,
+        json={"title": "Updated title"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["task"]["title"] == "Updated title"
+
+    # Authorize DRAFT task -> 200
+    authorized = client.post("/api/tasks/TASK-3/authorize", headers=headers, json={})
+    assert authorized.status_code == 200
+    assert authorized.json()["task"]["status"] == "AWAITING_HANDOFF"
+
+    # Updating non-DRAFT task -> 409
+    non_draft = client.patch(
+        "/api/tasks/TASK-3",
+        headers=headers,
+        json={"title": "Nope"},
+    )
+    assert non_draft.status_code == 409
+
+    # Reopen blocked task -> 200
+    reopened = client.post(
+        "/api/tasks/TASK-2/reopen",
+        headers=headers,
+        json={"reason": "Resetting after transient outage"},
+    )
+    assert reopened.status_code == 200
+    assert reopened.json()["task"]["status"] == "DRAFT"
+
+
+def test_dynamic_config_endpoints(tmp_path: Path) -> None:
+    client, _ = _make_client(tmp_path)
+    headers = _basic_auth_header("admin", "super-secret-password")
+
+    agents = client.get("/api/agents", headers=headers)
+    assert agents.status_code == 200
+    assert agents.json()["agents"][0]["agent_id"] == "codex"
+
+    put_agent = client.put(
+        "/api/agents",
+        headers=headers,
+        json={
+            "agent_id": "gemini-dev",
+            "runtime": "gemini",
+            "provider": "google",
+            "default_model": "gemini-2.5-pro",
+            "allowed_models": ["gemini-2.5-pro"],
+            "default_effort": "medium",
+            "enabled": True,
+        },
+    )
+    assert put_agent.status_code == 200
+    assert put_agent.json()["agent"]["agent_id"] == "gemini-dev"
+
+    routing = client.get("/api/role-routing", headers=headers)
+    assert routing.status_code == 200
+    assert routing.json()["role_routing"][0]["default_agent"] == "codex"
+
+    put_routing = client.put(
+        "/api/role-routing",
+        headers=headers,
+        json={"role": "dev", "phase": "code", "default_agent": "gemini-dev"},
+    )
+    assert put_routing.status_code == 200
+    assert put_routing.json()["role_routing"]["default_agent"] == "gemini-dev"
+
+
+def test_telegram_non_secret_masking_and_test_endpoint(tmp_path: Path) -> None:
+    raw_token = "123456:ABCDEF_SECRET_BOT_TOKEN"
+    env = {
+        "ADMIN_UI_USER": "admin",
+        "ADMIN_UI_PASSWORD": "super-secret-password",
+        "TELEGRAM_BOT_TOKEN": raw_token,
+    }
+    client, backend = _make_client(tmp_path, env=env)
+    headers = _basic_auth_header("admin", "super-secret-password")
+
+    # GET returns configured status without raw token
+    res = client.get("/api/settings/telegram", headers=headers)
+    assert res.status_code == 200
+    assert res.json()["telegram"]["bot_token_status"] == "configured"
+    assert raw_token not in res.text
+
+    # PUT rejects any raw token field
+    bad_put = client.put(
+        "/api/settings/telegram",
+        headers=headers,
+        json={
+            "enabled": True,
+            "chat_id": "-1001234567890",
+            "events": ["APPROVED", "BLOCKED"],
+            "bot_token": raw_token,
+        },
+    )
+    assert bad_put.status_code == 400
+
+    # Valid PUT saves non-secret settings
+    good_put = client.put(
+        "/api/settings/telegram",
+        headers=headers,
+        json={
+            "enabled": True,
+            "chat_id": "-1001234567890",
+            "events": ["APPROVED", "BLOCKED"],
+        },
+    )
+    assert good_put.status_code == 200
+    assert good_put.json()["telegram"] == {
+        "enabled": True,
+        "chat_id": "-1001234567890",
+        "events": ["APPROVED", "BLOCKED"],
+        "bot_token_status": "configured",
+    }
+    saved_file = (tmp_path / "telegram-settings.json").read_text(encoding="utf-8")
+    assert raw_token not in saved_file
+
+    # Test endpoint succeeds
+    test_res = client.post("/api/settings/telegram/test", headers=headers)
+    assert test_res.status_code == 200
+    assert test_res.json()["sent"] is True
+    assert backend.test_send_calls == 1
+
+    # Missing token reports 'missing' and test fails closed
+    client_no_token, _ = _make_client(
+        tmp_path / "no_tok",
+        env={
+            "ADMIN_UI_USER": "admin",
+            "ADMIN_UI_PASSWORD": "super-secret-password",
+        },
+    )
+    (tmp_path / "no_tok").mkdir(exist_ok=True)
+    missing = client_no_token.get("/api/settings/telegram", headers=headers)
+    assert missing.status_code == 200
+    assert missing.json()["telegram"]["bot_token_status"] == "missing"
+    fail_test = client_no_token.post("/api/settings/telegram/test", headers=headers)
+    assert fail_test.status_code == 422
+
+
+def test_sse_events_and_logs_stream_formatting(tmp_path: Path) -> None:
+    client, _ = _make_client(tmp_path, max_sse_iterations=1)
+    headers = _basic_auth_header("admin", "super-secret-password")
+
+    events_res = client.get("/api/events/stream?since_event_id=0", headers=headers)
+    assert events_res.status_code == 200
+    assert "text/event-stream" in events_res.headers["content-type"]
+    body = events_res.text
+    assert "event: task_status" in body
+    assert '"level":"success"' in body
+    assert '"level":"error"' in body
+
+    logs_res = client.get("/api/tasks/TASK-1/logs/stream", headers=headers)
+    assert logs_res.status_code == 200
+    assert "text/event-stream" in logs_res.headers["content-type"]
+    assert "event: log" in logs_res.text
+    assert "2026-12-23T04:00:00Z [INFO] [code] dispatch_started" in logs_res.text
+    assert "ghp_supersecret123456" not in logs_res.text
+    assert "[REDACTED]" in logs_res.text
+
+
+def test_task_log_reader_loki_and_jsonl_fallback(tmp_path: Path) -> None:
+    log_file = tmp_path / "controller.jsonl"
+    log_file.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "ts": "2026-12-23T04:00:00Z",
+                        "level": "INFO",
+                        "task_id": "TASK-1",
+                        "phase": "code",
+                        "event": "started",
+                        "message": "ok",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "ts": "2026-12-23T04:00:01Z",
+                        "level": "ERROR",
+                        "task_id": "TASK-2",
+                        "phase": "review",
+                        "event": "failed",
+                        "message": "ignore other task",
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Loki fails with 503 -> falls back to controller.jsonl
+    def _failing_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    reader = TaskLogReader(
+        loki_url="http://loki:3100",
+        controller_log_path=log_file,
+        transport=httpx.MockTransport(_failing_handler),
+    )
+    entries = reader.read_task_logs("TASK-1")
+    assert len(entries) == 1
+    assert (
+        format_log_line(entries[0]) == "2026-12-23T04:00:00Z [INFO] [code] started ok"
+    )
+
+    # Loki succeeds -> returns Loki entries
+    def _ok_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "result": [
+                        {
+                            "values": [
+                                [
+                                    "1700000000000000000",
+                                    json.dumps(
+                                        {
+                                            "ts": "2026-12-23T05:00:00Z",
+                                            "level": "WARNING",
+                                            "phase": "ci",
+                                            "event": "retry",
+                                            "message": "retrying",
+                                        }
+                                    ),
+                                ]
+                            ]
+                        }
+                    ]
+                }
+            },
+        )
+
+    loki_reader = TaskLogReader(
+        loki_url="http://loki:3100",
+        controller_log_path=log_file,
+        transport=httpx.MockTransport(_ok_handler),
+    )
+    loki_entries = loki_reader.read_task_logs("TASK-1")
+    assert len(loki_entries) == 1
+    assert (
+        format_log_line(loki_entries[0])
+        == "2026-12-23T05:00:00Z [WARNING] [ci] retry retrying"
+    )
