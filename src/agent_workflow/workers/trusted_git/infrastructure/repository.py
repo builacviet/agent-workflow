@@ -6,9 +6,12 @@ Dependencies: Standard library, canonical errors/budget and worker-local adapter
 from __future__ import annotations
 
 import base64
+import json
 import os
+import shutil
 import stat
 import subprocess
+import time
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, TypedDict
@@ -28,7 +31,12 @@ if TYPE_CHECKING:
     from agent_workflow.workers.trusted_git.infrastructure.app_auth import GitHubApp
 
 
-def git_auth(app: GitHubApp, repo: Path, *args: str) -> bytes:
+def git_auth(
+    app: GitHubApp,
+    repo: Path,
+    *args: str,
+    extra_config: Sequence[str] = (),
+) -> bytes:
     env = dict(os.environ)
     env.update(
         {
@@ -39,6 +47,9 @@ def git_auth(app: GitHubApp, repo: Path, *args: str) -> bytes:
             + base64.b64encode(("x-access-token:" + app.token()).encode()).decode(),
         }
     )
+    config_args: list[str] = []
+    for item in extra_config:
+        config_args.extend(["-c", item])
     try:
         result = subprocess.run(
             [
@@ -47,6 +58,7 @@ def git_auth(app: GitHubApp, repo: Path, *args: str) -> bytes:
                 "core.hooksPath=/dev/null",
                 "-c",
                 "credential.helper=",
+                *config_args,
                 "-C",
                 str(repo),
                 *args,
@@ -167,8 +179,48 @@ def git(root: Path, *args: str) -> bytes:
     return command(["git", "-c", "core.hooksPath=/dev/null", "-C", str(root), *args])
 
 
+_DEFAULT_GIT = git
+DEFAULT_CACHE_DIR = Path("/run/wfc-git-cache")
+
+
+def _git_batch_blobs(root: Path, oids: Sequence[str]) -> dict[str, bytes]:
+    if not oids:
+        return {}
+    unique_oids = list(dict.fromkeys(oids))
+    raw = command(
+        [
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-C",
+            str(root),
+            "cat-file",
+            "--batch",
+        ],
+        input_bytes=("\n".join(unique_oids) + "\n").encode("ascii"),
+    )
+    blobs: dict[str, bytes] = {}
+    pos = 0
+    total = len(raw)
+    for expected_oid in unique_oids:
+        newline = raw.find(b"\n", pos)
+        if newline == -1:
+            raise RuntimeExecutionError("truncated git cat-file --batch header")
+        header = raw[pos:newline].decode("ascii", errors="replace").split()
+        pos = newline + 1
+        if len(header) != 3 or header[0] != expected_oid or header[1] != "blob":
+            raise RuntimeExecutionError("unexpected git cat-file --batch object")
+        size = int(header[2])
+        end = pos + size
+        if end > total:
+            raise RuntimeExecutionError("truncated git cat-file --batch blob")
+        blobs[expected_oid] = raw[pos:end]
+        pos = end + 1 if end < total and raw[end : end + 1] == b"\n" else end
+    return blobs
+
+
 def snapshot(root: Path, sha: str, destination: Path) -> dict[str, tuple[str, bytes]]:
-    baseline = {}
+    entries: list[tuple[str, str, str]] = []
     for entry in git(root, "ls-tree", "-rz", sha).split(b"\0"):
         if not entry:
             continue
@@ -178,20 +230,31 @@ def snapshot(root: Path, sha: str, destination: Path) -> dict[str, tuple[str, by
         if mode not in {"100644", "100755"} or kind != "blob":
             raise RuntimeAdmissionError("symlinks and submodules are not supported")
         _safe_snapshot_path(path)
-        content = git(root, "cat-file", "blob", oid)
-        if (
-            len(content) + sum(len(item[1]) for item in baseline.values()) > MAX_BYTES
-            or len(baseline) >= 2000
-        ):
+        if len(entries) >= 2000:
+            raise RuntimeAdmissionError("source snapshot limit exceeded")
+        entries.append((path, mode, oid))
+
+    use_batch = git is _DEFAULT_GIT
+    batched = (
+        _git_batch_blobs(root, [oid for _, _, oid in entries]) if use_batch else {}
+    )
+    baseline: dict[str, tuple[str, bytes]] = {}
+    total_bytes = 0
+    chmodded_dirs: set[Path] = set()
+    for path, mode, oid in entries:
+        content = batched[oid] if use_batch else git(root, "cat-file", "blob", oid)
+        total_bytes += len(content)
+        if total_bytes > MAX_BYTES:
             raise RuntimeAdmissionError("source snapshot limit exceeded")
         target = destination / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
         target.chmod(0o777 if mode == "100755" else 0o666)
         for parent in target.parents:
-            if parent == destination:
+            if parent == destination or parent in chmodded_dirs:
                 break
             parent.chmod(0o777)
+            chmodded_dirs.add(parent)
         baseline[path] = (mode, content)
     return baseline
 
@@ -250,36 +313,193 @@ def changes(
     return result
 
 
-class GitWorkspace:
-    def __init__(self, app: GitHubApp, root: Path) -> None:
-        self._app, self._root = app, root
+def _record_ms(timings: dict[str, float], key: str, started: float) -> None:
+    timings[key] = round((time.monotonic() - started) * 1000, 1)
 
-    def prepare(self, context: PrepareContext, input_sha: str) -> None:
-        repo = self._root / "repo"
+
+def _is_reusable_cache(
+    cache_repo: Path, meta_path: Path, context: PrepareContext
+) -> bool:
+    if meta_path.is_symlink() or cache_repo.is_symlink():
+        raise RuntimeAdmissionError("unsafe git cache")
+    if not (cache_repo.is_dir() and meta_path.is_file()):
+        return False
+    if is_linked(meta_path) or is_linked(cache_repo):
+        raise RuntimeAdmissionError("unsafe git cache")
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    expected_meta = {
+        "repository": context.repository,
+        "branch": context.branch,
+        "base_sha": context.base_sha,
+    }
+    if meta != expected_meta:
+        return False
+    safe_cfg = f"safe.directory={cache_repo}"
+    try:
+        is_bare = (
+            git(cache_repo, "-c", safe_cfg, "rev-parse", "--is-bare-repository")
+            .decode()
+            .strip()
+        )
+        remote_url = (
+            git(cache_repo, "-c", safe_cfg, "remote", "get-url", "origin")
+            .decode()
+            .strip()
+        )
+    except RuntimeExecutionError:
+        return False
+    return (
+        is_bare == "true"
+        and remote_url == f"https://github.com/{context.repository}.git"
+    )
+
+
+def _clear_cache(cache_repo: Path, meta_path: Path) -> None:
+    if meta_path.exists() or meta_path.is_symlink():
+        if is_linked(meta_path) or meta_path.is_dir():
+            raise RuntimeAdmissionError("unsafe git cache metadata")
+        meta_path.unlink()
+    if cache_repo.exists() or cache_repo.is_symlink():
+        if is_linked(cache_repo) or not cache_repo.is_dir():
+            raise RuntimeAdmissionError("unsafe git cache repository")
+        shutil.rmtree(cache_repo)
+
+
+class GitWorkspace:
+    def __init__(
+        self, app: GitHubApp, root: Path, cache_dir: Path | None = None
+    ) -> None:
+        self._app, self._root, self._cache_dir = app, root, cache_dir
+        self.last_timings: dict[str, float] = {}
+        self.last_cache_hit: bool | None = None
+
+    def _resolve_cache_dir(self) -> Path | None:
+        if self._cache_dir is not None:
+            return self._cache_dir
+        if DEFAULT_CACHE_DIR.exists() or DEFAULT_CACHE_DIR.is_symlink():
+            return DEFAULT_CACHE_DIR
+        return None
+
+    def _prepare_with_cache(
+        self, cache_dir: Path, context: PrepareContext, input_sha: str, repo: Path
+    ) -> None:
+        if is_linked(cache_dir) or not cache_dir.is_dir():
+            raise RuntimeAdmissionError("unsafe git cache directory")
+        cache_repo = cache_dir / "repo.git"
+        meta_path = cache_dir / "meta.json"
+        safe_cfg = f"safe.directory={cache_repo}"
+        remote_url = f"https://github.com/{context.repository}.git"
+        refspec = f"+refs/heads/{context.branch}:refs/heads/{context.branch}"
+
+        t_fetch = time.monotonic()
+        reusable = _is_reusable_cache(cache_repo, meta_path, context)
+        self.last_cache_hit = reusable
+        if reusable:
+            git_auth(
+                self._app,
+                cache_repo,
+                "fetch",
+                "--no-tags",
+                "--prune",
+                "origin",
+                refspec,
+                extra_config=(safe_cfg,),
+            )
+        else:
+            _clear_cache(cache_repo, meta_path)
+            cache_repo.mkdir(mode=0o777)
+            cache_repo.chmod(0o777)
+            git(cache_repo, "-c", safe_cfg, "init", "--bare")
+            git(cache_repo, "-c", safe_cfg, "remote", "add", "origin", remote_url)
+            git_auth(
+                self._app,
+                cache_repo,
+                "fetch",
+                "--no-tags",
+                "origin",
+                refspec,
+                extra_config=(safe_cfg,),
+            )
+            meta_path.write_text(
+                json.dumps(
+                    {
+                        "repository": context.repository,
+                        "branch": context.branch,
+                        "base_sha": context.base_sha,
+                    }
+                ),
+                encoding="utf-8",
+            )
+        if (
+            git(cache_repo, "-c", safe_cfg, "rev-parse", f"refs/heads/{context.branch}")
+            .decode()
+            .strip()
+            != input_sha
+        ):
+            raise RuntimeContractError("remote moved during worker fetch")
+        _record_ms(self.last_timings, "fetch_ms", t_fetch)
+
+        t_checkout = time.monotonic()
         repo.mkdir()
         git(repo, "init")
+        git(repo, "remote", "add", "origin", remote_url)
         git(
             repo,
-            "remote",
-            "add",
-            "origin",
-            f"https://github.com/{context.repository}.git",
-        )
-        git_auth(
-            self._app,
-            repo,
+            "-c",
+            safe_cfg,
             "fetch",
             "--no-tags",
-            "origin",
-            "refs/heads/" + context.branch,
+            str(cache_repo),
+            f"refs/heads/{context.branch}:refs/remotes/origin/{context.branch}",
         )
         if git(repo, "rev-parse", "FETCH_HEAD").decode().strip() != input_sha:
-            raise RuntimeContractError("remote moved during worker fetch")
+            raise RuntimeContractError("cached fetch mismatch")
         git(repo, "checkout", "-b", context.branch, "FETCH_HEAD")
+        _record_ms(self.last_timings, "checkout_ms", t_checkout)
+
+    def prepare(self, context: PrepareContext, input_sha: str) -> None:
+        self.last_timings = {}
+        self.last_cache_hit = False
+        repo = self._root / "repo"
+        cache_dir = self._resolve_cache_dir()
+        if cache_dir is not None:
+            self._prepare_with_cache(cache_dir, context, input_sha, repo)
+        else:
+            t_fetch = time.monotonic()
+            repo.mkdir()
+            git(repo, "init")
+            git(
+                repo,
+                "remote",
+                "add",
+                "origin",
+                f"https://github.com/{context.repository}.git",
+            )
+            git_auth(
+                self._app,
+                repo,
+                "fetch",
+                "--no-tags",
+                "origin",
+                "refs/heads/" + context.branch,
+            )
+            if git(repo, "rev-parse", "FETCH_HEAD").decode().strip() != input_sha:
+                raise RuntimeContractError("remote moved during worker fetch")
+            _record_ms(self.last_timings, "fetch_ms", t_fetch)
+
+            t_checkout = time.monotonic()
+            git(repo, "checkout", "-b", context.branch, "FETCH_HEAD")
+            _record_ms(self.last_timings, "checkout_ms", t_checkout)
+
+        t_snapshot = time.monotonic()
         source = self._root / "source"
         source.mkdir(mode=0o777)
         source.chmod(0o777)
         snapshot(repo, input_sha, source)
+        _record_ms(self.last_timings, "snapshot_ms", t_snapshot)
 
     def read_source_file(self, path: str) -> bytes | None:
         source_root = self._root / "source"
@@ -295,14 +515,22 @@ class GitWorkspace:
         return target.read_bytes()
 
     def collect(self, input_sha: str, paths: tuple[str, ...]) -> tuple[Change, ...]:
+        self.last_timings = {}
+        t_baseline = time.monotonic()
         baseline_dir = self._root / "baseline"
         baseline_dir.mkdir()
         baseline = snapshot(self._root / "repo", input_sha, baseline_dir)
-        return tuple(
+        _record_ms(self.last_timings, "baseline_snapshot_ms", t_baseline)
+
+        t_diff = time.monotonic()
+        result = tuple(
             Change(**entry) for entry in changes(self._root / "source", baseline, paths)
         )
+        _record_ms(self.last_timings, "diff_ms", t_diff)
+        return result
 
     def stage(self, entries: tuple[Change, ...]) -> None:
+        t_stage = time.monotonic()
         repo = self._root / "repo"
         for entry in entries:
             target = repo / entry.path
@@ -324,8 +552,10 @@ class GitWorkspace:
                 raise RuntimeContractError(
                     "staged content differs from tested source/handoff"
                 )
+        _record_ms(self.last_timings, "stage_ms", t_stage)
 
     def commit(self, task_id: str) -> str:
+        t_commit = time.monotonic()
         repo = self._root / "repo"
         git(
             repo,
@@ -335,9 +565,12 @@ class GitWorkspace:
             "-m",
             task_id + ": worker implementation",
         )
-        return git(repo, "rev-parse", "HEAD").decode().strip()
+        sha = git(repo, "rev-parse", "HEAD").decode().strip()
+        _record_ms(self.last_timings, "commit_ms", t_commit)
+        return sha
 
     def push(self, branch: str) -> None:
+        t_push = time.monotonic()
         git_auth(
             self._app,
             self._root / "repo",
@@ -345,3 +578,4 @@ class GitWorkspace:
             "origin",
             "HEAD:refs/heads/" + branch,
         )
+        _record_ms(self.last_timings, "push_ms", t_push)

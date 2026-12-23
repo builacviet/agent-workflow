@@ -664,3 +664,122 @@ def test_docker_reviewer_emits_failed_outcome_when_verdict_schema_invalid(
     assert completed_records[0].input_tokens == 110
     assert completed_records[0].output_tokens == 20
     assert completed_records[0].total_tokens == 130
+
+
+def test_agent_execution_emits_prepare_and_publish_substep_telemetry(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    claim = _claim()
+    assignment = _assignment(claim)
+    stage_dir = tmp_path / "stage2"
+    (stage_dir / "source" / "tests").mkdir(parents=True)
+    (stage_dir / "source" / "file.py").write_text("x = 1\n", encoding="utf-8")
+    (stage_dir / "source" / "tests" / "test_sample.py").write_text(
+        "def test_ok():\n    assert True\n", encoding="utf-8"
+    )
+
+    engine = Mock()
+    engine.require_leadership.return_value = None
+    engine.assert_engine = Mock(return_value=None)
+    engine.run_code.return_value = (b"ok", "sha256:" + ("c" * 64))
+    engine.bind_engine.return_value.__enter__ = Mock(return_value=None)
+    engine.bind_engine.return_value.__exit__ = Mock(return_value=False)
+
+    def _run_stage(_claim, _stage, mode: str, _payload: str = "") -> bytes:
+        if mode == "prepare":
+            return (
+                b'WFC_STAGE_TIMINGS: {"phase": "prepare", "cache_hit": true, '
+                b'"substeps": {"fetch_ms": 15.0, "snapshot_ms": 5.0}}\n'
+            )
+        if mode == "publish":
+            return (
+                b'WFC_STAGE_TIMINGS: {"phase": "publish", '
+                b'"substeps": {"commit_ms": 8.0, "push_ms": 22.0, "pr_ms": 14.0}}\n'
+            )
+        if mode == "code":
+            (stage_dir / "source" / "file.py").write_text("x = 2\n", encoding="utf-8")
+            return b"ok"
+        return b"ok"
+
+    engine.run_stage.side_effect = _run_stage
+
+    workspace = Mock()
+    workspace.prepare_stage.return_value = (
+        stage_dir,
+        {
+            "task_id": "SH-06-4",
+            "handoff_path": ".handoff/SH-06-4.md",
+            "write_paths": [
+                "src/agent_workflow/application/runtime",
+                ".handoff/SH-06-4.md",
+            ],
+        },
+    )
+    workspace.source.return_value = stage_dir / "source"
+    workspace.source_digest.side_effect = ["d" * 64, "e" * 64, "e" * 64]
+    workspace.validated_result.return_value = Mock(
+        head_sha="f" * 40, pr_url="https://github.com/org/repo/pull/1"
+    )
+
+    spec = RuntimeSpec(
+        runtime="agy",
+        provider="google",
+        model="gemini-4-hydrogen-medium",
+        effort="medium",
+    )
+    registry = Mock()
+    registry.plan.return_value = RuntimePlan(
+        ("python", "-m", "agent_workflow.workers.agent_runtime")
+    )
+    registry.approved_image_id.return_value = "sha256:" + ("c" * 64)
+    registry.result.side_effect = lambda req, out, observed_image_id=None: WorkerResult(
+        request=req,
+        declared_runtime_version="1.5.28",
+        observed_image_id=observed_image_id,
+        exit_code=0,
+    )
+    handoff = Mock()
+    handoff_provider = Mock()
+    handoff_provider.return_value.__enter__ = Mock(return_value=handoff)
+    handoff_provider.return_value.__exit__ = Mock(return_value=False)
+
+    custom_service = AgentExecutionService(
+        adapter_factory=lambda _guard: RuntimeAdapters(
+            engine=engine, workspace=workspace
+        ),
+        runtime_spec=lambda: spec,
+        registry=registry,
+        assignment_payload=lambda _details: {
+            "task_id": "SH-06-4",
+            "repository": "org/repo",
+            "branch": "codex/sh-06-4",
+            "base_sha": "0" * 40,
+            "context_paths": ["tests/test_sample.py"],
+            "allowed_write_paths": [
+                "src/agent_workflow/application/runtime",
+                ".handoff/SH-06-4.md",
+            ],
+            "description": "implement",
+        },
+        dispatch=Mock(),
+        handoff_provider=handoff_provider,
+        require_ci_tracking=False,
+    )
+
+    with caplog.at_level(
+        logging.INFO,
+        logger="agent_workflow.application.runtime.services.agent_execution",
+    ):
+        custom_service.execute(claim, assignment, lambda: None)
+
+    substep_records = [
+        rec for rec in caplog.records if getattr(rec, "event", None) == "phase_substep"
+    ]
+    assert [(r.phase, r.substep, r.duration_ms) for r in substep_records] == [
+        ("prepare", "fetch", 15.0),
+        ("prepare", "snapshot", 5.0),
+        ("publish", "commit", 8.0),
+        ("publish", "push", 22.0),
+        ("publish", "pr", 14.0),
+    ]
+    assert substep_records[0].cache_hit is True

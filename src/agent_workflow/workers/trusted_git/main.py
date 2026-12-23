@@ -100,6 +100,27 @@ def _settings(data: dict) -> WorkerSettings:
     return WorkerSettings(ids[0], ids[1], slug, ids[2], deadline)
 
 
+def _emit_stage_timings(
+    phase: str,
+    timings: dict[str, float],
+    *,
+    cache_hit: bool | None = None,
+) -> None:
+    if not timings:
+        return
+    payload: dict[str, object] = {
+        "phase": phase,
+        "substeps": dict(timings),
+    }
+    if cache_hit is not None:
+        payload["cache_hit"] = cache_hit
+    print(
+        f"WFC_STAGE_TIMINGS: {json.dumps(payload, sort_keys=True)}",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def main() -> None:
     phase = sys.argv[1] if len(sys.argv) == 2 else None
     if phase not in {"prepare", "publish"}:
@@ -109,10 +130,25 @@ def main() -> None:
     settings = _settings(data)
     with worker_scope(settings) as app:
         if phase == "prepare":
-            create_prepare(app, ROOT).execute(request)
+            use_case = create_prepare(app, ROOT)
+            try:
+                use_case.execute(request)
+            finally:
+                _emit_stage_timings(
+                    "prepare",
+                    getattr(use_case, "last_timings", {}),
+                    cache_hit=getattr(use_case, "last_cache_hit", None),
+                )
         else:
-            result = create_publish(app, ROOT).execute(request)
-            (ROOT / "result.json").write_text(json.dumps(asdict(result)))
+            use_case = create_publish(app, ROOT)
+            try:
+                result = use_case.execute(request)
+                (ROOT / "result.json").write_text(json.dumps(asdict(result)))
+            finally:
+                _emit_stage_timings(
+                    "publish",
+                    getattr(use_case, "last_timings", {}),
+                )
 
 
 _SAFE_DIAGNOSTIC_EXCEPTIONS = (

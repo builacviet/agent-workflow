@@ -864,11 +864,18 @@ def test_pg_once_runs_native_dev_stages(
         )
         mounts = [args[i + 1] for i, arg in enumerate(args) if arg == "--mount"]
         source = stage / "source"
-        if mode in {"prepare", "publish"}:
+        if mode == "prepare":
+            assert mounts == [
+                f"type=bind,src={stage},dst=/workspace",
+                f"type=bind,src={config['pem']},dst=/run/.secret/coder-app.pem,readonly",
+                f"type=bind,src={stage.parent.parent / 'git-cache'},dst=/run/wfc-git-cache",
+            ]
+        elif mode == "publish":
             assert mounts == [
                 f"type=bind,src={stage},dst=/workspace",
                 f"type=bind,src={config['pem']},dst=/run/.secret/coder-app.pem,readonly",
             ]
+        if mode in {"prepare", "publish"}:
             envelope = json.loads(prompt)
             assert envelope["context"] == assignment
             assert envelope["app_slug"] == app_slug
