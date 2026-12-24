@@ -4,7 +4,6 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from agent_workflow import budget
 from agent_workflow.application.dispatch.ports import DispatchClaim
 from agent_workflow.application.dispatch.run_dispatch_pass import (
     DispatchBlockedNotice,
@@ -16,6 +15,7 @@ from agent_workflow.application.exceptions import (
     RuntimeExecutionError,
 )
 from agent_workflow.budget import operation_timeout
+from agent_workflow.contracts import budget
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
 
