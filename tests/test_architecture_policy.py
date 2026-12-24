@@ -1266,6 +1266,8 @@ def _trusted_boundary_violations(source, module):
         (
             prefix + ".application",
             "agent_workflow.application.exceptions",
+            "agent_workflow.contracts.exceptions",
+            "agent_workflow.contracts.workflow_identity",
             "agent_workflow.domain.workflow_identity",
         )
         if module.startswith(prefix + ".application")
@@ -1273,6 +1275,7 @@ def _trusted_boundary_violations(source, module):
             prefix + ".application",
             prefix + ".composition",
             "agent_workflow.application.exceptions",
+            "agent_workflow.contracts.exceptions",
         )
     )
     found = imports_from_source(source, module.rpartition(".")[0])
@@ -1387,7 +1390,12 @@ def test_controller_local_validation_and_shared_credentials_have_no_worker_depen
         for node in tree.body
     )
     leaf = SOURCE / "agent_workflow/github_app_credentials.py"
-    assert imports(leaf) <= {"re", "pathlib", "agent_workflow.application.exceptions"}
+    assert imports(leaf) <= {
+        "re",
+        "pathlib",
+        "agent_workflow.application.exceptions",
+        "agent_workflow.contracts.github_app_credentials",
+    }
     assert not any(
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -1421,8 +1429,12 @@ def agent_runtime_boundary_violations(
     import sys
 
     found = agent_runtime_imports(source, package)
-    if module.startswith(_AGENT_CONTRACT):
-        allowed = ()
+    if module == _AGENT_CONTRACT or module.startswith(_AGENT_CONTRACT + "."):
+        allowed = (
+            ()
+            if module == _AGENT_CONTRACT + ".agent_runtime"
+            else (_AGENT_CONTRACT + ".exceptions",)
+        )
     elif module.startswith(_AGENT_WORKER):
         allowed = (_AGENT_CONTRACT, "agent_workflow.application.exceptions")
         if module.startswith(_AGENT_WORKER + ".application"):
@@ -1463,6 +1475,9 @@ def agent_runtime_boundary_violations(
         # G3C's fixed image CLI owns bounded Test/Probe subprocess dispatch.
         # Other Presentation modules keep the existing no-process/IO boundary.
         forbidden_io -= {"subprocess", "os", "pathlib"}
+    elif module == _AGENT_CONTRACT + ".github_app_credentials":
+        # Validates local PEM path shape only; no file content reads or network I/O.
+        forbidden_io -= {"pathlib"}
     return {
         name
         for name in found
