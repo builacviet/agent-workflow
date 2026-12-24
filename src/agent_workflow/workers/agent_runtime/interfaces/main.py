@@ -8,7 +8,7 @@ import sys
 from contextlib import redirect_stderr, redirect_stdout
 from typing import TextIO
 
-from agent_workflow.application.exceptions import RuntimeExecutionError
+from agent_workflow.contracts.exceptions import RuntimeExecutionError
 from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     SafeRuntimeExecutionError,
     sanitize_diagnostic,

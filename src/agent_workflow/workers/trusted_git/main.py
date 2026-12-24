@@ -12,7 +12,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from agent_workflow.application.exceptions import (
+from agent_workflow.contracts.exceptions import (
     RuntimeAdmissionError,
     RuntimeContractError,
     RuntimeExecutionError,
@@ -165,7 +165,8 @@ def _is_safe_diagnostic_exception(exc: Exception) -> bool:
     if isinstance(exc, _SAFE_DIAGNOSTIC_EXCEPTIONS):
         return True
     return any(
-        cls.__module__ == "agent_workflow.domain.exceptions"
+        cls.__module__
+        in {"agent_workflow.contracts.exceptions", "agent_workflow.domain.exceptions"}
         and cls.__name__ in _SAFE_DOMAIN_EXCEPTION_NAMES
         for cls in type(exc).__mro__
     )

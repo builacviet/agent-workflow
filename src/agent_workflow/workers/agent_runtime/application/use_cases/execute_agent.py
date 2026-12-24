@@ -8,13 +8,13 @@ import math
 import time
 from collections.abc import Callable
 
-from agent_workflow.application.exceptions import (
-    RuntimeContractError,
-    RuntimeExecutionError,
-)
 from agent_workflow.contracts.agent_runtime import (
     ExecuteAgentRequest,
     ExecuteAgentResponse,
+)
+from agent_workflow.contracts.exceptions import (
+    RuntimeContractError,
+    RuntimeExecutionError,
 )
 from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     SafeRuntimeExecutionError,

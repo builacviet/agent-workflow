@@ -74,7 +74,11 @@ def test_copy_import_closure_is_independent(worker, tmp_path):
     """Import every packaged module using only the exact Docker COPY closure."""
     target = tmp_path / "image"
     recipe, copied = _copy_dockerfile_closure(worker, target)
-    forbidden = "agent_runtime" if worker == "trusted-git" else "trusted_git"
+    forbidden = (
+        "agent_workflow.workers.agent_runtime"
+        if worker == "trusted-git"
+        else "agent_workflow.workers.trusted_git"
+    )
     assert not any(forbidden in name for name in copied)
     assert not any("database" in name or "controller" in name for name in copied)
     expected = (

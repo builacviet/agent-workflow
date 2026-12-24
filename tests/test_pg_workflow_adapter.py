@@ -23,7 +23,6 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 from test_agent_workflow import BASE, HEAD, NEXT, REPO, payload, spec
 
-from agent_workflow import budget
 from agent_workflow.app_config import AppConfig
 from agent_workflow.application.exceptions import PersistenceUnavailableError
 from agent_workflow.application.review.use_cases.claim_review import ClaimReviewUseCase
@@ -42,6 +41,7 @@ from agent_workflow.composition.postgres_mcp import (
 )
 from agent_workflow.composition.review_deps import create_get_review_context_use_case
 from agent_workflow.composition.task_handoff_deps import PostgresHandoffProvider
+from agent_workflow.contracts import budget
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.infrastructure.database.models import (
     CITask,

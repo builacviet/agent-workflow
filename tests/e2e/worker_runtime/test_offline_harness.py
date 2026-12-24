@@ -998,7 +998,7 @@ def test_expired_dispatch_observes_stage_without_extending_execution(
 ):
     from unittest.mock import Mock
 
-    from agent_workflow import budget
+    from agent_workflow.contracts import budget
     from agent_workflow.infrastructure.runtime.docker_runtime import DockerRuntime
 
     # Exercise the real ObservedRuntime, Engine.docker, and production budget

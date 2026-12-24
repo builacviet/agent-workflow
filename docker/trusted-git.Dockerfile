@@ -7,11 +7,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 git ca-
 ENV HOME=/home/coder
 COPY src/agent_workflow/__init__.py /opt/worker-src/agent_workflow/
 COPY src/agent_workflow/workers/__init__.py /opt/worker-src/agent_workflow/workers/
-COPY src/agent_workflow/application/exceptions.py /opt/worker-src/agent_workflow/application/
-COPY src/agent_workflow/budget.py src/agent_workflow/github_app_credentials.py /opt/worker-src/agent_workflow/
-COPY src/agent_workflow/domain/__init__.py src/agent_workflow/domain/exceptions.py src/agent_workflow/domain/workflow_identity.py /opt/worker-src/agent_workflow/domain/
+COPY src/agent_workflow/contracts /opt/worker-src/agent_workflow/contracts
 COPY src/agent_workflow/workers/trusted_git /opt/worker-src/agent_workflow/workers/trusted_git
 ENV PYTHONPATH=/opt/worker-src
+RUN python3 -c "import agent_workflow.workers.trusted_git.cli"
 USER 10001:10001
 WORKDIR /workspace
 ENTRYPOINT ["python3", "-m", "agent_workflow.workers.trusted_git.cli"]

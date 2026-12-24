@@ -6,11 +6,11 @@ Dependencies: Typed worker contracts, canonical errors/identity and injected App
 from typing import Protocol
 from urllib.parse import quote, urlencode
 
-from agent_workflow.application.exceptions import (
+from agent_workflow.contracts.exceptions import (
     RuntimeAdmissionError,
     RuntimeContractError,
 )
-from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
+from agent_workflow.contracts.workflow_identity import REPOSITORY, validate_sha
 from agent_workflow.workers.trusted_git.application.contracts import (
     GitHubHttpStatusError,
     PublicationReceipt,

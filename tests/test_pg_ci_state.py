@@ -20,7 +20,6 @@ from sqlalchemy.pool import NullPool
 from test_agent_workflow import BASE, HEAD, NEXT, REPO, spec
 from test_worker_config import ci_settings
 
-from agent_workflow import budget
 from agent_workflow.app_config import AppConfig
 from agent_workflow.application.ci.dtos import CiTrackedTaskSnapshot
 from agent_workflow.application.ci.use_cases.acknowledge_ci_event import (
@@ -48,6 +47,7 @@ from agent_workflow.composition.ci_deps import (
 )
 from agent_workflow.composition.mcp_deps import review_writes_provider
 from agent_workflow.composition.task_handoff_deps import PostgresHandoffProvider
+from agent_workflow.contracts import budget
 from agent_workflow.domain.ci_evidence import (
     REQUIRED_CI_JOBS,
     CiEvidence,

@@ -7,12 +7,12 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
-from agent_workflow.application.exceptions import (
+from agent_workflow.contracts.exceptions import (
     RuntimeAdmissionError,
     RuntimeContractError,
     RuntimeExecutionError,
 )
-from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
+from agent_workflow.contracts.workflow_identity import REPOSITORY, validate_sha
 
 
 class GitHubHttpStatusError(RuntimeExecutionError):

@@ -15,7 +15,6 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import delete, event, select, text, update
 
-from agent_workflow import budget
 from agent_workflow.app_config import AppConfig
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
 from agent_workflow.application.shared.errors import CorruptedPersistenceDataError
@@ -25,6 +24,7 @@ from agent_workflow.application.task.use_cases.authorize_task import (
 )
 from agent_workflow.composition.task_deps import create_authorize_task_use_case
 from agent_workflow.composition.task_handoff_deps import PostgresHandoffProvider
+from agent_workflow.contracts import budget
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.task.authorization import TaskAuthorizationSpec
 from agent_workflow.domain.task.handoff import HandoffRequest
