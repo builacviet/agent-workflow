@@ -202,6 +202,19 @@ def validate_verdict_payload(
     if not isinstance(payload.findings, list | tuple):
         raise InvalidApplicationRequestError("findings must be a list or tuple")
     findings = tuple(_parse_finding(item) for item in payload.findings)
+    blocking_count = payload.blocking_count
+    if type(blocking_count) is not int or blocking_count < 0:
+        raise InvalidApplicationRequestError(
+            "blocking_count must be a non-negative integer"
+        )
+    if verdict is WorkflowStatus.APPROVED and (
+        blocking_count > 0
+        or any(
+            finding.severity not in {"low", "minor", "suggestion"}
+            for finding in findings
+        )
+    ):
+        raise BusinessRuleError("approval cannot include blocking findings")
 
     if not isinstance(payload.prior_resolutions, Mapping):
         raise InvalidApplicationRequestError("prior_resolutions must be a mapping")
@@ -229,7 +242,12 @@ def validate_verdict_payload(
         verdict,
         prior_finding_ids,
         dict(resolutions),
-        [finding.finding_id for finding in findings],
+        [
+            finding.finding_id
+            for finding in findings
+            if verdict is not WorkflowStatus.APPROVED
+            or finding.severity not in {"low", "minor", "suggestion"}
+        ],
     )
     return verdict, summary, findings, resolutions
 

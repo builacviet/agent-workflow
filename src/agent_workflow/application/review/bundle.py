@@ -182,6 +182,7 @@ class ReviewVerdictPayload:
     summary: object
     findings: object
     prior_resolutions: object
+    blocking_count: object = 0
     actual_effort: str | None = None
     verification_evidence: str | None = None
 
@@ -194,6 +195,7 @@ class ReviewVerdictPayload:
             summary=raw.get("summary"),
             findings=raw.get("findings"),
             prior_resolutions=raw.get("prior_resolutions"),
+            blocking_count=raw.get("blocking_count", 0),
             actual_effort=actual if isinstance(actual, str) else None,
             verification_evidence=evidence if isinstance(evidence, str) else None,
         )
