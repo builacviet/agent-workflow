@@ -8,8 +8,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent_workflow.budget import dispatch_budget
-from agent_workflow.domain.workflow_identity import REPOSITORY
+from agent_workflow.contracts.budget import dispatch_budget
+from agent_workflow.contracts.workflow_identity import REPOSITORY
 from agent_workflow.workers.trusted_git.application.prepare import PrepareUseCase
 from agent_workflow.workers.trusted_git.application.publish import PublishUseCase
 from agent_workflow.workers.trusted_git.infrastructure.app_auth import (

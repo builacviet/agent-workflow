@@ -3,8 +3,8 @@ Responsibility: Translate neutral wire validation failures into canonical errors
 Dependencies: Shared wire codecs and canonical errors.
 """
 
-from agent_workflow.application.exceptions import RuntimeContractError
 from agent_workflow.contracts import agent_runtime as wire
+from agent_workflow.contracts.exceptions import RuntimeContractError
 
 MAX_REQUEST_CHARS = wire.MAX_REQUEST_CHARS
 

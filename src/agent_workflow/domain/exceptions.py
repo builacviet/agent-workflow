@@ -1,9 +1,5 @@
-"""Backend-independent domain errors."""
+"""Backward-compatible re-export of backend-independent domain errors."""
 
+from agent_workflow.contracts.exceptions import BusinessRuleError, DomainError
 
-class DomainError(ValueError):
-    """A domain invariant or business rule was violated."""
-
-
-class BusinessRuleError(DomainError):
-    """A business invariant was violated by a domain operation."""
+__all__ = ["BusinessRuleError", "DomainError"]

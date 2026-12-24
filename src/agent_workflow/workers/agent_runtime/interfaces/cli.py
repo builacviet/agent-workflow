@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import TextIO
 
-from agent_workflow.application.exceptions import RuntimeExecutionError
+from agent_workflow.contracts.exceptions import RuntimeExecutionError
 from agent_workflow.workers.agent_runtime.application.cli_usage_parser import (
     CliUsageMetrics,
     encode_telemetry_line,

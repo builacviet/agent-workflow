@@ -5,11 +5,11 @@ Dependencies: Typed worker contracts and injected narrow operations only.
 
 import time
 
-from agent_workflow.application.exceptions import (
+from agent_workflow.contracts.exceptions import (
     RuntimeAdmissionError,
     RuntimeContractError,
 )
-from agent_workflow.domain.workflow_identity import REPOSITORY
+from agent_workflow.contracts.workflow_identity import REPOSITORY
 from agent_workflow.workers.trusted_git.application.contracts import (
     Change,
     Missing,

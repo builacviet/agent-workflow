@@ -10,7 +10,7 @@ import sys
 from collections.abc import Callable, Mapping
 from typing import NoReturn
 
-from agent_workflow.application.exceptions import RuntimeExecutionError
+from agent_workflow.contracts.exceptions import RuntimeExecutionError
 
 PLUGIN_RUNTIME_ENV = "WFC_PLUGIN_RUNTIME"
 PLUGIN_MODEL_ENV = "WFC_PLUGIN_MODEL"

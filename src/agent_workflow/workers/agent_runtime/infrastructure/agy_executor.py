@@ -12,11 +12,11 @@ import time
 from pathlib import Path
 from typing import NoReturn
 
-from agent_workflow.application.exceptions import RuntimeExecutionError
 from agent_workflow.contracts.agent_runtime import (
     ExecuteAgentRequest,
     ExecuteAgentResponse,
 )
+from agent_workflow.contracts.exceptions import RuntimeExecutionError
 from agent_workflow.workers.agent_runtime.application.cli_usage_parser import (
     CliUsageMetrics,
     parse_cli_usage,
