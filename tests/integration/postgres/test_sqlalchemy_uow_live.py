@@ -12,8 +12,8 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from agent_workflow import budget
 from agent_workflow.app_config import AppConfig
+from agent_workflow.contracts import budget
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.infrastructure.database.models import Task
 from agent_workflow.infrastructure.database.session_factory import PostgresFactory

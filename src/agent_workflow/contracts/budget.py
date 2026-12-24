@@ -18,13 +18,9 @@ def operation_timeout(limit: float) -> float:
     if budget is None:
         return limit
     wall_deadline, monotonic_deadline = budget
-    remaining = min(
-        wall_deadline - time.time(), monotonic_deadline - time.monotonic()
-    )
+    remaining = min(wall_deadline - time.time(), monotonic_deadline - time.monotonic())
     if remaining <= 0:
-        raise TimeoutError(
-            "dispatch deadline exceeded; reconciliation required"
-        )
+        raise TimeoutError("dispatch deadline exceeded; reconciliation required")
     return min(limit, remaining)
 
 

@@ -18,7 +18,6 @@ from sqlalchemy.orm import Session
 from test_agent_workflow import HEAD, NEXT, spec
 from test_worker_config import controller_settings
 
-from agent_workflow import budget
 from agent_workflow.app_config import AppConfig
 from agent_workflow.application.dispatch.ports import DispatchClaim
 from agent_workflow.application.dispatch.run_dispatch_pass import RunDispatchPassUseCase
@@ -38,6 +37,7 @@ from agent_workflow.application.task.use_cases.get_coder_assignment import (
 )
 from agent_workflow.budget import dispatch_budget
 from agent_workflow.composition.review_deps import create_get_review_context_use_case
+from agent_workflow.contracts import budget
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.infrastructure.database.lock_keys import (
