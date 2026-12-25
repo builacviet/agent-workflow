@@ -452,3 +452,35 @@ def test_publish_or_ambiguous_failure_retains_blocked_slot(ports, stage):
         f"stage={expected_stage} error=RuntimeExecutionError: worker failed",
     )
     ports.leadership.release.assert_called_once()
+
+
+def test_local_test_retry_exhaustion_escalates_releases_slot_and_notifies_owner(ports):
+    from agent_workflow.application.notifications import OwnerNotification
+
+    notifier = Mock()
+    case = RunDispatchPassUseCase(
+        ports.leadership,
+        ports.dispatch,
+        ports.assignment,
+        ports.agent_execution,
+        owner_notifier=notifier,
+    )
+    failure = RuntimeExecutionError("2 tests failed")
+    failure.dispatch_stage = "test"
+    failure.local_test_retry_exhausted = True
+    failure.local_test_failure_summary = "2 tests failed"
+    ports.agent_execution.execute.side_effect = failure
+
+    with pytest.raises(RuntimeExecutionError) as raised:
+        case.execute({"T"})
+
+    ports.dispatch.escalate_local_test_failure.assert_called_once_with(
+        "pass", "T", "local_test_retry_exhausted: 2 tests failed"
+    )
+    ports.dispatch.block.assert_not_called()
+    ports.leadership.release.assert_called_once()
+    assert raised.value.dispatch_blocked_notice.status == "ESCALATED"
+    assert raised.value.dispatch_blocked_notice.slot_released is True
+    notification = notifier.notify.call_args.args[0]
+    assert isinstance(notification, OwnerNotification)
+    assert notification.event_type == "ESCALATED"

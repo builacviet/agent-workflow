@@ -67,6 +67,10 @@ class IDispatchRepository(Protocol):
         pre_publish: bool = False,
     ) -> None: ...
 
+    def escalate_local_test_failure(
+        self, dispatch_id: str, task_id: str, detail: str
+    ) -> None: ...
+
 
 class ICoderAssignmentReader(Protocol[_Assignment]):
     def get_coder_assignment(self, task_id: str) -> _Assignment: ...

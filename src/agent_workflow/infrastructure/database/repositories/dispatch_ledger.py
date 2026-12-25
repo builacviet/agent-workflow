@@ -37,6 +37,7 @@ from agent_workflow.infrastructure.database.models import (
     AgentExecutionEvidence,
     Task,
     TaskDependency,
+    TaskEvent,
 )
 from agent_workflow.infrastructure.database.session_factory import PostgresFactory
 from agent_workflow.infrastructure.database.unit_of_work import SqlAlchemyUnitOfWork
@@ -429,6 +430,46 @@ class PostgresDispatchLedger:
                 if session.is_modified(row):
                     session.flush()
                     unit.commit()
+
+    def escalate_local_test_failure(
+        self, dispatch_id: str, task_id: str, detail: str
+    ) -> None:
+        """Atomically escalate a task and release its exhausted test dispatch slot."""
+        cleaned = " ".join(detail.split())[:400]
+        with (
+            self.factory.get_scoped_session() as session,
+            SqlAlchemyUnitOfWork(session) as unit,
+        ):
+            row = self._locked(session, dispatch_id)
+            task = session.execute(
+                select(Task).where(Task.task_id == task_id).with_for_update()
+            ).scalar_one_or_none()
+            if row is None or row.task_id != task_id or row.slot != 1 or task is None:
+                raise RuntimeContractError("dispatch escalation state changed")
+            if task.status not in (
+                WorkflowStatus.AWAITING_HANDOFF,
+                WorkflowStatus.CHANGES_REQUESTED,
+            ):
+                raise RuntimeContractError("task escalation state changed")
+            previous_status = task.status
+            task.status = WorkflowStatus.ESCALATED
+            task.updated_at = time.time()
+            session.add(
+                TaskEvent(
+                    task_id=task_id,
+                    previous_status=previous_status,
+                    next_status=WorkflowStatus.ESCALATED,
+                    action="LOCAL_TEST_RETRY_EXHAUSTED",
+                    sha=task.current_head_sha,
+                    timestamp=task.updated_at,
+                    metadata_text="{}",
+                )
+            )
+            row.status = DispatchStatus.PRE_PUBLISH_BLOCKED.value
+            row.slot = None
+            row.detail = f"{cleaned} | {_BLOCKED}"[:500]
+            session.flush()
+            unit.commit()
 
     def list_blocked_dispatches(
         self, task_ids: set[str] | None = None

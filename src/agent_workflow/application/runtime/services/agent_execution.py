@@ -792,6 +792,12 @@ class AgentExecutionService:
                             duration_ms=duration_ms,
                             runtime=request.spec.runtime,
                         )
+                        setattr(exc, "local_test_retry_exhausted", True)
+                        setattr(
+                            exc,
+                            "local_test_failure_summary",
+                            sanitize_test_failure_summary(exc, returncode=returncode),
+                        )
                         raise
                     previous_fingerprint = fingerprint
                     failed_test_paths = extract_failed_test_paths(exc, summary=summary)

@@ -37,7 +37,7 @@ from agent_workflow.application.task.use_cases.get_coder_assignment import (
     CoderAssignmentOutput,
 )
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
-from agent_workflow.domain.states import DispatchStatus, WorkflowStatus
+from agent_workflow.domain.states import WorkflowStatus
 
 TASK_ID = "SH-04E-7"
 DISPATCH_ID = "a" * 32
@@ -315,10 +315,10 @@ def test_fail_three_times_exhausts_retries_and_blocks_pre_publish_releasing_slot
     assert getattr(exc_info.value, "dispatch_stage", None) == "test"
     notice = getattr(exc_info.value, "dispatch_blocked_notice", None)
     assert notice is not None
-    assert notice.status == DispatchStatus.PRE_PUBLISH_BLOCKED.value
+    assert notice.status == "ESCALATED"
     assert notice.slot_released is True
-    dispatch_repo.block.assert_called_once()
-    assert dispatch_repo.block.call_args.kwargs.get("pre_publish") is True
+    dispatch_repo.escalate_local_test_failure.assert_called_once()
+    dispatch_repo.block.assert_not_called()
 
     retry_events = [
         (getattr(rec, "event", None), getattr(rec, "retry_round", None))
