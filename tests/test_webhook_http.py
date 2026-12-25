@@ -261,9 +261,12 @@ def test_http_layer_maps_error_by_ownership_and_allows_retry(
 def test_repository_compose_webhook_selects_postgres_only_image():
     compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
     service = compose.split("\n  webhook:\n", 1)[1].split("\n  router:\n", 1)[0]
-    dockerfile = (ROOT / "docker" / "webhook.Dockerfile").read_text(encoding="utf-8")
+    dockerfile = (ROOT / "docker" / "control-plane.Dockerfile").read_text(
+        encoding="utf-8"
+    )
 
-    assert "dockerfile: docker/webhook.Dockerfile" in service
+    assert "dockerfile: docker/control-plane.Dockerfile" in service
+    assert "target: webhook" in service
     assert ".runtime/controller-webhook.env" in service
     assert "WFC_WEBHOOK_DB_PATH" not in service
     assert "/state" not in service
@@ -277,9 +280,10 @@ def test_repository_compose_webhook_selects_postgres_only_image():
         "mcp:",
     ):
         assert forbidden not in service
-    assert '".[postgres]"' in dockerfile
-    assert '"agent_workflow.interfaces.webhook.server"' in dockerfile
-    assert "USER webhook" in dockerfile
+    webhook_stage = dockerfile.split("AS webhook", 1)[1]
+    assert '".[postgres]"' in webhook_stage or "'.[postgres]'" in webhook_stage
+    assert '"agent_workflow.interfaces.webhook.server"' in webhook_stage
+    assert "USER webhook" in webhook_stage
 
 
 def test_get_metrics_returns_prometheus_format_without_secrets(monkeypatch):
