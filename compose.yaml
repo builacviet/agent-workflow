@@ -19,7 +19,8 @@ services:
   mcp:
     build:
       context: .
-      dockerfile: docker/mcp.Dockerfile
+      dockerfile: docker/control-plane.Dockerfile
+      target: mcp
     depends_on:
       postgres:
         condition: service_healthy
@@ -50,7 +51,8 @@ services:
   webhook:
     build:
       context: .
-      dockerfile: docker/webhook.Dockerfile
+      dockerfile: docker/control-plane.Dockerfile
+      target: webhook
     depends_on:
       postgres:
         condition: service_healthy
