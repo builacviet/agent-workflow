@@ -2,18 +2,20 @@
 
 from alembic import op
 
-revision = "pg02l_ready_status"
-down_revision = "pg02k_dynamic_agent_config"
+revision = "pg02m_ready_status"
+down_revision = "pg02l_unified_task_states"
 branch_labels = None
 depends_on = None
 
 _CURRENT_STATUS_SET = (
-    "status IN ('DRAFT','QUEUED','READY','READY_IN_REVIEW','IN_REVIEW',"
-    "'CHANGES_REQUESTED','APPROVED','ESCALATED','MERGED','CANCELLED')"
+    "status IN ('DRAFT','QUEUED','READY','IN_PROGRESS','BLOCKED',"
+    "'READY_IN_REVIEW','IN_REVIEW','CHANGES_REQUESTED','APPROVED',"
+    "'ESCALATED','MERGED','CANCELLED')"
 )
 _LEGACY_STATUS_SET = (
-    "status IN ('DRAFT','QUEUED','AWAITING_HANDOFF','READY_IN_REVIEW','IN_REVIEW',"
-    "'CHANGES_REQUESTED','APPROVED','ESCALATED','MERGED','CANCELLED')"
+    "status IN ('DRAFT','QUEUED','AWAITING_HANDOFF','IN_PROGRESS','BLOCKED',"
+    "'READY_IN_REVIEW','IN_REVIEW','CHANGES_REQUESTED','APPROVED',"
+    "'ESCALATED','MERGED','CANCELLED')"
 )
 
 

@@ -42,7 +42,7 @@ class Task(Base):
             "completed_review_rounds BETWEEN 0 AND 2", name="completed_rounds_range"
         ),
         CheckConstraint(
-            "status IN ('DRAFT','QUEUED','READY','READY_IN_REVIEW','IN_REVIEW','CHANGES_REQUESTED','APPROVED','ESCALATED','MERGED','CANCELLED')",
+            "status IN ('DRAFT','QUEUED','READY','IN_PROGRESS','BLOCKED','READY_IN_REVIEW','IN_REVIEW','CHANGES_REQUESTED','APPROVED','ESCALATED','MERGED','CANCELLED')",
             name="task_status_set",
         ),
         CheckConstraint("parent_task_id <> task_id", name="task_parent_not_self"),
