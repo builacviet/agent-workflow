@@ -24,7 +24,7 @@ COPY src/agent_workflow/observability /app/src/agent_workflow/observability
 COPY src/agent_workflow/resources /app/src/agent_workflow/resources
 
 FROM base AS admin-api
-RUN python -m pip install --no-cache-dir '.[postgres]' \
+RUN python -m pip install --no-cache-dir '.[mcp,postgres]' \
     && useradd --uid 10003 --create-home --shell /usr/sbin/nologin adminapi \
     && mkdir -p /tmp \
     && chown adminapi:adminapi /tmp
