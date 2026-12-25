@@ -1714,7 +1714,7 @@ def test_pg_pr_merge_promotes_queued_children_and_respects_multi_dependencies(se
             c1_row = conn.execute(
                 select(Task.status, Task.base_sha).where(Task.task_id == child_single)
             ).one()
-            assert tuple(c1_row) == ("AWAITING_HANDOFF", merge_sha_a)
+            assert tuple(c1_row) == ("READY", merge_sha_a)
             c2_row = conn.execute(
                 select(Task.status, Task.base_sha).where(Task.task_id == child_multi)
             ).one()
@@ -1739,7 +1739,7 @@ def test_pg_pr_merge_promotes_queued_children_and_respects_multi_dependencies(se
             c2_row = conn.execute(
                 select(Task.status, Task.base_sha).where(Task.task_id == child_multi)
             ).one()
-            assert tuple(c2_row) == ("AWAITING_HANDOFF", merge_sha_b)
+            assert tuple(c2_row) == ("READY", merge_sha_b)
             for child_id, expected_sha in (
                 (child_single, merge_sha_a),
                 (child_multi, merge_sha_b),
@@ -1758,7 +1758,7 @@ def test_pg_pr_merge_promotes_queued_children_and_respects_multi_dependencies(se
                 assert events == [
                     (
                         "QUEUED",
-                        "AWAITING_HANDOFF",
+                        "READY",
                         "TASK_PROMOTED_FROM_QUEUED",
                         expected_sha,
                     )

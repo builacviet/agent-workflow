@@ -155,7 +155,7 @@ class PublishUseCase:
             )
             if selected is None and not (
                 context.current_head_sha is None
-                and context.status == "AWAITING_HANDOFF"
+                and context.status == "READY"
                 and type(context.completed_review_rounds) is int
                 and context.completed_review_rounds == 0
                 and request.input_sha == context.base_sha

@@ -149,7 +149,7 @@ def test_orm_backlog_lifecycle_ordering_filters_and_dependencies_met():
                 authorize=True,
             )
         )
-        assert parent.status == WorkflowStatus.AWAITING_HANDOFF
+        assert parent.status == WorkflowStatus.READY
 
         # Child 1 (priority 10, depends on PARENT-1)
         child1 = create_uc.execute(
@@ -236,7 +236,7 @@ def test_orm_backlog_lifecycle_ordering_filters_and_dependencies_met():
                 authorize=True,
             )
         )
-        assert promoted.status == WorkflowStatus.AWAITING_HANDOFF
+        assert promoted.status == WorkflowStatus.READY
         assert promoted.dependencies_met is True
 
 

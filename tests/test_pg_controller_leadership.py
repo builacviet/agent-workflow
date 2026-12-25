@@ -22,7 +22,7 @@ CLAIM = DispatchClaim(
 ASSIGNMENT = {
     "task_id": "T",
     "completed_review_rounds": 0,
-    "status": "AWAITING_HANDOFF",
+    "status": "READY",
     "current_head_sha": None,
     "base_sha": SHA,
 }

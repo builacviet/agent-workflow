@@ -185,7 +185,7 @@ def test_publish_use_case_preserves_handoff_uses_title_and_deterministic_body() 
             task_id="SH-04B-1",
             context_paths=(),
             current_head_sha=None,
-            status="AWAITING_HANDOFF",
+            status="READY",
             completed_review_rounds=0,
             title="Multi-Runtime DRY & Cleanup",
         ),

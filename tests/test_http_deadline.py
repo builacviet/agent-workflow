@@ -156,7 +156,7 @@ def test_trickle_timeout_runs_cleanup_and_blocks_dispatch(loopback):
     )
     ports.assignment.get_coder_assignment.return_value = {
         "task_id": task_id,
-        "status": "AWAITING_HANDOFF",
+        "status": "READY",
         "completed_review_rounds": 0,
         "current_head_sha": None,
         "base_sha": sha,

@@ -451,7 +451,7 @@ def test_handoff_write_failure_rolls_back_head_and_event(setup, monkeypatch):
     ):
         task = task_row(session, task_id)
         assert task.current_head_sha is None
-        assert task.status == "AWAITING_HANDOFF"
+        assert task.status == "READY"
         assert [event.action for event in event_rows(session, task_id)] == [
             "LOCAL_AUTHORIZATION"
         ]
@@ -484,7 +484,7 @@ def test_mcp_context_and_result_preserve_persisted_history(
                 "docs/review context.md": f"https://github.com/{REPO}/blob/{head}/docs/review%20context.md"
             }
 
-    assert_history("AWAITING_HANDOFF", None, 0)
+    assert_history("READY", None, 0)
     for sha, outcome, resolutions in (
         (HEAD, "CHANGES_REQUESTED", {}),
         (NEXT, verdict, {"F-1": "FIXED" if verdict == "APPROVED" else "NOT_FIXED"}),
@@ -1187,7 +1187,7 @@ def test_row_lock_timeout_rolls_back_and_retry_succeeds(setup, queue_tasks):
                             base_sha=BASE,
                             requested_effort="medium",
                             require_verified_effort=0,
-                            status="AWAITING_HANDOFF",
+                            status="READY",
                             created_at=1.0,
                             updated_at=1.0,
                         )
@@ -1279,7 +1279,7 @@ def test_handoff_lock_timeout_is_sanitized_and_retry_succeeds(setup):
         SqlAlchemyUnitOfWork(session, read_only=True),
     ):
         task = task_row(session, task_id)
-        assert task.status == "AWAITING_HANDOFF"
+        assert task.status == "READY"
         assert task.current_head_sha is None
         assert len(event_rows(session, task_id)) == 1
     result = record_handoff(

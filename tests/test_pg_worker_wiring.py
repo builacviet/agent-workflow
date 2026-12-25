@@ -576,7 +576,7 @@ def test_loss_during_engine_admission_leaves_slot_active(
     )
     context = {
         "task_id": "T",
-        "status": "AWAITING_HANDOFF",
+        "status": "READY",
         "completed_review_rounds": 0,
         "current_head_sha": None,
         "base_sha": INPUT,

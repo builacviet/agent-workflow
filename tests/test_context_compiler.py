@@ -425,7 +425,7 @@ def test_agent_execution_service_optional_context_compiler_wiring(
         require_verified_effort=0,
         max_review_rounds=2,
         completed_review_rounds=0,
-        status=WorkflowStatus.AWAITING_HANDOFF,
+        status=WorkflowStatus.READY,
         created_at=1000.0,
         updated_at=1000.0,
         context_paths=("src/pkg/mod.py",),
@@ -445,7 +445,7 @@ def test_agent_execution_service_optional_context_compiler_wiring(
     )
     assignment_input = {
         "task_id": "SH-03-1",
-        "status": WorkflowStatus.AWAITING_HANDOFF,
+        "status": WorkflowStatus.READY,
         "completed_review_rounds": 0,
         "base_sha": BASE_SHA,
         "current_head_sha": None,

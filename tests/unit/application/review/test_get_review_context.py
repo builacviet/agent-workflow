@@ -52,7 +52,7 @@ def snapshot() -> ReviewContextSnapshot:
             require_verified_effort=0,
             max_review_rounds=2,
             completed_review_rounds=0,
-            status=WorkflowStatus.AWAITING_HANDOFF,
+            status=WorkflowStatus.READY,
             created_at=1000.0,
             updated_at=1000.0,
             context_paths=("docs/review context.md",),
@@ -64,7 +64,7 @@ def snapshot() -> ReviewContextSnapshot:
                 event_id=1,
                 task_id="R2-TEST",
                 previous_status=None,
-                next_status=WorkflowStatus.AWAITING_HANDOFF,
+                next_status=WorkflowStatus.READY,
                 action="LOCAL_AUTHORIZATION",
                 sha=None,
                 timestamp=1000.0,
@@ -85,10 +85,7 @@ def test_empty_history_is_typed_and_only_reads(snapshot: ReviewContextSnapshot) 
     assert result == use_case.execute(request)
     assert reader.reads == [request.task_id, request.task_id]
     assert result.task == snapshot.task
-    assert (
-        assert_type(result.task.status, WorkflowStatus)
-        is WorkflowStatus.AWAITING_HANDOFF
-    )
+    assert assert_type(result.task.status, WorkflowStatus) is WorkflowStatus.READY
     assert result.task.current_head_sha is None
     assert result.review_round == 1
     assert result.rounds_remaining == 2
@@ -98,7 +95,7 @@ def test_empty_history_is_typed_and_only_reads(snapshot: ReviewContextSnapshot) 
     assert result.events == snapshot.events
     with pytest.raises(FrozenInstanceError):
         setattr(result.task, "status", WorkflowStatus.APPROVED)
-    assert snapshot.task.status is WorkflowStatus.AWAITING_HANDOFF
+    assert snapshot.task.status is WorkflowStatus.READY
 
 
 def test_prior_review_retains_findings_and_caps_round(

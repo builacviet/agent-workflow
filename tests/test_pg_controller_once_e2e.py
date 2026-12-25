@@ -410,7 +410,7 @@ def test_single_factory_lazy_worker_and_terminal_order(
     )
     context = {
         "task_id": "T",
-        "status": "AWAITING_HANDOFF",
+        "status": "READY",
         "base_sha": INPUT,
         "current_head_sha": None,
         "completed_review_rounds": 0,
@@ -656,7 +656,7 @@ def test_pg_once_runs_native_dev_stages(
             require_verified_effort=0,
             max_review_rounds=2,
             completed_review_rounds=0,
-            status=WorkflowStatus.AWAITING_HANDOFF,
+            status=WorkflowStatus.READY,
             created_at=1.0,
             updated_at=1.0,
             context_paths=context_paths,

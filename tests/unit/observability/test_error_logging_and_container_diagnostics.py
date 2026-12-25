@@ -183,7 +183,7 @@ def test_run_dispatch_pass_logs_cleanup_and_notification_failures(caplog):
     assignment = Mock()
     assignment.get_coder_assignment.return_value = {
         "task_id": "T-DISP-LOG",
-        "status": "AWAITING_HANDOFF",
+        "status": "READY",
         "completed_review_rounds": 0,
         "base_sha": "a" * 40,
         "current_head_sha": None,

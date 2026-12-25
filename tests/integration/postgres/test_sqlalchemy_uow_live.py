@@ -37,7 +37,7 @@ def transaction_task() -> Iterator[tuple[PostgresFactory, Task]]:
         base_sha="a" * 40,
         requested_effort="medium",
         require_verified_effort=0,
-        status=WorkflowStatus.AWAITING_HANDOFF.value,
+        status=WorkflowStatus.READY.value,
         created_at=1000.0,
         updated_at=1000.0,
     )

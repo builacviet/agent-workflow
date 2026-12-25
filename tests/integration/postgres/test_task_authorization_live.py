@@ -160,7 +160,7 @@ def test_task_and_event_share_one_physical_commit(pg_authorization, monkeypatch)
 
     assert read_rows(factory, spec.task_id) == before
     task, events = before
-    assert task["status"] == "AWAITING_HANDOFF"
+    assert task["status"] == "READY"
     assert [row["action"] for row in events] == ["LOCAL_AUTHORIZATION"]
     assert [outcomes for _, _, outcomes in scopes] == [
         ["commit"],
@@ -200,7 +200,7 @@ def test_operator_cli_readback_preserves_history(
     assert len(events) == 1
     assert task["updated_at"] == events[0]["timestamp"]
     assert task["repository"] == REPOSITORY
-    assert task["status"] == "AWAITING_HANDOFF"
+    assert task["status"] == "READY"
     with PostgresHandoffProvider(
         factory, clock=lambda: task["updated_at"] + 1
     )() as operation:

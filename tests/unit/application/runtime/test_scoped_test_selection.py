@@ -57,7 +57,7 @@ TASK = ReviewTask(
     require_verified_effort=0,
     max_review_rounds=2,
     completed_review_rounds=0,
-    status=WorkflowStatus.AWAITING_HANDOFF,
+    status=WorkflowStatus.READY,
     created_at=0,
     updated_at=0,
     context_paths=(),
@@ -68,7 +68,7 @@ DETAILS = CoderAssignmentOutput(
 )
 ASSIGNMENT = {
     "task_id": TASK_ID,
-    "status": WorkflowStatus.AWAITING_HANDOFF,
+    "status": WorkflowStatus.READY,
     "completed_review_rounds": 0,
     "base_sha": INPUT_SHA,
     "current_head_sha": None,
@@ -164,7 +164,7 @@ def _build_service(
         "branch": TASK.branch,
         "base_sha": INPUT_SHA,
         "current_head_sha": None,
-        "status": WorkflowStatus.AWAITING_HANDOFF,
+        "status": WorkflowStatus.READY,
         "completed_review_rounds": 0,
         "allowed_write_paths": list(write_paths),
         "context_paths": [],

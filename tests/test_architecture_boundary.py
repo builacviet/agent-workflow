@@ -64,7 +64,7 @@ class BoundaryState:
 
     def provision_task(self, value):
         self.tasks[value["task_id"]] = value | {
-            "status": "AWAITING_HANDOFF",
+            "status": "READY",
             "current_head_sha": None,
             "completed_review_rounds": 0,
         }
@@ -651,7 +651,7 @@ def test_worker_owns_bot_commit_ordinary_push_and_draft(tmp_path, monkeypatch):
 
     context = spec() | {
         "current_head_sha": None,
-        "status": "AWAITING_HANDOFF",
+        "status": "READY",
         "completed_review_rounds": 0,
     }
     publish(
@@ -737,7 +737,7 @@ def test_worker_real_git_push_to_disposable_bare_remote(tmp_path, monkeypatch, i
             | {
                 "base_sha": base,
                 "current_head_sha": None,
-                "status": "AWAITING_HANDOFF",
+                "status": "READY",
                 "completed_review_rounds": 0,
             },
             "input_sha": base,

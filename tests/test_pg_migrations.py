@@ -99,7 +99,7 @@ def test_postgres_baseline_tables_and_version():
                 conn.execute(
                     sa.text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "pg02k_dynamic_agent_config"
+                == "pg02l_ready_status"
             )
     finally:
         engine.dispose()
@@ -193,7 +193,7 @@ def test_postgres_dispatch_global_slot_unique_across_controllers():
                         "INSERT INTO tasks(task_id,metadata,repository,branch,base_sha,"
                         "requested_effort,require_verified_effort,status,created_at,updated_at) "
                         "VALUES ('PG01_SLOT_TEST','{}','owner/repo','codex/example',:sha,"
-                        "'high',1,'AWAITING_HANDOFF',0.0,0.0)"
+                        "'high',1,'READY',0.0,0.0)"
                     ),
                     {"sha": "a" * 40},
                 )
@@ -243,7 +243,7 @@ def test_postgres_rejects_publication_receipt_without_verified_state():
                         "INSERT INTO tasks(task_id,metadata,repository,branch,base_sha,"
                         "requested_effort,require_verified_effort,status,created_at,updated_at) "
                         "VALUES ('PG01_PUBLISH_TEST','{}','owner/repo','codex/example',:sha,"
-                        "'high',1,'AWAITING_HANDOFF',0.0,0.0)"
+                        "'high',1,'READY',0.0,0.0)"
                     ),
                     {"sha": "a" * 40},
                 )
@@ -335,7 +335,7 @@ def test_nonempty_dispatch_upgrade_preserves_evidence_and_publication_fk(
                         baseline.upgrade()
                 conn.execute(
                     sa.text(
-                        "INSERT INTO tasks(task_id,metadata,repository,branch,base_sha,requested_effort,require_verified_effort,status,created_at,updated_at) VALUES ('TASK','{}','owner/repo','branch',:sha,'high',0,'AWAITING_HANDOFF',0,0)"
+                        "INSERT INTO tasks(task_id,metadata,repository,branch,base_sha,requested_effort,require_verified_effort,status,created_at,updated_at) VALUES ('TASK','{}','owner/repo','branch',:sha,'high',0,'READY',0,0)"
                     ),
                     {"sha": "a" * 40},
                 )
@@ -510,7 +510,7 @@ def test_task_backlog_upgrade_preserves_legacy_and_enforces_constraints():
                     "created_at DOUBLE PRECISION NOT NULL, "
                     "updated_at DOUBLE PRECISION NOT NULL, "
                     "CONSTRAINT task_status_set CHECK ("
-                    "status IN ('AWAITING_HANDOFF','READY_IN_REVIEW','IN_REVIEW',"
+                    "status IN ('READY','READY_IN_REVIEW','IN_REVIEW',"
                     "'CHANGES_REQUESTED','APPROVED','ESCALATED'))"
                     ")"
                 )
@@ -520,7 +520,7 @@ def test_task_backlog_upgrade_preserves_legacy_and_enforces_constraints():
                     "INSERT INTO tasks VALUES ("
                     "'legacy-1', '{}', 'builacviet/agent-workflow', 'codex/legacy', "
                     "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'medium', 1, "
-                    "'AWAITING_HANDOFF', 1.0, 1.0)"
+                    "'READY', 1.0, 1.0)"
                 )
             )
             with Operations.context(MigrationContext.configure(conn)):
@@ -549,7 +549,7 @@ def test_task_backlog_upgrade_preserves_legacy_and_enforces_constraints():
                         "INSERT INTO tasks (task_id, metadata, repository, branch, base_sha, "
                         "requested_effort, require_verified_effort, status, created_at, updated_at) "
                         "VALUES ('bad-auth', '{}', 'builacviet/agent-workflow', NULL, NULL, "
-                        "'medium', 1, 'AWAITING_HANDOFF', 3.0, 3.0)"
+                        "'medium', 1, 'READY', 3.0, 3.0)"
                     )
                 )
 
@@ -784,16 +784,18 @@ def test_queued_dependency_promotion_migration_matches_model_and_factory():
     )
     graph = ScriptDirectory.from_config(config)
     assert all(len(rev.revision) <= 32 for rev in graph.walk_revisions())
-    assert graph.get_current_head() == EXPECTED_REVISION == "pg02k_dynamic_agent_config"
+    assert graph.get_current_head() == EXPECTED_REVISION == "pg02l_ready_status"
     revision = graph.get_revision("pg02j_queued_promotion")
+    current_revision = graph.get_revision(EXPECTED_REVISION)
     assert revision is not None
+    assert current_revision is not None
     assert revision.down_revision == "pg02i_pre_publish_blocked"
     constraints = {
         constraint.name: str(constraint.sqltext)
         for constraint in Task.__table__.constraints
         if isinstance(constraint, sa.CheckConstraint) and constraint.name is not None
     }
-    assert constraints["task_status_set"] == revision.module._CURRENT_STATUS_SET
+    assert constraints["task_status_set"] == current_revision.module._CURRENT_STATUS_SET
     assert (
         constraints["task_branch_base_sha_when_authorized"]
         == revision.module._CURRENT_BRANCH_BASE_SHA
@@ -817,10 +819,10 @@ def test_dynamic_agent_config_migration_matches_model_and_factory():
         "script_location", str(Path(__file__).resolve().parents[1] / "alembic")
     )
     graph = ScriptDirectory.from_config(config)
-    assert graph.get_current_head() == EXPECTED_REVISION == "pg02k_dynamic_agent_config"
+    assert graph.get_current_head() == EXPECTED_REVISION == "pg02l_ready_status"
     revision = graph.get_revision(EXPECTED_REVISION)
     assert revision is not None
-    assert revision.down_revision == "pg02j_queued_promotion"
+    assert revision.down_revision == "pg02k_dynamic_agent_config"
     assert set(AgentConfigRow.__table__.columns.keys()) == {
         "agent_id",
         "runtime",
@@ -879,7 +881,7 @@ def test_queued_dependency_promotion_upgrade_and_downgrade():
                     "created_at DOUBLE PRECISION NOT NULL, "
                     "updated_at DOUBLE PRECISION NOT NULL, "
                     "CONSTRAINT task_status_set CHECK ("
-                    "status IN ('DRAFT','AWAITING_HANDOFF','READY_IN_REVIEW',"
+                    "status IN ('DRAFT','READY','READY_IN_REVIEW',"
                     "'IN_REVIEW','CHANGES_REQUESTED','APPROVED','ESCALATED',"
                     "'MERGED','CANCELLED')), "
                     "CONSTRAINT task_branch_base_sha_when_authorized CHECK ("
@@ -891,7 +893,7 @@ def test_queued_dependency_promotion_upgrade_and_downgrade():
                 sa.text(
                     "INSERT INTO tasks VALUES "
                     "('parent-1', '{}', 'builacviet/agent-workflow', 'codex/p1', "
-                    ":sha, 'medium', 1, 'AWAITING_HANDOFF', 1.0, 1.0)"
+                    ":sha, 'medium', 1, 'READY', 1.0, 1.0)"
                 ),
                 {"sha": sha},
             )
@@ -907,10 +909,10 @@ def test_queued_dependency_promotion_upgrade_and_downgrade():
                 )
             )
 
-            # QUEUED still rejects NULL branch; AWAITING_HANDOFF still rejects NULL base_sha.
+            # QUEUED still rejects NULL branch; READY still rejects NULL base_sha.
             for bad_id, bad_branch, bad_sha, bad_status in (
                 ("bad-q-no-branch", None, None, "QUEUED"),
-                ("bad-auth-no-sha", "codex/b2", None, "AWAITING_HANDOFF"),
+                ("bad-auth-no-sha", "codex/b2", None, "READY"),
             ):
                 with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
                     conn.execute(

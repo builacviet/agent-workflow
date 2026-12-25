@@ -53,7 +53,7 @@ def _make_assignment(metadata: dict) -> CoderAssignmentOutput:
         require_verified_effort=0,
         max_review_rounds=2,
         completed_review_rounds=0,
-        status=WorkflowStatus.AWAITING_HANDOFF,
+        status=WorkflowStatus.READY,
         created_at=0.0,
         updated_at=0.0,
         context_paths=(),
@@ -150,7 +150,7 @@ def test_claim_sql_dynamic_mode_filters_dependencies_statuses_and_orders(monkeyp
 
     assert ledger.claim(None, 300) is None
     select_stmt = next(s for s in statements if "FROM tasks" in s)
-    assert "tasks.status IN ('AWAITING_HANDOFF', 'CHANGES_REQUESTED')" in select_stmt
+    assert "tasks.status IN ('READY', 'CHANGES_REQUESTED')" in select_stmt
     assert "DRAFT" not in select_stmt
     assert "NOT (EXISTS (" in select_stmt
     assert "task_dependencies" in select_stmt

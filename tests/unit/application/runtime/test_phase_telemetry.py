@@ -89,7 +89,7 @@ def _assignment(claim: DispatchClaim) -> dict[str, object]:
         require_verified_effort=0,
         max_review_rounds=2,
         completed_review_rounds=0,
-        status=WorkflowStatus.AWAITING_HANDOFF,
+        status=WorkflowStatus.READY,
         created_at=0,
         updated_at=0,
         context_paths=(),
@@ -99,7 +99,7 @@ def _assignment(claim: DispatchClaim) -> dict[str, object]:
     details = CoderAssignmentOutput(ctx, ())
     return {
         "task_id": claim.task_id,
-        "status": WorkflowStatus.AWAITING_HANDOFF,
+        "status": WorkflowStatus.READY,
         "completed_review_rounds": 0,
         "base_sha": "0" * 40,
         "current_head_sha": "1" * 40,

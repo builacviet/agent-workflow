@@ -103,7 +103,7 @@ export function getStatusStyle(status: string): StatusStyle {
       dotColor: 'bg-gray-400',
     };
   }
-  // IN_REVIEW, AWAITING_HANDOFF, AWAITING_REVIEW, AWAITING_CI, etc.
+  // IN_REVIEW, READY, AWAITING_REVIEW, AWAITING_CI, etc.
   return {
     badgeBg: 'bg-amber-50',
     badgeText: 'text-amber-700',

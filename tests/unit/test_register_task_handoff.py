@@ -30,7 +30,7 @@ TASK = HandoffTask(
     REQUEST.branch,
     BASE,
     None,
-    WorkflowStatus.AWAITING_HANDOFF,
+    WorkflowStatus.READY,
     0,
     (REQUEST.handoff_file_path,),
 )

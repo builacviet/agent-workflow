@@ -78,7 +78,7 @@ class SqlAlchemyCiStateRepository:
             .where(
                 Task.status.in_(
                     (
-                        WorkflowStatus.AWAITING_HANDOFF,
+                        WorkflowStatus.READY,
                         WorkflowStatus.READY_IN_REVIEW,
                         WorkflowStatus.IN_REVIEW,
                         WorkflowStatus.CHANGES_REQUESTED,
@@ -146,13 +146,13 @@ class SqlAlchemyCiStateRepository:
             return None
         now = time.time()
         task.base_sha = main_head_sha
-        task.status = WorkflowStatus.AWAITING_HANDOFF
+        task.status = WorkflowStatus.READY
         task.updated_at = now
         self._session.add(
             TaskEvent(
                 task_id=task.task_id,
                 previous_status=WorkflowStatus.QUEUED,
-                next_status=WorkflowStatus.AWAITING_HANDOFF,
+                next_status=WorkflowStatus.READY,
                 action="TASK_PROMOTED_FROM_QUEUED",
                 sha=main_head_sha,
                 timestamp=now,
@@ -315,13 +315,13 @@ class SqlAlchemyCiStateRepository:
             if child.task_id in unmerged_dep_child_ids:
                 continue
             child.base_sha = merge_commit_sha
-            child.status = WorkflowStatus.AWAITING_HANDOFF
+            child.status = WorkflowStatus.READY
             child.updated_at = now
             session.add(
                 TaskEvent(
                     task_id=child.task_id,
                     previous_status=WorkflowStatus.QUEUED,
-                    next_status=WorkflowStatus.AWAITING_HANDOFF,
+                    next_status=WorkflowStatus.READY,
                     action="TASK_PROMOTED_FROM_QUEUED",
                     sha=merge_commit_sha,
                     timestamp=now,

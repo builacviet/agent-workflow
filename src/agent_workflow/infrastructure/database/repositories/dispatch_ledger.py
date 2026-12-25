@@ -163,7 +163,7 @@ class PostgresDispatchLedger:
             query = select(Task).where(
                 Task.status.in_(
                     [
-                        WorkflowStatus.AWAITING_HANDOFF.value,
+                        WorkflowStatus.READY.value,
                         WorkflowStatus.CHANGES_REQUESTED.value,
                     ]
                 ),
@@ -447,7 +447,7 @@ class PostgresDispatchLedger:
             if row is None or row.task_id != task_id or row.slot != 1 or task is None:
                 raise RuntimeContractError("dispatch escalation state changed")
             if task.status not in (
-                WorkflowStatus.AWAITING_HANDOFF,
+                WorkflowStatus.READY,
                 WorkflowStatus.CHANGES_REQUESTED,
             ):
                 raise RuntimeContractError("task escalation state changed")

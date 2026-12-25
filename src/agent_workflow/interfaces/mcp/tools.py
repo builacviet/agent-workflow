@@ -306,7 +306,7 @@ def register_tools(
         authorize: bool = False,
         phase_assignments: dict[str, PhaseAssignment] | None = None,
     ) -> dict:
-        """Authenticated mutation: update a DRAFT task and optionally authorize it to AWAITING_HANDOFF."""
+        """Authenticated mutation: update a DRAFT task and optionally authorize it to READY."""
         authorize_context(ctx)
         if task_backlog_writes_provider is None:
             raise RuntimeError("task backlog writes provider is not configured")

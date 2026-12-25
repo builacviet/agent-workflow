@@ -73,7 +73,7 @@ def test_map_verdict_to_github_event_maps_supported_and_fails_closed():
 
     for invalid in (
         WorkflowStatus.DRAFT,
-        WorkflowStatus.AWAITING_HANDOFF,
+        WorkflowStatus.READY,
         WorkflowStatus.READY_IN_REVIEW,
         WorkflowStatus.IN_REVIEW,
         "APPROVED",  # type: ignore[arg-type]
