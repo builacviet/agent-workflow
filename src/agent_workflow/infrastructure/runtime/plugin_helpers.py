@@ -91,22 +91,32 @@ def validate_worker_receipt(
 ) -> WorkerResult:
     """Decode and verify a worker receipt against the admitted request."""
     try:
-        if not isinstance(output, bytes) or len(output) > MAX_RESPONSE_CHARS * 4:
-            raise ValueError("invalid receipt size")
-        receipt = decode_response(_strip_telemetry_lines(output.decode("utf-8")))
-        if (
-            receipt.dispatch_id != request.dispatch_id
-            or receipt.input_sha != request.input_sha
-            or receipt.spec
-            != AgentSpec(
-                request.spec.runtime,
-                request.spec.provider,
-                request.spec.model,
-                request.spec.effort,
-            )
-            or receipt.declared_runtime_version != declared_runtime_version
-        ):
-            raise ValueError("receipt differs from admission")
-    except (ValueError, TypeError, RecursionError):
-        raise RuntimeContractError(f"invalid {runtime_label} receipt") from None
+        max_bytes = MAX_RESPONSE_CHARS * 4
+        if not isinstance(output, bytes):
+            raise ValueError(f"non-bytes output (type={type(output).__name__})")
+        if len(output) > max_bytes:
+            raise ValueError(f"invalid receipt size ({len(output)}>{max_bytes})")
+        stripped = _strip_telemetry_lines(output.decode("utf-8"))
+        receipt = decode_response(stripped)
+        expected_spec = AgentSpec(
+            request.spec.runtime,
+            request.spec.provider,
+            request.spec.model,
+            request.spec.effort,
+        )
+        mismatches: list[str] = []
+        if receipt.dispatch_id != request.dispatch_id:
+            mismatches.append("dispatch_id")
+        if receipt.input_sha != request.input_sha:
+            mismatches.append("input_sha")
+        if receipt.spec != expected_spec:
+            mismatches.append("spec")
+        if receipt.declared_runtime_version != declared_runtime_version:
+            mismatches.append("declared_runtime_version")
+        if mismatches:
+            raise ValueError(f"receipt differs from admission ({','.join(mismatches)})")
+    except (ValueError, TypeError, RecursionError) as exc:
+        detail = " ".join(str(exc).split())[:160]
+        suffix = f": {detail}" if detail else ""
+        raise RuntimeContractError(f"invalid {runtime_label} receipt{suffix}") from None
     return WorkerResult(request, receipt.declared_runtime_version)
