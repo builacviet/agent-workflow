@@ -177,7 +177,7 @@ export function KanbanBoard({
 
       {/* Columns */}
       <div className="flex-1 overflow-x-auto p-6">
-        <div className="grid min-w-[1330px] grid-cols-7 gap-4">
+        <div className="grid min-w-[1520px] grid-cols-8 gap-4">
           {KANBAN_COLUMNS.map((column) => {
             const colTasks = tasksByColumn[column.id] || [];
             return (
@@ -218,7 +218,7 @@ export function KanbanBoard({
                           className="w-full rounded-md border border-[#E5E7EB] bg-white p-3 text-left transition-colors hover:border-gray-300"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono text-[11px] font-semibold text-[#111827]">
+                            <span className="shrink-0 whitespace-nowrap font-mono text-[11px] font-semibold text-[#111827]">
                               {task.task_id}
                             </span>
                             <StatusBadge status={task.status} compact />

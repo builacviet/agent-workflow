@@ -19,6 +19,7 @@ import {
 } from '../api/client';
 import type { TaskDetail, TaskPhasesResponse } from '../types/api';
 import {
+  canReopenTask,
   formatTimestamp,
   isBlockedStatus,
   shortSha,
@@ -43,6 +44,7 @@ export function TaskDetailView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
+  const [actionSuccess, setActionSuccess] = useState('');
   const [showEditModal, setShowEditModal] = useState(false);
 
   // Reopen state
@@ -75,8 +77,12 @@ export function TaskDetailView({
   }, [taskId]);
 
   useEffect(() => {
+    setActionError('');
+    setActionSuccess('');
+    setShowReopenForm(false);
+    setReopenReason('');
     void loadDetail();
-  }, [loadDetail]);
+  }, [taskId, loadDetail]);
 
   useEffect(() => {
     setLogs([]);
@@ -103,11 +109,15 @@ export function TaskDetailView({
       return;
     }
     setActionError('');
+    setActionSuccess('');
     setReopening(true);
     try {
-      await reopenTask(taskId, reopenReason.trim());
+      const reopened = await reopenTask(taskId, reopenReason.trim());
       setShowReopenForm(false);
       setReopenReason('');
+      setActionSuccess(
+        `Task ${taskId} reopened to ${reopened.status || 'DRAFT'}.`,
+      );
       await loadDetail();
       onTaskMutated();
     } catch (err) {
@@ -119,6 +129,7 @@ export function TaskDetailView({
 
   const handleAuthorize = async () => {
     setActionError('');
+    setActionSuccess('');
     setAuthorizing(true);
     try {
       await authorizeTask(taskId);
@@ -159,6 +170,11 @@ export function TaskDetailView({
 
   const isDraft = task.status === 'DRAFT';
   const isBlocked = isBlockedStatus(task.status);
+  const canReopen = canReopenTask(
+    task.status,
+    task.completed_review_rounds,
+    task.max_review_rounds,
+  );
   const ciVerdict = task.ci_summary?.verdict || 'PENDING';
 
   return (
@@ -239,6 +255,22 @@ export function TaskDetailView({
           </div>
         )}
 
+        {actionSuccess && (
+          <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <span>{actionSuccess}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionSuccess('')}
+              className="text-[11px] font-medium text-emerald-700 hover:underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Error Detail Banner when BLOCKED / PRE_PUBLISH_BLOCKED / ESCALATED */}
         {isBlocked && (
           <div className="rounded-lg border border-red-200 bg-red-50 p-4">
@@ -266,7 +298,7 @@ export function TaskDetailView({
                 </div>
               </div>
 
-              {!showReopenForm && (
+              {canReopen && !showReopenForm && (
                 <button
                   type="button"
                   onClick={() => setShowReopenForm(true)}
@@ -276,9 +308,15 @@ export function TaskDetailView({
                   <span>Reopen Task</span>
                 </button>
               )}
+              {!canReopen && (
+                <span className="rounded border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700">
+                  Reopen unavailable ({task.completed_review_rounds}/
+                  {task.max_review_rounds} review rounds exhausted)
+                </span>
+              )}
             </div>
 
-            {showReopenForm && (
+            {canReopen && showReopenForm && (
               <form
                 onSubmit={handleReopenSubmit}
                 className="mt-3 flex flex-wrap items-center gap-2 border-t border-red-200 pt-3"
