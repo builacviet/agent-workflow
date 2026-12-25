@@ -120,6 +120,28 @@ def test_create_draft_task_allows_missing_branch_and_base_sha():
     assert repo.locks == 1
 
 
+def test_create_returns_write_path_suggestions_and_protected_warning(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "src/pkg"
+    source.mkdir(parents=True)
+    (source / "core.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (source / "consumer.py").write_text(
+        "from pkg.core import VALUE\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    result = CreateTaskUseCase(FakeUoW(), InMemoryBacklogRepo()).execute(
+        _create_input(
+            context_paths=(),
+            allowed_write_paths=("src/pkg/core.py", "docs/architecture.md"),
+        )
+    )
+
+    assert "src/pkg/consumer.py" in result.suggested_missing_paths
+    assert "docs/architecture.md" in result.protected_paths_warning
+
+
 def test_create_task_authorize_immediately_validates_contract():
     uow = FakeUoW()
     repo = InMemoryBacklogRepo()

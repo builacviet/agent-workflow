@@ -1,13 +1,8 @@
 """Unit tests for deterministic write path suggestions."""
 
-import importlib.util
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "suggest_write_paths.py"
-SPEC = importlib.util.spec_from_file_location("suggest_write_paths", SCRIPT)
-assert SPEC is not None and SPEC.loader is not None
-MODULE = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(MODULE)
+from agent_workflow.application.task import write_path_suggester as MODULE
 
 
 def test_suggest_finds_reverse_import_and_test_patch_target(tmp_path: Path) -> None:

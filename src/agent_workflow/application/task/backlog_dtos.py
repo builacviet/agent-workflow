@@ -128,3 +128,5 @@ class TaskSummary:
     phase_assignments: Mapping[str, PhaseAssignment] = field(
         default_factory=lambda: _EMPTY_PHASE_ASSIGNMENTS
     )
+    suggested_missing_paths: tuple[str, ...] = ()
+    protected_paths_warning: tuple[str, ...] = ()

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
 from agent_workflow.application.runtime.dynamic_config_ports import (
@@ -24,6 +25,7 @@ from agent_workflow.application.task.use_cases.create_task import (
     resolve_authorized_status,
     validate_task_phase_assignments_against_db,
 )
+from agent_workflow.application.task.write_path_suggester import task_warnings
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.backlog import (
@@ -240,6 +242,12 @@ class UpdateTaskUseCase:
             self._repository.update(updated, existing.status, event_action, now)
             self._uow.commit()
 
+        missing_paths, protected_paths = task_warnings(
+            Path.cwd(),
+            updated.allowed_write_paths,
+            updated.context_paths,
+            reference_paths=existing.allowed_write_paths,
+        )
         return TaskSummary(
             task_id=updated.task_id,
             title=updated.title,
@@ -257,4 +265,6 @@ class UpdateTaskUseCase:
             created_at=updated.created_at,
             updated_at=updated.updated_at,
             phase_assignments=updated.phase_assignments,
+            suggested_missing_paths=missing_paths,
+            protected_paths_warning=protected_paths,
         )
