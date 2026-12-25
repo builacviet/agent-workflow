@@ -1405,6 +1405,28 @@ def test_controller_local_validation_and_shared_credentials_have_no_worker_depen
     )
 
 
+def test_contract_github_app_credentials_never_reads_credential_files():
+    path = SOURCE / "agent_workflow/contracts/github_app_credentials.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    forbidden_calls = {
+        "read_bytes",
+        "read_text",
+        "open",
+        "token",
+        "api",
+        "request_json",
+    }
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = (
+            node.func.attr
+            if isinstance(node.func, ast.Attribute)
+            else (node.func.id if isinstance(node.func, ast.Name) else None)
+        )
+        assert name not in forbidden_calls
+
+
 # G3A additive gate: independent of the existing policy/exemptions and helpers.
 _AGENT_WORKER = "agent_workflow.workers.agent_runtime"
 _AGENT_CONTRACT = "agent_workflow.contracts"
