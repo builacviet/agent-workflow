@@ -68,7 +68,7 @@ class _FakeWebApiBackend:
             "TASK-2": TaskSummary(
                 task_id="TASK-2",
                 title="Other repo task",
-                status=WorkflowStatus.AWAITING_HANDOFF,
+                status=WorkflowStatus.READY,
                 repository="other/repo",
                 branch="codex/task-2",
                 base_sha="b" * 40,
@@ -112,7 +112,7 @@ class _FakeWebApiBackend:
             TaskEventItem(
                 event_id=10,
                 task_id="TASK-1",
-                previous_status="AWAITING_HANDOFF",
+                previous_status="READY",
                 next_status="APPROVED",
                 action="REVIEW_APPROVED",
                 sha="a" * 40,
@@ -121,8 +121,8 @@ class _FakeWebApiBackend:
             TaskEventItem(
                 event_id=11,
                 task_id="TASK-2",
-                previous_status="AWAITING_HANDOFF",
-                next_status="AWAITING_HANDOFF",
+                previous_status="READY",
+                next_status="READY",
                 action="DISPATCH_BLOCKED",
                 sha="b" * 40,
                 timestamp=1235.0,
@@ -220,9 +220,7 @@ class _FakeWebApiBackend:
             task_id=request.task_id,
             title=request.title,
             status=(
-                WorkflowStatus.AWAITING_HANDOFF
-                if request.authorize
-                else WorkflowStatus.DRAFT
+                WorkflowStatus.READY if request.authorize else WorkflowStatus.DRAFT
             ),
             repository=request.repository,
             branch=request.branch,
@@ -250,9 +248,7 @@ class _FakeWebApiBackend:
             task_id=existing.task_id,
             title=existing.title if request.title is UNSET else str(request.title),
             status=(
-                WorkflowStatus.AWAITING_HANDOFF
-                if request.authorize
-                else WorkflowStatus.DRAFT
+                WorkflowStatus.READY if request.authorize else WorkflowStatus.DRAFT
             ),
             repository=existing.repository,
             branch=(
@@ -282,7 +278,7 @@ class _FakeWebApiBackend:
         existing = self.tasks.get(request.task_id)
         if existing is None:
             raise BusinessRuleError("unknown task")
-        if existing.status != WorkflowStatus.AWAITING_HANDOFF:
+        if existing.status != WorkflowStatus.READY:
             raise BusinessRuleError("task has no BLOCKED dispatch to reopen")
         reopened = TaskSummary(
             task_id=existing.task_id,
@@ -522,7 +518,7 @@ def test_task_crud_and_lifecycle_endpoints(tmp_path: Path) -> None:
     # Authorize DRAFT task -> 200
     authorized = client.post("/api/tasks/TASK-3/authorize", headers=headers, json={})
     assert authorized.status_code == 200
-    assert authorized.json()["task"]["status"] == "AWAITING_HANDOFF"
+    assert authorized.json()["task"]["status"] == "READY"
 
     # Updating non-DRAFT task -> 409
     non_draft = client.patch(

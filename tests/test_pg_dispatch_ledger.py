@@ -155,7 +155,7 @@ def ledger_env(monkeypatch):
                 base_sha=BASE_SHA,
                 requested_effort="high",
                 require_verified_effort=1,
-                status="AWAITING_HANDOFF",
+                status="READY",
                 current_head_sha=None,
                 completed_review_rounds=0,
                 created_at=1.0,

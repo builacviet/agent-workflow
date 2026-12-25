@@ -361,7 +361,7 @@ def test_dispatch_failure_keeps_durable_slot_across_restart(setup, monkeypatch, 
     context = create_get_review_context_use_case(factory).execute(
         GetReviewContextInput(task_id)
     )
-    assert context.task.status == "AWAITING_HANDOFF"
+    assert context.task.status == "READY"
     assert [event.action for event in context.events] == ["LOCAL_AUTHORIZATION"]
     worker.assert_called_once()
     finish_cleanup.assert_not_called()

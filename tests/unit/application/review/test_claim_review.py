@@ -43,7 +43,7 @@ def test_invalid_claim_does_not_open_uow(request_data, error_type, message):
     ("task", "sha", "claim", "message"),
     [
         (None, HEAD, None, "unknown authorized task"),
-        (replace(TASK, status="AWAITING_HANDOFF"), HEAD, None, "not reviewable"),
+        (replace(TASK, status="READY"), HEAD, None, "not reviewable"),
         (replace(TASK, rounds=2), HEAD, None, "not reviewable"),
         (TASK, "c" * 40, None, "stale claim SHA"),
         (

@@ -560,7 +560,7 @@ def test_apply_dynamic_config_overrides_and_resolve_runtime_spec():
         require_verified_effort=0,
         max_review_rounds=2,
         completed_review_rounds=0,
-        status=WorkflowStatus.AWAITING_HANDOFF,
+        status=WorkflowStatus.READY,
         created_at=0.0,
         updated_at=0.0,
         context_paths=(),

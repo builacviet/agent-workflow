@@ -18,8 +18,7 @@ def validate_dispatch_eligibility(
 ) -> None:
     if (
         completed_review_rounds != claimed_round
-        or status
-        not in {WorkflowStatus.AWAITING_HANDOFF, WorkflowStatus.CHANGES_REQUESTED}
+        or status not in {WorkflowStatus.READY, WorkflowStatus.CHANGES_REQUESTED}
         or (current_head_sha or base_sha) != claimed_input_sha
     ):
         raise BusinessRuleError("assignment changed after dispatch")

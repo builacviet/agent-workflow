@@ -66,7 +66,7 @@ def assignment_for(context):
         require_verified_effort=0,
         max_review_rounds=2,
         completed_review_rounds=context.get("completed_review_rounds", 0),
-        status=WorkflowStatus(context.get("status", "AWAITING_HANDOFF")),
+        status=WorkflowStatus(context.get("status", "READY")),
         created_at=0,
         updated_at=0,
         context_paths=(),

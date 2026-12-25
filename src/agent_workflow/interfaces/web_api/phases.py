@@ -140,7 +140,7 @@ def _apply_ci_verdict(
     if verdict == CiVerdict.BLOCKED:
         task_status = _read_attr(task_detail, "status").strip().upper()
         is_waiting_ci = ci_state["status"] == "active" or task_status in {
-            "AWAITING_HANDOFF",
+            "READY",
             "CI_PENDING",
             "AWAITING_CI",
         }

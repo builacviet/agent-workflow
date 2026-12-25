@@ -9,7 +9,7 @@ HEAD = "b" * 40
 
 
 @pytest.mark.parametrize(
-    "status", [WorkflowStatus.AWAITING_HANDOFF, WorkflowStatus.CHANGES_REQUESTED]
+    "status", [WorkflowStatus.READY, WorkflowStatus.CHANGES_REQUESTED]
 )
 @pytest.mark.parametrize("head", [None, "", HEAD])
 def test_accepts_eligible_status_with_effective_input(status, head):

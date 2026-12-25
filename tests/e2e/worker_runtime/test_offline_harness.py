@@ -617,7 +617,7 @@ def test_real_trusted_use_cases_local_git_publish_and_deterministic_handoff(
                 "task_id": "E2E",
                 "context_paths": ["handoff.md"],
                 "current_head_sha": None,
-                "status": "AWAITING_HANDOFF",
+                "status": "READY",
                 "completed_review_rounds": 0,
             },
             "write_paths": ["answer.py", "handoff.md"],

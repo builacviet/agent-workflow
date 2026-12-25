@@ -268,9 +268,9 @@ def test_orm_queued_children_promote_atomically_across_single_and_multi_deps():
             and child2_row is not None
             and draft_row is not None
         )
-        assert child0_row.status == WorkflowStatus.AWAITING_HANDOFF
+        assert child0_row.status == WorkflowStatus.READY
         assert child0_row.base_sha == MERGE_SHA_A
-        assert child1_row.status == WorkflowStatus.AWAITING_HANDOFF
+        assert child1_row.status == WorkflowStatus.READY
         assert child1_row.base_sha == MERGE_SHA_A
         assert child2_row.status == WorkflowStatus.QUEUED
         assert child2_row.base_sha is None
@@ -305,7 +305,7 @@ def test_orm_queued_children_promote_atomically_across_single_and_multi_deps():
         session.expire_all()
         child2_row = session.get(Task, "CHILD-2")
         assert child2_row is not None
-        assert child2_row.status == WorkflowStatus.AWAITING_HANDOFF
+        assert child2_row.status == WorkflowStatus.READY
         assert child2_row.base_sha == MERGE_SHA_B
 
         for cid, expected_sha in (("CHILD-1", MERGE_SHA_A), ("CHILD-2", MERGE_SHA_B)):
@@ -323,7 +323,7 @@ def test_orm_queued_children_promote_atomically_across_single_and_multi_deps():
             assert events == [
                 (
                     "QUEUED",
-                    "AWAITING_HANDOFF",
+                    "READY",
                     "TASK_PROMOTED_FROM_QUEUED",
                     expected_sha,
                 )
@@ -488,7 +488,7 @@ def test_ready_queue_child_group_precedes_independent_priority_and_promotes_one(
 @pytest.mark.parametrize(
     "blocker",
     [
-        "AWAITING_HANDOFF",
+        "READY",
         "READY_IN_REVIEW",
         "IN_REVIEW",
         "CHANGES_REQUESTED",

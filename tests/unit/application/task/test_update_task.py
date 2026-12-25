@@ -36,7 +36,7 @@ def test_update_draft_then_authorize_and_reject_post_authorization_edits():
             authorize=True,
         )
     )
-    assert authorized.status == WorkflowStatus.AWAITING_HANDOFF
+    assert authorized.status == WorkflowStatus.READY
     assert authorized.branch == "codex/sh-01"
     assert authorized.base_sha == BASE_SHA
 
@@ -123,7 +123,7 @@ def test_update_task_authorizes_into_queued_and_locks_further_edits():
     assert queued.dependencies_met is False
     assert repo.events[-1] == ("C-1", "DRAFT", "QUEUED", "TASK_QUEUED")
 
-    # QUEUED tasks are locked against update_task edits just like AWAITING_HANDOFF.
+    # QUEUED tasks are locked against update_task edits just like READY.
     with pytest.raises(BusinessRuleError, match="only DRAFT"):
         update_uc.execute(UpdateTaskInput(task_id="C-1", priority=5))
     with pytest.raises(BusinessRuleError, match="only DRAFT"):
@@ -142,9 +142,9 @@ def test_update_task_authorizes_into_queued_and_locks_further_edits():
     ready = update_uc.execute(
         UpdateTaskInput(task_id="C-2", base_sha=BASE_SHA, authorize=True)
     )
-    assert ready.status == WorkflowStatus.AWAITING_HANDOFF
+    assert ready.status == WorkflowStatus.READY
     assert ready.dependencies_met is True
-    assert repo.events[-1] == ("C-2", "DRAFT", "AWAITING_HANDOFF", "TASK_AUTHORIZED")
+    assert repo.events[-1] == ("C-2", "DRAFT", "READY", "TASK_AUTHORIZED")
 
     create_uc.execute(_create_input(task_id="C-3", branch=None, base_sha=None))
     with pytest.raises(BusinessRuleError, match="does not exist"):

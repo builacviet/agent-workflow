@@ -85,4 +85,4 @@ class TaskAuthorization:
     spec: TaskAuthorizationSpec
     created_at: float
     authorized_at: float
-    status: ClassVar[WorkflowStatus] = WorkflowStatus.AWAITING_HANDOFF
+    status: ClassVar[WorkflowStatus] = WorkflowStatus.READY

@@ -1,5 +1,5 @@
 """Layer: Application
-Responsibility: Update mutable backlog fields on DRAFT tasks and optionally authorize to AWAITING_HANDOFF or QUEUED.
+Responsibility: Update mutable backlog fields on DRAFT tasks and optionally authorize to READY or QUEUED.
 Dependencies: Unit of Work port, task backlog port/DTOs, and Domain task backlog rules.
 """
 

@@ -78,7 +78,7 @@ def resolve_authorized_status(
             require_verified_effort=require_verified_effort,
             context_paths=context_paths,
         )
-        return WorkflowStatus.AWAITING_HANDOFF, "TASK_AUTHORIZED"
+        return WorkflowStatus.READY, "TASK_AUTHORIZED"
 
     if branch is None:
         raise BusinessRuleError("branch is required when authorizing a queued task")

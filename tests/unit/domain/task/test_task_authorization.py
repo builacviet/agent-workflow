@@ -39,7 +39,7 @@ def test_defaults_and_exact_spec_semantics(spec, effort):
     assert spec.risk_level == ""
     assert spec.require_verified_effort is True
     assert spec.synthetic is False
-    assert TaskAuthorization(spec, 10, 11).status is WorkflowStatus.AWAITING_HANDOFF
+    assert TaskAuthorization(spec, 10, 11).status is WorkflowStatus.READY
 
 
 @pytest.mark.parametrize(

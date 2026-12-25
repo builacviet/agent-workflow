@@ -109,7 +109,7 @@ class SqlAlchemyAdminSeedRepository:
                     events[0].action,
                     events[0].sha,
                 )
-                != (None, "AWAITING_HANDOFF", "LOCAL_AUTHORIZATION", None)
+                != (None, "READY", "LOCAL_AUTHORIZATION", None)
                 or (
                     events[1].previous_status,
                     events[1].next_status,
@@ -117,7 +117,7 @@ class SqlAlchemyAdminSeedRepository:
                     events[1].sha,
                 )
                 != (
-                    "AWAITING_HANDOFF",
+                    "READY",
                     "READY_IN_REVIEW",
                     "HANDOFF",
                     spec.base_sha,
@@ -137,7 +137,7 @@ class SqlAlchemyAdminSeedRepository:
             ):
                 raise BusinessRuleError("synthetic handoff conflicts with task state")
             return
-        if task.status != "AWAITING_HANDOFF":
+        if task.status != "READY":
             raise BusinessRuleError("synthetic handoff conflicts with task state")
         if task.current_head_sha is not None or task.completed_review_rounds != 0:
             raise BusinessRuleError("synthetic handoff conflicts with task state")
@@ -154,7 +154,7 @@ class SqlAlchemyAdminSeedRepository:
         self._session.add(
             TaskEvent(
                 task_id=spec.task_id,
-                previous_status="AWAITING_HANDOFF",
+                previous_status="READY",
                 next_status="READY_IN_REVIEW",
                 action="HANDOFF",
                 sha=spec.base_sha,
@@ -201,7 +201,7 @@ class SqlAlchemyAdminSeedRepository:
             return
         task = self._create(spec)
         imported = time.time()
-        previous = "AWAITING_HANDOFF"
+        previous = "READY"
         for (
             number,
             sha,
@@ -313,9 +313,9 @@ class SqlAlchemyAdminSeedRepository:
         ):
             raise BusinessRuleError("refusing to overwrite divergent task history")
         expected_events = [
-            (None, "AWAITING_HANDOFF", "LOCAL_AUTHORIZATION", None, {}),
+            (None, "READY", "LOCAL_AUTHORIZATION", None, {}),
             (
-                "AWAITING_HANDOFF",
+                "READY",
                 "CHANGES_REQUESTED",
                 "HISTORICAL_IMPORT",
                 records[0][1],

@@ -130,7 +130,7 @@ def test_aggregate_phase_telemetry_parses_completed_started_and_retries() -> Non
 def test_aggregate_phase_telemetry_infers_active_from_detail() -> None:
     detail = SimpleNamespace(
         task_id="SH-05-2C",
-        status="AWAITING_HANDOFF",
+        status="READY",
         latest_dispatch=DispatchBannerDetail(
             dispatch_id="d-1",
             role="dev",
@@ -188,7 +188,7 @@ def test_web_api_get_task_phases_endpoint_and_fail_safe(tmp_path: Path) -> None:
 
     detail = SimpleNamespace(
         task_id="SH-05-2C",
-        status="AWAITING_HANDOFF",
+        status="READY",
         latest_dispatch=None,
     )
     backend = _PhasesFakeBackend(
@@ -249,7 +249,7 @@ def test_aggregate_phase_telemetry_maps_ci_verdict_from_task_detail() -> None:
 
     failure_detail = SimpleNamespace(
         task_id="SH-05-2D",
-        status="AWAITING_HANDOFF",
+        status="READY",
         latest_dispatch=None,
         ci_summary=CISummary(
             pr_number=42,
@@ -268,7 +268,7 @@ def test_aggregate_phase_telemetry_maps_ci_verdict_from_task_detail() -> None:
 
     waiting_detail = SimpleNamespace(
         task_id="SH-05-2D",
-        status="AWAITING_HANDOFF",
+        status="READY",
         latest_dispatch=None,
         ci_summary={"verdict": "BLOCKED"},
     )

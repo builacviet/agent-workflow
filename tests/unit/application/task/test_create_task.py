@@ -153,7 +153,7 @@ def test_create_task_authorize_immediately_validates_contract():
     created = create_uc.execute(
         _create_input(branch="codex/sh-01", base_sha=BASE_SHA, authorize=True)
     )
-    assert created.status == WorkflowStatus.AWAITING_HANDOFF
+    assert created.status == WorkflowStatus.READY
 
 
 def test_create_task_rejects_duplicate_and_missing_references():
@@ -179,7 +179,7 @@ def test_create_task_authorize_routes_to_queued_when_dependencies_unmerged():
     repo = InMemoryBacklogRepo()
     create_uc = CreateTaskUseCase(uow, repo, clock=lambda: 100.0)
 
-    # Parent P1 starts in AWAITING_HANDOFF (unmerged).
+    # Parent P1 starts in READY (unmerged).
     create_uc.execute(
         _create_input(
             task_id="P-1", branch="codex/p1", base_sha=BASE_SHA, authorize=True
@@ -252,10 +252,10 @@ def test_create_task_authorize_routes_to_queued_when_dependencies_unmerged():
             authorize=True,
         )
     )
-    assert ready.status == WorkflowStatus.AWAITING_HANDOFF
+    assert ready.status == WorkflowStatus.READY
     assert ready.base_sha == BASE_SHA
     assert ready.dependencies_met is True
-    assert repo.events[-1] == ("C-2", None, "AWAITING_HANDOFF", "TASK_AUTHORIZED")
+    assert repo.events[-1] == ("C-2", None, "READY", "TASK_AUTHORIZED")
 
 
 def test_independent_authorized_task_without_base_sha_is_queued():

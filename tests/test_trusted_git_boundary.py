@@ -47,7 +47,7 @@ def envelope():
             "base_sha": "a" * 40,
             "context_paths": ["docs/handoff.md"],
             "current_head_sha": None,
-            "status": "AWAITING_HANDOFF",
+            "status": "READY",
             "completed_review_rounds": 0,
         },
         "input_sha": "a" * 40,

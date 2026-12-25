@@ -74,7 +74,7 @@ def test_pg_ready_queue_child_group_before_higher_priority_independent(setup):
                 assert not repo.has_ready_queued_task()
                 assert repo.promote_ready_queued_task(SHA) is None
                 task = session.get(Task, expected)
-                assert task.status == WorkflowStatus.AWAITING_HANDOFF
+                assert task.status == WorkflowStatus.READY
                 assert task.base_sha == SHA
                 event = session.scalar(
                     select(TaskEvent).where(TaskEvent.task_id == expected)
@@ -93,7 +93,7 @@ def test_pg_ready_queue_child_group_before_higher_priority_independent(setup):
 @pytest.mark.parametrize(
     "blocker",
     [
-        "AWAITING_HANDOFF",
+        "READY",
         "READY_IN_REVIEW",
         "IN_REVIEW",
         "CHANGES_REQUESTED",

@@ -266,7 +266,7 @@ def validate_authorization_contract(
     require_verified_effort: bool,
     context_paths: Sequence[str],
 ) -> TaskAuthorizationSpec:
-    """Validate the full authorization contract required for AWAITING_HANDOFF."""
+    """Validate the full authorization contract required for READY."""
     if branch is None or base_sha is None:
         raise BusinessRuleError(
             "branch and base_sha are required when authorizing a task"

@@ -134,7 +134,7 @@ def _seed_task(
     session: Session,
     *,
     task_id: str,
-    status: WorkflowStatus = WorkflowStatus.AWAITING_HANDOFF,
+    status: WorkflowStatus = WorkflowStatus.READY,
     depends_on: tuple[str, ...] = (),
 ) -> None:
     uow = _SqliteUoW(session)
@@ -158,7 +158,7 @@ def _seed_task(
             authorize=True,
         )
     )
-    if status != WorkflowStatus.AWAITING_HANDOFF:
+    if status != WorkflowStatus.READY:
         with uow:
             row = session.get(Task, task_id)
             assert row is not None
@@ -200,7 +200,7 @@ def test_reopen_blocked_task_atomically_releases_slot_transitions_draft_and_logs
         _seed_task(
             session,
             task_id="SH-02B-6",
-            status=WorkflowStatus.AWAITING_HANDOFF,
+            status=WorkflowStatus.READY,
             depends_on=("DEP-1",),
         )
         _seed_dispatch(
@@ -253,7 +253,7 @@ def test_reopen_blocked_task_atomically_releases_slot_transitions_draft_and_logs
         )
         reopen_event = events[-1]
         assert reopen_event.action == "TASK_REOPENED_FROM_BLOCKED"
-        assert reopen_event.previous_status == WorkflowStatus.AWAITING_HANDOFF.value
+        assert reopen_event.previous_status == WorkflowStatus.READY.value
         assert reopen_event.next_status == WorkflowStatus.DRAFT.value
         assert reopen_event.timestamp == 250.0
         assert json.loads(reopen_event.metadata_text) == {
@@ -302,9 +302,7 @@ def test_reopen_blocked_task_rejects_invalid_inputs_and_states():
                 reopen_uc.execute(ReopenBlockedTaskInput(task_id=tid, reason="retry"))
 
         # Task with NO BLOCKED dispatch (only DONE).
-        _seed_task(
-            session, task_id="NO-BLOCKED", status=WorkflowStatus.AWAITING_HANDOFF
-        )
+        _seed_task(session, task_id="NO-BLOCKED", status=WorkflowStatus.READY)
         _seed_dispatch(
             session,
             dispatch_id="disp-done",
@@ -318,9 +316,7 @@ def test_reopen_blocked_task_rejects_invalid_inputs_and_states():
             )
 
         # Task with ACTIVE dispatch.
-        _seed_task(
-            session, task_id="HAS-ACTIVE", status=WorkflowStatus.AWAITING_HANDOFF
-        )
+        _seed_task(session, task_id="HAS-ACTIVE", status=WorkflowStatus.READY)
         _seed_dispatch(
             session,
             dispatch_id="disp-active",

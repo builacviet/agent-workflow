@@ -557,9 +557,9 @@ def test_agent_execution_posts_corrective_comment_only_on_changes_requested():
         published=True, duplicate=False, comment_id=101
     )
 
-    # Initial dispatch (AWAITING_HANDOFF) must NOT post corrective comment
+    # Initial dispatch (READY) must NOT post corrective comment
     service, claim, assignment, _, _ = _execution_fixture(
-        status=WorkflowStatus.AWAITING_HANDOFF, corrective_commenter=commenter
+        status=WorkflowStatus.READY, corrective_commenter=commenter
     )
     result = service.execute(claim, assignment, lambda: None)
     assert result.head_sha == HEAD_SHA

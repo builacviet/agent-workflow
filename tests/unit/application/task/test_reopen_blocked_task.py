@@ -76,7 +76,7 @@ class _FakeReopenRepo:
 
 
 def _record(
-    status: WorkflowStatus = WorkflowStatus.AWAITING_HANDOFF,
+    status: WorkflowStatus = WorkflowStatus.READY,
 ) -> TaskBacklogRecord:
     return TaskBacklogRecord(
         task_id="SH-02B-6",
@@ -104,7 +104,7 @@ def _record(
 def test_reopen_blocked_task_commits_and_returns_draft_summary():
     uow = _FakeUoW()
     repo = _FakeReopenRepo(
-        _record(WorkflowStatus.AWAITING_HANDOFF),
+        _record(WorkflowStatus.READY),
         open_statuses=("BLOCKED",),
         dep_statuses={"DEP-1": WorkflowStatus.MERGED},
     )
@@ -120,7 +120,7 @@ def test_reopen_blocked_task_commits_and_returns_draft_summary():
     assert summary.updated_at == 500.0
     assert summary.dependencies_met is True
     assert repo.reopened_calls == [
-        ("SH-02B-6", WorkflowStatus.AWAITING_HANDOFF, "retry after fix", 500.0)
+        ("SH-02B-6", WorkflowStatus.READY, "retry after fix", 500.0)
     ]
 
 
