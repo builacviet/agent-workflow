@@ -235,16 +235,31 @@ class RunDispatchPassUseCase:
                     exhausted = (
                         getattr(exc, "local_test_retry_exhausted", False) is True
                     )
-                    if exhausted:
-                        summary = sanitize_notification_text(
-                            getattr(exc, "local_test_failure_summary", ""),
-                            max_length=280,
-                        )
-                        reason = (
-                            f"local_test_retry_exhausted: {summary}"
-                            if summary
-                            else "local_test_retry_exhausted"
-                        )
+                    handoff_only = (
+                        getattr(exc, "handoff_only_escalation", False) is True
+                    )
+                    should_escalate = exhausted or handoff_only
+                    if should_escalate:
+                        if handoff_only:
+                            summary = sanitize_notification_text(
+                                getattr(exc, "handoff_only_reason", ""),
+                                max_length=280,
+                            )
+                            reason = (
+                                summary
+                                if summary
+                                else "handoff_only_output: coder modified only .handoff file"
+                            )
+                        else:
+                            summary = sanitize_notification_text(
+                                getattr(exc, "local_test_failure_summary", ""),
+                                max_length=280,
+                            )
+                            reason = (
+                                f"local_test_retry_exhausted: {summary}"
+                                if summary
+                                else "local_test_retry_exhausted"
+                            )
                         _fenced(
                             guard,
                             self._dispatch.escalate_local_test_failure,
@@ -274,8 +289,10 @@ class RunDispatchPassUseCase:
                             DispatchBlockedNotice(
                                 task_id=claim.task_id,
                                 dispatch_id=claim.dispatch_id,
-                                status=("ESCALATED" if exhausted else status),
-                                slot_released=(True if exhausted else pre_publish),
+                                status=("ESCALATED" if should_escalate else status),
+                                slot_released=(
+                                    True if should_escalate else pre_publish
+                                ),
                             ),
                         )
                 if (
@@ -287,8 +304,10 @@ class RunDispatchPassUseCase:
                         claim=claim,
                         context=context,
                         exc=exc,
-                        escalated=getattr(exc, "local_test_retry_exhausted", False)
-                        is True,
+                        escalated=(
+                            getattr(exc, "local_test_retry_exhausted", False) is True
+                            or getattr(exc, "handoff_only_escalation", False) is True
+                        ),
                     )
                 raise
             # Finish has committed. Cleanup failure leaves it terminal and the
