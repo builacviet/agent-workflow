@@ -193,7 +193,7 @@ def test_postgres_dispatch_global_slot_unique_across_controllers():
                         "INSERT INTO tasks(task_id,metadata,repository,branch,base_sha,"
                         "requested_effort,require_verified_effort,status,created_at,updated_at) "
                         "VALUES ('PG01_SLOT_TEST','{}','owner/repo','codex/example',:sha,"
-                        "'high',1,'AWAITING_HANDOFF',0.0,0.0)"
+                        "'high',1,'READY',0.0,0.0)"
                     ),
                     {"sha": "a" * 40},
                 )
@@ -243,7 +243,7 @@ def test_postgres_rejects_publication_receipt_without_verified_state():
                         "INSERT INTO tasks(task_id,metadata,repository,branch,base_sha,"
                         "requested_effort,require_verified_effort,status,created_at,updated_at) "
                         "VALUES ('PG01_PUBLISH_TEST','{}','owner/repo','codex/example',:sha,"
-                        "'high',1,'AWAITING_HANDOFF',0.0,0.0)"
+                        "'high',1,'READY',0.0,0.0)"
                     ),
                     {"sha": "a" * 40},
                 )
