@@ -232,14 +232,35 @@ class RunDispatchPassUseCase:
                         detail = _format_block_detail(exc)
                     except BaseException:
                         detail = None
-                    _fenced(
-                        guard,
-                        _block_dispatch,
-                        self._dispatch,
-                        claim.dispatch_id,
-                        detail,
-                        pre_publish=pre_publish,
+                    exhausted = (
+                        getattr(exc, "local_test_retry_exhausted", False) is True
                     )
+                    if exhausted:
+                        summary = sanitize_notification_text(
+                            getattr(exc, "local_test_failure_summary", ""),
+                            max_length=280,
+                        )
+                        reason = (
+                            f"local_test_retry_exhausted: {summary}"
+                            if summary
+                            else "local_test_retry_exhausted"
+                        )
+                        _fenced(
+                            guard,
+                            self._dispatch.escalate_local_test_failure,
+                            claim.dispatch_id,
+                            claim.task_id,
+                            reason,
+                        )
+                    else:
+                        _fenced(
+                            guard,
+                            _block_dispatch,
+                            self._dispatch,
+                            claim.dispatch_id,
+                            detail,
+                            pre_publish=pre_publish,
+                        )
                     blocked = True
                     if isinstance(exc, Exception):
                         status = (
@@ -253,8 +274,8 @@ class RunDispatchPassUseCase:
                             DispatchBlockedNotice(
                                 task_id=claim.task_id,
                                 dispatch_id=claim.dispatch_id,
-                                status=status,
-                                slot_released=pre_publish,
+                                status=("ESCALATED" if exhausted else status),
+                                slot_released=(True if exhausted else pre_publish),
                             ),
                         )
                 if (
@@ -262,7 +283,13 @@ class RunDispatchPassUseCase:
                     and isinstance(exc, Exception)
                     and self._owner_notifier is not None
                 ):
-                    self._notify_blocked(claim=claim, context=context, exc=exc)
+                    self._notify_blocked(
+                        claim=claim,
+                        context=context,
+                        exc=exc,
+                        escalated=getattr(exc, "local_test_retry_exhausted", False)
+                        is True,
+                    )
                 raise
             # Finish has committed. Cleanup failure leaves it terminal and the
             # engine pin available for explicit operator recovery.
@@ -310,6 +337,7 @@ class RunDispatchPassUseCase:
         claim: DispatchClaim,
         context: DispatchAssignment | None,
         exc: Exception,
+        escalated: bool = False,
     ) -> None:
         repository = "unknown"
         if isinstance(context, Mapping):
@@ -324,7 +352,7 @@ class RunDispatchPassUseCase:
             assert self._owner_notifier is not None
             self._owner_notifier.notify(
                 OwnerNotification(
-                    event_type="BLOCKED",
+                    event_type="ESCALATED" if escalated else "BLOCKED",
                     task_id=claim.task_id,
                     repository=repository,
                     head_sha=claim.input_sha,
