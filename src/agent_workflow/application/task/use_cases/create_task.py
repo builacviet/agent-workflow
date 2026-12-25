@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
 from agent_workflow.application.runtime.dynamic_config_ports import (
@@ -19,6 +20,7 @@ from agent_workflow.application.task.backlog_dtos import (
     TaskSummary,
 )
 from agent_workflow.application.task.backlog_ports import ITaskBacklogRepository
+from agent_workflow.application.task.write_path_suggester import task_warnings
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import (
     validate_phase_assignments_against_agents,
@@ -268,6 +270,9 @@ class CreateTaskUseCase:
             self._repository.create(record, event_action, now)
             self._uow.commit()
 
+        missing_paths, protected_paths = task_warnings(
+            Path.cwd(), record.allowed_write_paths, record.context_paths
+        )
         return TaskSummary(
             task_id=record.task_id,
             title=record.title,
@@ -285,4 +290,6 @@ class CreateTaskUseCase:
             created_at=record.created_at,
             updated_at=record.updated_at,
             phase_assignments=record.phase_assignments,
+            suggested_missing_paths=missing_paths,
+            protected_paths_warning=protected_paths,
         )

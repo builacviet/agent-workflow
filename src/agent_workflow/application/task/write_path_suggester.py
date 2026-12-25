@@ -1,15 +1,11 @@
-"""Suggest task paths by finding Python references across source and tests.
-
-Layer: Interfaces/CLI
-Responsibility: Scan repository Python ASTs for reverse dependencies and path references.
+"""Layer: Application
+Responsibility: Suggest task write and context paths from repository references.
 Dependencies: Python standard library.
 """
 
 from __future__ import annotations
 
-import argparse
 import ast
-import json
 from pathlib import Path
 from typing import Iterable
 
@@ -42,9 +38,8 @@ def _targets(raw_targets: Iterable[str]) -> tuple[set[str], set[str]]:
         paths.add(path)
         if path.endswith(".py"):
             stem = path[:-3]
-            for prefix in ("src/",):
-                if stem.startswith(prefix):
-                    stem = stem[len(prefix) :]
+            if stem.startswith("src/"):
+                stem = stem[len("src/") :]
             modules.add(stem.replace("/", "."))
             if stem.startswith("agent_workflow."):
                 modules.add(stem)
@@ -122,7 +117,7 @@ def _is_protected(path: str) -> bool:
     )
 
 
-def suggest(root: Path, raw_targets: list[str]) -> dict[str, object]:
+def suggest(root: Path, raw_targets: Iterable[str]) -> dict[str, object]:
     target_paths, target_modules = _targets(raw_targets)
     groups: dict[str, list[dict[str, object]]] = {"source": [], "tests": []}
     for subdir, group in (("src", "source"), ("tests", "tests")):
@@ -161,40 +156,18 @@ def suggest(root: Path, raw_targets: list[str]) -> dict[str, object]:
     }
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "targets", nargs="+", help="Repository-relative path or dotted Python module"
-    )
-    parser.add_argument(
-        "--root",
-        type=Path,
-        default=Path.cwd(),
-        help="Repository root (default: current directory)",
-    )
-    parser.add_argument("--format", choices=("json", "text"), default="json")
-    args = parser.parse_args()
-    root = args.root.resolve()
-    result = suggest(root, args.targets)
-    if args.format == "json":
-        print(json.dumps(result, indent=2, sort_keys=True))
-    else:
-        print("Suggested allowed_write_paths:")
-        for item in result["suggested_allowed_write_paths"]:
-            print(f"  {item['path']}" + (" [PROTECTED]" if item["protected"] else ""))
-        print("Suggested context paths (source):")
-        for item in result["suggested_context_paths"]["source"]:
-            print(f"  {item}")
-        print("Suggested context paths (tests):")
-        for item in result["suggested_context_paths"]["tests"]:
-            print(f"  {item}")
-        if result["protected_paths_touched"]:
-            print(
-                "Protected paths touched: "
-                + ", ".join(result["protected_paths_touched"])
-            )
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+def task_warnings(
+    root: Path,
+    allowed_write_paths: Iterable[str],
+    context_paths: Iterable[str],
+    *,
+    reference_paths: Iterable[str] = (),
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    supplied = set(allowed_write_paths) | set(context_paths)
+    result = suggest(root, supplied | set(reference_paths))
+    candidates = {item["path"] for item in result["suggested_allowed_write_paths"]}
+    candidates.update(result["suggested_context_paths"]["source"])
+    candidates.update(result["suggested_context_paths"]["tests"])
+    missing = tuple(sorted(path for path in candidates if path not in supplied))
+    protected = tuple(result["protected_paths_touched"])
+    return missing, protected

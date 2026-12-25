@@ -101,6 +101,8 @@ def _task_summary_response(summary: TaskSummary) -> dict:
         "depends_on": list(summary.depends_on),
         "dependencies_met": summary.dependencies_met,
         "allowed_write_paths": list(summary.allowed_write_paths),
+        "suggested_missing_paths": list(summary.suggested_missing_paths),
+        "protected_paths_warning": list(summary.protected_paths_warning),
         "phase_assignments": {
             key: {
                 "agent": value.agent,

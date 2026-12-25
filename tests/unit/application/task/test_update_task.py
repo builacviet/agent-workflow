@@ -46,6 +46,30 @@ def test_update_draft_then_authorize_and_reject_post_authorization_edits():
         update_uc.execute(UpdateTaskInput(task_id="SH-01", authorize=True))
 
 
+def test_update_returns_write_path_suggestions_and_protected_warning(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "src/pkg"
+    source.mkdir(parents=True)
+    (source / "core.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (source / "consumer.py").write_text(
+        "from pkg.core import VALUE\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    uow = FakeUoW()
+    repo = InMemoryBacklogRepo()
+    CreateTaskUseCase(uow, repo).execute(
+        _create_input(context_paths=(), allowed_write_paths=("src/pkg/core.py",))
+    )
+
+    result = UpdateTaskUseCase(uow, repo).execute(
+        UpdateTaskInput(task_id="SH-01", allowed_write_paths=("docs/architecture.md",))
+    )
+
+    assert "src/pkg/consumer.py" in result.suggested_missing_paths
+    assert "docs/architecture.md" in result.protected_paths_warning
+
+
 def test_update_task_rejects_parent_and_dependency_cycles():
     uow = FakeUoW()
     repo = InMemoryBacklogRepo()
