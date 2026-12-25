@@ -68,7 +68,8 @@ def test_opt_in_and_repr():
         ["pg02f_task_backlog"],
         ["pg02i_pre_publish_blocked"],
         ["pg02j_queued_promotion"],
-        ["pg02k_dynamic_agent_config", "other"],
+        ["pg02k_dynamic_agent_config"],
+        ["pg02l_unified_task_states", "other"],
     ],
 )
 def test_bad_revision_disposes(rows, fake_engine):
@@ -104,7 +105,7 @@ def test_missing_version_table_fails_closed(fake_engine):
 def test_open_uses_bounded_timeout_and_checks_revision(monkeypatch, fake_engine):
     engine = fake_engine
     engine.connect.return_value.__enter__.return_value.execute.return_value.scalars.return_value.all.return_value = [
-        "pg02k_dynamic_agent_config"
+        "pg02l_unified_task_states"
     ]
     create = MagicMock(return_value=engine)
     monkeypatch.setattr(session_factory, "create_engine", create)
@@ -118,7 +119,7 @@ def test_transaction_commit_rollback_and_close():
     with engine.begin() as conn:
         conn.execute(text("CREATE TABLE alembic_version (version_num text)"))
         conn.execute(
-            text("INSERT INTO alembic_version VALUES ('pg02k_dynamic_agent_config')")
+            text("INSERT INTO alembic_version VALUES ('pg02l_unified_task_states')")
         )
         conn.execute(text("CREATE TABLE items (value integer)"))
     factory = PostgresFactory(engine)
