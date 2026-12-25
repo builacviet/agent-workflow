@@ -262,6 +262,15 @@ def _map_changed_sources_to_tests(
     return mapped
 
 
+def _is_handoff_only_path(raw_path: str, task_id: str) -> bool:
+    normalized = raw_path.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    if normalized == f".handoff/{task_id}.md":
+        return True
+    return normalized.startswith(".handoff/") and normalized.endswith(".md")
+
+
 def _compute_changed_paths(
     initial_snapshot: dict[str, bytes] | None,
     source: object,
@@ -732,6 +741,21 @@ class AgentExecutionService:
 
                 phase_name = "test"
                 changed_paths = _compute_changed_paths(initial_snapshot, source)
+                if changed_paths and all(
+                    _is_handoff_only_path(path, claim.task_id) for path in changed_paths
+                ):
+                    exc = RuntimeContractError(
+                        "handoff-only coder output; refusing to publish empty PR "
+                        "(possible missing allowed_write_paths)"
+                    )
+                    setattr(exc, "handoff_only_escalation", True)
+                    setattr(
+                        exc,
+                        "handoff_only_reason",
+                        "handoff_only_output: coder modified only "
+                        + ", ".join(changed_paths[:3]),
+                    )
+                    raise exc
                 test_targets = _select_scoped_test_targets(
                     source,
                     write_paths,
