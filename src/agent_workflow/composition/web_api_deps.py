@@ -485,7 +485,7 @@ class TaskLogReader:
                     params={
                         "query": query,
                         "limit": str(limit),
-                        "direction": "FORWARD",
+                        "direction": "BACKWARD",
                     },
                 )
             if response.status_code != 200:
@@ -497,7 +497,7 @@ class TaskLogReader:
         results = payload.get("data", {}).get("result", [])
         if not isinstance(results, list):
             return None
-        entries: list[LogEntry] = []
+        dated: list[tuple[int, LogEntry]] = []
         for stream in results:
             values = stream.get("values", []) if isinstance(stream, dict) else []
             for item in values:
@@ -508,8 +508,13 @@ class TaskLogReader:
                 ):
                     parsed = _parse_log_json_line(item[1])
                     if parsed is not None:
-                        entries.append(parsed)
-        return entries[-limit:]
+                        try:
+                            ts_ns = int(item[0])
+                        except (TypeError, ValueError):
+                            ts_ns = 0
+                        dated.append((ts_ns, parsed))
+        dated.sort(key=lambda pair: pair[0])
+        return [entry for _, entry in dated[-limit:]]
 
     def _read_jsonl_fallback(self, task_id: str, *, limit: int) -> list[LogEntry]:
         path = self._controller_log_path
