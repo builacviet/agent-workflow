@@ -362,7 +362,10 @@ def test_dispatch_failure_keeps_durable_slot_across_restart(setup, monkeypatch, 
         GetReviewContextInput(task_id)
     )
     assert context.task.status == "BLOCKED"
-    assert [event.action for event in context.events] == ["LOCAL_AUTHORIZATION"]
+    assert [event.action for event in context.events] == [
+        "LOCAL_AUTHORIZATION",
+        "DEV_DISPATCH_BLOCKED",
+    ]
     worker.assert_called_once()
     finish_cleanup.assert_not_called()
 
