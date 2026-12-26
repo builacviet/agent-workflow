@@ -3,7 +3,28 @@
 import ast
 from pathlib import Path
 
+from agent_workflow.contracts import (
+    DispatchStatus as PackageDispatchStatus,
+)
+from agent_workflow.contracts import (
+    WorkflowStatus as PackageWorkflowStatus,
+)
+from agent_workflow.contracts.workflow_states import DispatchStatus, WorkflowStatus
+from agent_workflow.domain.states import (
+    DispatchStatus as DomainDispatchStatus,
+)
+from agent_workflow.domain.states import (
+    WorkflowStatus as DomainWorkflowStatus,
+)
+
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src" / "agent_workflow"
+
+
+def test_domain_states_reexports_contract_enums() -> None:
+    assert DomainWorkflowStatus is WorkflowStatus
+    assert DomainDispatchStatus is DispatchStatus
+    assert PackageWorkflowStatus is WorkflowStatus
+    assert PackageDispatchStatus is DispatchStatus
 
 
 def _internal_imports(path: Path) -> list[str]:
@@ -67,5 +88,68 @@ def test_contracts_do_not_import_host_layers() -> None:
             mod == "agent_workflow.contracts"
             or mod.startswith("agent_workflow.contracts.")
         )
+    ]
+    assert violations == []
+
+
+def _status_magic_string_violations(path: Path) -> list[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    enum_values = {
+        "DRAFT",
+        "QUEUED",
+        "READY",
+        "IN_PROGRESS",
+        "BLOCKED",
+        "READY_IN_REVIEW",
+        "IN_REVIEW",
+        "CHANGES_REQUESTED",
+        "APPROVED",
+        "ESCALATED",
+        "MERGED",
+        "CANCELLED",
+        "ACTIVE",
+        "PRE_PUBLISH_BLOCKED",
+        "DONE",
+        "ACKNOWLEDGED",
+    }
+    violations: list[str] = []
+
+    def is_status(node: ast.expr) -> bool:
+        return (isinstance(node, ast.Name) and node.id == "status") or (
+            isinstance(node, ast.Attribute) and node.attr == "status"
+        )
+
+    def is_magic(node: ast.expr) -> bool:
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, str) and node.value in enum_values
+        if isinstance(node, (ast.Set, ast.Tuple, ast.List)):
+            return any(is_magic(item) for item in node.elts)
+        return False
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            operands = [node.left, *node.comparators]
+            if any(is_status(item) for item in operands) and any(
+                is_magic(item) for item in operands
+            ):
+                violations.append(
+                    f"line {node.lineno}: status comparison uses a magic string"
+                )
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            value = node.value
+            if any(is_status(item) for item in targets) and is_magic(value):
+                violations.append(
+                    f"line {node.lineno}: status assignment uses a magic string"
+                )
+    return violations
+
+
+def test_workers_do_not_compare_or_assign_status_magic_strings() -> None:
+    workers_dir = SRC_ROOT / "workers"
+    violations = [
+        f"{path.relative_to(SRC_ROOT)}: {violation}"
+        for path in sorted(workers_dir.rglob("*.py"))
+        for violation in _status_magic_string_violations(path)
     ]
     assert violations == []

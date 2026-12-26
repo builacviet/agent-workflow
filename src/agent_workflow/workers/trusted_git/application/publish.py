@@ -10,6 +10,7 @@ from agent_workflow.contracts.exceptions import (
     RuntimeContractError,
 )
 from agent_workflow.contracts.workflow_identity import REPOSITORY
+from agent_workflow.contracts.workflow_states import WorkflowStatus
 from agent_workflow.workers.trusted_git.application.contracts import (
     Change,
     Missing,
@@ -155,7 +156,7 @@ class PublishUseCase:
             )
             if selected is None and not (
                 context.current_head_sha is None
-                and context.status in {"READY", "IN_PROGRESS"}
+                and context.status in {WorkflowStatus.READY, WorkflowStatus.IN_PROGRESS}
                 and type(context.completed_review_rounds) is int
                 and context.completed_review_rounds == 0
                 and request.input_sha == context.base_sha

@@ -1268,6 +1268,7 @@ def _trusted_boundary_violations(source, module):
             "agent_workflow.application.exceptions",
             "agent_workflow.contracts.exceptions",
             "agent_workflow.contracts.workflow_identity",
+            "agent_workflow.contracts.workflow_states",
             "agent_workflow.domain.workflow_identity",
         )
         if module.startswith(prefix + ".application")
@@ -1455,6 +1456,11 @@ def agent_runtime_boundary_violations(
         allowed = (
             ()
             if module == _AGENT_CONTRACT + ".agent_runtime"
+            else (
+                _AGENT_CONTRACT + ".exceptions",
+                _AGENT_CONTRACT + ".workflow_states",
+            )
+            if module == _AGENT_CONTRACT
             else (_AGENT_CONTRACT + ".exceptions",)
         )
     elif module.startswith(_AGENT_WORKER):
