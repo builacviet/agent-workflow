@@ -3,6 +3,12 @@
 import ast
 from pathlib import Path
 
+from agent_workflow.contracts import (
+    DispatchStatus as PackageDispatchStatus,
+)
+from agent_workflow.contracts import (
+    WorkflowStatus as PackageWorkflowStatus,
+)
 from agent_workflow.contracts.workflow_states import DispatchStatus, WorkflowStatus
 from agent_workflow.domain.states import (
     DispatchStatus as DomainDispatchStatus,
@@ -17,6 +23,8 @@ SRC_ROOT = Path(__file__).resolve().parents[2] / "src" / "agent_workflow"
 def test_domain_states_reexports_contract_enums() -> None:
     assert DomainWorkflowStatus is WorkflowStatus
     assert DomainDispatchStatus is DispatchStatus
+    assert PackageWorkflowStatus is WorkflowStatus
+    assert PackageDispatchStatus is DispatchStatus
 
 
 def _internal_imports(path: Path) -> list[str]:
