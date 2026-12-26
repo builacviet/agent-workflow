@@ -560,6 +560,30 @@ class PostgresDispatchLedger:
             row = self._locked(session, dispatch_id)
             if row is None or row.slot != 1:
                 raise BusinessRuleError("unknown active dispatch")
+            task_id = getattr(row, "task_id", None)
+            if task_id is not None and row.result_sha is None:
+                task = session.execute(
+                    select(Task).where(Task.task_id == task_id).with_for_update()
+                ).scalar_one_or_none()
+                if task is not None and task.status == WorkflowStatus.BLOCKED:
+                    restored_status = (
+                        WorkflowStatus.CHANGES_REQUESTED
+                        if task.current_head_sha is not None
+                        else WorkflowStatus.READY
+                    )
+                    task.status = restored_status
+                    task.updated_at = self.clock()
+                    session.add(
+                        TaskEvent(
+                            task_id=task.task_id,
+                            previous_status=WorkflowStatus.BLOCKED,
+                            next_status=restored_status,
+                            action="DEV_DISPATCH_ACKNOWLEDGED",
+                            sha=task.current_head_sha,
+                            timestamp=task.updated_at,
+                            metadata_text="{}",
+                        )
+                    )
             row.status, row.slot = DispatchStatus.ACKNOWLEDGED.value, None
             if _is_pre_launch_detail(row.detail):
                 row.detail = ""
