@@ -79,6 +79,7 @@ def validate_handoff(task: HandoffTask, request: HandoffRequest) -> None:
         task.status
         not in {
             WorkflowStatus.READY,
+            WorkflowStatus.IN_PROGRESS,
             WorkflowStatus.CHANGES_REQUESTED,
             WorkflowStatus.READY_IN_REVIEW,
         }
