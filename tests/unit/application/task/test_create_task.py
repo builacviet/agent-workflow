@@ -172,6 +172,31 @@ def test_create_task_rejects_duplicate_and_missing_references():
         create_uc.execute(_create_input(task_id="T-2", depends_on=("MISSING",)))
 
 
+def test_create_with_unmerged_dependencies_rejects_non_null_base_sha():
+    from dataclasses import replace
+
+    uow = FakeUoW()
+    repo = InMemoryBacklogRepo()
+    create_uc = CreateTaskUseCase(uow, repo, clock=lambda: 100.0)
+    create_uc.execute(_create_input(task_id="P-1"))
+
+    with pytest.raises(
+        BusinessRuleError,
+        match="base_sha must be null while dependencies are not merged",
+    ):
+        create_uc.execute(
+            _create_input(task_id="C-1", depends_on=("P-1",), base_sha=BASE_SHA)
+        )
+    assert "C-1" not in repo.tasks
+
+    repo.tasks["P-1"] = replace(repo.tasks["P-1"], status=WorkflowStatus.MERGED)
+    created = create_uc.execute(
+        _create_input(task_id="C-1", depends_on=("P-1",), base_sha=BASE_SHA)
+    )
+    assert created.base_sha == BASE_SHA
+    assert repo.tasks["C-1"].base_sha == BASE_SHA
+
+
 def test_create_task_authorize_routes_to_queued_when_dependencies_unmerged():
     from dataclasses import replace
 

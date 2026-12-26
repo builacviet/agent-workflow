@@ -129,4 +129,6 @@ class TaskSummary:
         default_factory=lambda: _EMPTY_PHASE_ASSIGNMENTS
     )
     suggested_missing_paths: tuple[str, ...] = ()
+    suggested_missing_source_paths: tuple[str, ...] = ()
+    suggested_missing_test_paths: tuple[str, ...] = ()
     protected_paths_warning: tuple[str, ...] = ()

@@ -195,6 +195,10 @@ class UpdateTaskUseCase:
                 dep_statuses.get(dep_id) == WorkflowStatus.MERGED
                 for dep_id in depends_on
             )
+            if depends_on and not dependencies_met and base_sha is not None:
+                raise BusinessRuleError(
+                    "base_sha must be null while dependencies are not merged"
+                )
             if request.authorize:
                 next_status, event_action = resolve_authorized_status(
                     task_id=task_id,
@@ -242,7 +246,7 @@ class UpdateTaskUseCase:
             self._repository.update(updated, existing.status, event_action, now)
             self._uow.commit()
 
-        missing_paths, protected_paths = task_warnings(
+        missing_source_paths, missing_test_paths, protected_paths = task_warnings(
             Path.cwd(),
             updated.allowed_write_paths,
             updated.context_paths,
@@ -265,6 +269,8 @@ class UpdateTaskUseCase:
             created_at=updated.created_at,
             updated_at=updated.updated_at,
             phase_assignments=updated.phase_assignments,
-            suggested_missing_paths=missing_paths,
+            suggested_missing_paths=tuple((*missing_source_paths, *missing_test_paths)),
+            suggested_missing_source_paths=missing_source_paths,
+            suggested_missing_test_paths=missing_test_paths,
             protected_paths_warning=protected_paths,
         )
