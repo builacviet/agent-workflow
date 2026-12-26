@@ -87,7 +87,8 @@ def validate_handoff(task: HandoffTask, request: HandoffRequest) -> None:
     ):
         raise BusinessRuleError("handoff is not permitted in this state")
     if (
-        task.status == WorkflowStatus.CHANGES_REQUESTED
+        task.status in {WorkflowStatus.CHANGES_REQUESTED, WorkflowStatus.IN_PROGRESS}
+        and task.head_sha is not None
         and request.new_head_sha == task.head_sha
     ):
         raise BusinessRuleError("correction requires a new pushed SHA")

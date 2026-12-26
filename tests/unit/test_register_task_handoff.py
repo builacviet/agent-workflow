@@ -122,6 +122,7 @@ def test_invalid_shape_rejected_before_scope(invalid_request):
         replace(TASK, status=WorkflowStatus.APPROVED),
         replace(TASK, completed_review_rounds=2),
         replace(TASK, status=WorkflowStatus.CHANGES_REQUESTED, head_sha=HEAD),
+        replace(TASK, status=WorkflowStatus.IN_PROGRESS, head_sha=HEAD),
     ],
 )
 def test_disallowed_state_never_records(task):
@@ -188,3 +189,17 @@ def test_failed_reservation_never_records():
         use.execute(replace(REQUEST, new_head_sha=NEW))
     repo.record.assert_not_called()
     uow.commit.assert_not_called()
+
+
+def test_in_progress_correction_with_new_sha_succeeds():
+    use, repo, uow = setup(
+        replace(TASK, status=WorkflowStatus.IN_PROGRESS, head_sha=HEAD)
+    )
+    result = use.execute(replace(REQUEST, new_head_sha=NEW))
+    assert (result.task_id, result.status, result.head_sha) == (
+        "T",
+        WorkflowStatus.READY_IN_REVIEW,
+        NEW,
+    )
+    uow.commit.assert_called_once_with()
+    repo.record.assert_called_once()
