@@ -139,6 +139,22 @@ def suggest(root: Path, raw_targets: Iterable[str]) -> dict[str, object]:
         {"path": item, "protected": _is_protected(item)}
         for item in sorted(target_paths)
     ]
+    # Direct patch targets and explicit path references are the most actionable
+    # test context. Keep the complete scan, but cap indirect source suggestions.
+    reason_rank = {
+        "monkeypatch_or_patch_target": 0,
+        "direct_path_or_filename": 1,
+        "reverse_import": 2,
+    }
+    for group in groups.values():
+        group.sort(
+            key=lambda item: (
+                min(reason_rank[reason] for reason in item["reasons"]),
+                item["path"],
+            )
+        )
+    source_limit = 20
+    groups["source"] = groups["source"][:source_limit]
     source_paths = [item["path"] for item in groups["source"]]
     test_paths = [item["path"] for item in groups["tests"]]
     return {
@@ -162,12 +178,18 @@ def task_warnings(
     context_paths: Iterable[str],
     *,
     reference_paths: Iterable[str] = (),
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     supplied = set(allowed_write_paths) | set(context_paths)
     result = suggest(root, supplied | set(reference_paths))
-    candidates = {item["path"] for item in result["suggested_allowed_write_paths"]}
-    candidates.update(result["suggested_context_paths"]["source"])
-    candidates.update(result["suggested_context_paths"]["tests"])
-    missing = tuple(sorted(path for path in candidates if path not in supplied))
+    missing_source = tuple(
+        path
+        for path in result["suggested_context_paths"]["source"]
+        if path not in supplied
+    )
+    missing_tests = tuple(
+        path
+        for path in result["suggested_context_paths"]["tests"]
+        if path not in supplied
+    )
     protected = tuple(result["protected_paths_touched"])
-    return missing, protected
+    return missing_source, missing_tests, protected

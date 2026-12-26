@@ -88,6 +88,24 @@ def test_update_task_rejects_parent_and_dependency_cycles():
         update_uc.execute(UpdateTaskInput(task_id="T-1", depends_on=("T-2",)))
 
 
+def test_update_with_unmerged_dependencies_rejects_non_null_base_sha():
+    uow = FakeUoW()
+    repo = InMemoryBacklogRepo()
+    create_uc = CreateTaskUseCase(uow, repo)
+    create_uc.execute(_create_input(task_id="P-1"))
+    create_uc.execute(_create_input(task_id="C-1", depends_on=("P-1",)))
+
+    with pytest.raises(
+        BusinessRuleError,
+        match="base_sha must be null while dependencies are not merged",
+    ):
+        UpdateTaskUseCase(uow, repo).execute(
+            UpdateTaskInput(task_id="C-1", base_sha=BASE_SHA)
+        )
+
+    assert repo.tasks["C-1"].base_sha is None
+
+
 def test_update_task_authorizes_into_queued_and_locks_further_edits():
     from dataclasses import replace
 
@@ -131,7 +149,7 @@ def test_update_task_authorizes_into_queued_and_locks_further_edits():
             UpdateTaskInput(task_id="C-1", base_sha=BASE_SHA, authorize=True)
         )
 
-    # A valid explicit base SHA retains immediate authorization.
+    # A valid explicit base SHA retains immediate authorization when deps are merged.
     create_uc.execute(
         _create_input(
             task_id="C-2", branch="codex/c2", base_sha=None, depends_on=("P-1",)
@@ -143,6 +161,7 @@ def test_update_task_authorizes_into_queued_and_locks_further_edits():
         UpdateTaskInput(task_id="C-2", base_sha=BASE_SHA, authorize=True)
     )
     assert ready.status == WorkflowStatus.READY
+    assert ready.base_sha == BASE_SHA
     assert ready.dependencies_met is True
     assert repo.events[-1] == ("C-2", "DRAFT", "READY", "TASK_AUTHORIZED")
 
