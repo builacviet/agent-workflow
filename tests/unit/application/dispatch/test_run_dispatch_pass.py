@@ -105,6 +105,13 @@ def test_dynamic_db_mode_accepts_none_task_ids_and_validates_assignment_task_id(
     ports.dispatch.finish.assert_called_once_with("pass", HEAD)
 
 
+def test_active_claim_accepts_in_progress_assignment(ports):
+    ports.assignment.get_coder_assignment.return_value["status"] = "IN_PROGRESS"
+    assert use_case(ports).execute({"T"}, 60)
+    ports.agent_execution.execute.assert_called_once()
+    ports.dispatch.finish.assert_called_once_with("pass", HEAD)
+
+
 def test_dynamic_db_mode_blocks_mismatched_assignment_task_id(ports):
     ports.assignment.get_coder_assignment.return_value["task_id"] = "OTHER"
     with pytest.raises(

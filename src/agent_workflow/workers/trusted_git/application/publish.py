@@ -155,7 +155,7 @@ class PublishUseCase:
             )
             if selected is None and not (
                 context.current_head_sha is None
-                and context.status == "READY"
+                and context.status in {"READY", "IN_PROGRESS"}
                 and type(context.completed_review_rounds) is int
                 and context.completed_review_rounds == 0
                 and request.input_sha == context.base_sha

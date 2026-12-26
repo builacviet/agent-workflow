@@ -11,6 +11,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
+from agent_workflow.application.dispatch.eligibility import (
+    validate_dispatch_eligibility,
+)
 from agent_workflow.application.dispatch.ports import (
     BlockedDispatchSummary,
     DispatchClaim,
@@ -33,7 +36,6 @@ from agent_workflow.application.task.use_cases.get_coder_assignment import (
     DispatchAssignment,
 )
 from agent_workflow.budget import dispatch_budget
-from agent_workflow.domain.dispatch.policy import validate_dispatch_eligibility
 from agent_workflow.domain.states import DispatchStatus
 from agent_workflow.observability.redaction import sanitize_log_text
 

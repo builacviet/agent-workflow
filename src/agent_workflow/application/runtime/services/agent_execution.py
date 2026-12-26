@@ -934,7 +934,13 @@ class AgentExecutionService:
             if (
                 self._corrective_commenter is not None
                 and details is not None
-                and details.context.task.status == WorkflowStatus.CHANGES_REQUESTED
+                and (
+                    details.context.task.status == WorkflowStatus.CHANGES_REQUESTED
+                    or (
+                        details.context.task.status == WorkflowStatus.IN_PROGRESS
+                        and details.context.task.current_head_sha is not None
+                    )
+                )
             ):
                 self._post_corrective_comment_fail_safe(
                     details=details,

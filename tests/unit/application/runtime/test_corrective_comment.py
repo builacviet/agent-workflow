@@ -648,3 +648,54 @@ def test_agent_execution_posts_ci_auto_repair_comment_label_when_triggered_by_ci
     markdown = format_corrective_comment_markdown(posted)
     assert f"### CI Auto-Repair Fix Pushed — Attempt {repair_round}/2" in markdown
     assert "Corrective Fix Pushed — Round" not in markdown
+
+
+def test_agent_execution_in_progress_posts_corrective_comment_only_with_head_sha():
+    commenter = Mock(spec=ICorrectivePrCommenter)
+    commenter.post_comment.return_value = CorrectiveCommentResult(
+        published=True, duplicate=False, comment_id=303
+    )
+
+    # Initial IN_PROGRESS dispatch (current_head_sha is None) must NOT post
+    service, claim, assignment, _, _ = _execution_fixture(
+        status=WorkflowStatus.IN_PROGRESS, corrective_commenter=commenter
+    )
+    service.execute(claim, assignment, lambda: None)
+    commenter.post_comment.assert_not_called()
+
+    # Corrective IN_PROGRESS dispatch (current_head_sha is set) MUST post
+    service3, claim3, assignment3, _, _ = _execution_fixture(
+        status=WorkflowStatus.CHANGES_REQUESTED, corrective_commenter=commenter
+    )
+    assignment3_task = ReviewTask(
+        task_id="SH-04E-2",
+        repository=REPOSITORY,
+        branch="codex/sh-04e-2",
+        base_sha=BASE_SHA,
+        current_head_sha=PREV_SHA,
+        requested_effort="medium",
+        require_verified_effort=0,
+        max_review_rounds=2,
+        completed_review_rounds=1,
+        status=WorkflowStatus.IN_PROGRESS,
+        created_at=0,
+        updated_at=0,
+        context_paths=(),
+        spec_json="{}",
+    )
+    assignment3["status"] = WorkflowStatus.IN_PROGRESS
+    assignment3["details"] = CoderAssignmentOutput(
+        GetReviewContextOutput(
+            task=assignment3_task,
+            review_round=2,
+            rounds_remaining=1,
+            previous_reviewed_sha=PREV_SHA,
+            previous_verdict=WorkflowStatus.CHANGES_REQUESTED,
+            previous_reviews=(),
+            events=(),
+        ),
+        (),
+    )
+    service3.execute(claim3, assignment3, lambda: None)
+    commenter.post_comment.assert_called_once()
+    assert commenter.post_comment.call_args.args[0].head_sha == HEAD_SHA

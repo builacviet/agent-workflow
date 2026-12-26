@@ -246,6 +246,8 @@ class PostgresDispatchLedger:
                     detail=_PRE_LAUNCH if track_pre_launch else "",
                 )
                 session.add(dispatch)
+                task.status = WorkflowStatus.IN_PROGRESS
+                task.updated_at = self.clock()
                 session.flush()
                 claim = _project_claim(dispatch)
                 unit.commit()
@@ -410,11 +412,33 @@ class PostgresDispatchLedger:
         ):
             row = self._locked(session, dispatch_id)
             if row is not None and row.slot == 1:
+                task_id = getattr(row, "task_id", None)
+                task = None
+                if task_id is not None:
+                    task = session.execute(
+                        select(Task).where(Task.task_id == task_id).with_for_update()
+                    ).scalar_one_or_none()
+                    if task is None:
+                        raise RuntimeContractError("dispatch task state changed")
                 if pre_publish:
                     row.status = DispatchStatus.PRE_PUBLISH_BLOCKED.value
                     row.slot = None
                 else:
                     row.status = DispatchStatus.BLOCKED.value
+                if task is not None and task.status == WorkflowStatus.IN_PROGRESS:
+                    task.status = WorkflowStatus.BLOCKED
+                    task.updated_at = self.clock()
+                    session.add(
+                        TaskEvent(
+                            task_id=task.task_id,
+                            previous_status=WorkflowStatus.IN_PROGRESS,
+                            next_status=WorkflowStatus.BLOCKED,
+                            action="DEV_DISPATCH_BLOCKED",
+                            sha=task.current_head_sha,
+                            timestamp=task.updated_at,
+                            metadata_text="{}",
+                        )
+                    )
                 cleaned = " ".join(detail.split()) if isinstance(detail, str) else ""
                 if _is_pre_launch_detail(row.detail):
                     if cleaned:
@@ -449,6 +473,7 @@ class PostgresDispatchLedger:
             if task.status not in (
                 WorkflowStatus.READY,
                 WorkflowStatus.CHANGES_REQUESTED,
+                WorkflowStatus.IN_PROGRESS,
             ):
                 raise RuntimeContractError("task escalation state changed")
             previous_status = task.status
@@ -535,6 +560,30 @@ class PostgresDispatchLedger:
             row = self._locked(session, dispatch_id)
             if row is None or row.slot != 1:
                 raise BusinessRuleError("unknown active dispatch")
+            task_id = getattr(row, "task_id", None)
+            if task_id is not None and row.result_sha is None:
+                task = session.execute(
+                    select(Task).where(Task.task_id == task_id).with_for_update()
+                ).scalar_one_or_none()
+                if task is not None and task.status == WorkflowStatus.BLOCKED:
+                    restored_status = (
+                        WorkflowStatus.CHANGES_REQUESTED
+                        if task.current_head_sha is not None
+                        else WorkflowStatus.READY
+                    )
+                    task.status = restored_status
+                    task.updated_at = self.clock()
+                    session.add(
+                        TaskEvent(
+                            task_id=task.task_id,
+                            previous_status=WorkflowStatus.BLOCKED,
+                            next_status=restored_status,
+                            action="DEV_DISPATCH_ACKNOWLEDGED",
+                            sha=task.current_head_sha,
+                            timestamp=task.updated_at,
+                            metadata_text="{}",
+                        )
+                    )
             row.status, row.slot = DispatchStatus.ACKNOWLEDGED.value, None
             if _is_pre_launch_detail(row.detail):
                 row.detail = ""
