@@ -23,7 +23,6 @@ _MAX_REASON_LENGTH = 500
 _TERMINAL_STATUSES = frozenset(
     (
         WorkflowStatus.APPROVED,
-        WorkflowStatus.ESCALATED,
         WorkflowStatus.MERGED,
         WorkflowStatus.CANCELLED,
     )
@@ -81,6 +80,10 @@ class ReopenBlockedTaskUseCase:
                 )
                 for status in open_statuses
             ):
+                if existing.status is WorkflowStatus.ESCALATED:
+                    raise BusinessRuleError(
+                        "cannot reopen task in ESCALATED status without a BLOCKED dispatch"
+                    )
                 raise BusinessRuleError("task has no BLOCKED dispatch to reopen")
 
             now = self._clock()

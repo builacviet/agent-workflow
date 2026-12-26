@@ -163,3 +163,37 @@ def test_reopen_pre_publish_blocked_task_commits_and_returns_draft_summary():
             600.0,
         )
     ]
+
+
+def test_reopen_escalated_task_acknowledges_old_dispatch_and_returns_draft():
+    uow = _FakeUoW()
+    repo = _FakeReopenRepo(
+        _record(WorkflowStatus.ESCALATED),
+        open_statuses=("PRE_PUBLISH_BLOCKED",),
+    )
+    uc = ReopenBlockedTaskUseCase(uow, repo, clock=lambda: 700.0)
+
+    summary = uc.execute(
+        ReopenBlockedTaskInput(task_id="SH-02B-6", reason="retry after escalation")
+    )
+
+    assert uow.committed is True
+    assert uow.rolled_back is False
+    assert summary.status == WorkflowStatus.DRAFT
+    assert repo.reopened_calls == [
+        ("SH-02B-6", WorkflowStatus.ESCALATED, "retry after escalation", 700.0)
+    ]
+
+
+@pytest.mark.parametrize("status", (WorkflowStatus.MERGED, WorkflowStatus.CANCELLED))
+def test_reopen_rejects_other_terminal_statuses(status: WorkflowStatus):
+    uow = _FakeUoW()
+    repo = _FakeReopenRepo(_record(status), open_statuses=("PRE_PUBLISH_BLOCKED",))
+    uc = ReopenBlockedTaskUseCase(uow, repo, clock=lambda: 800.0)
+
+    with pytest.raises(BusinessRuleError, match=status.value):
+        uc.execute(ReopenBlockedTaskInput(task_id="SH-02B-6", reason="retry"))
+
+    assert uow.committed is False
+    assert uow.rolled_back is True
+    assert repo.reopened_calls == []
