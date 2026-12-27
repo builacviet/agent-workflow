@@ -6,27 +6,13 @@ Dependencies: Python standard library.
 from __future__ import annotations
 
 import ast
+import hashlib
 from pathlib import Path
 from typing import Iterable
 
-PROTECTED_PARTS = {
-    "AGENTS.md",
-    "architecture/policy.toml",
-    "docs/architecture.md",
-    "docs/tech-lead-review-policy.md",
-    "pyproject.toml",
-    ".github/workflows",
-    "alembic",
-    "tests/conftest.py",
-    "tests/policy",
-    "tests/policy/test_architecture_policy.py",
-    "tests/policy/test_architecture_boundary.py",
-    "tests/policy/test_prompt_instruction_injection.py",
-    "tests/policy/test_trusted_git_boundary.py",
-}
-PROTECTED_PREFIXES = ("docs/roles/", "docs/conventions/")
+from agent_workflow.domain.protected_paths import is_protected_path
+
 _IGNORED_BARE_NAMES = frozenset({"__init__.py", "conftest.py"})
-_PROTECTED_TEST_TOKENS = ("security", "policy", "boundary", "injection")
 
 
 def _module_path(value: str) -> str:
@@ -144,25 +130,6 @@ def _references(
     return hits
 
 
-def _is_protected(path: str) -> bool:
-    clean = path.lstrip("./")
-    if (
-        clean in PROTECTED_PARTS
-        or any(clean.startswith(prefix) for prefix in PROTECTED_PREFIXES)
-        or any(clean.startswith(prefix + "/") for prefix in PROTECTED_PARTS)
-    ):
-        return True
-    if clean.startswith("tests/"):
-        lower_name = clean.rsplit("/", 1)[-1].lower()
-        if any(token in lower_name for token in _PROTECTED_TEST_TOKENS):
-            return True
-    return False
-
-
-def is_protected_path(path: str) -> bool:
-    return _is_protected(path)
-
-
 def _is_covered_by(path: str, prefixes: Iterable[str]) -> bool:
     clean = path.replace("\\", "/").lstrip("./")
     for raw in prefixes:
@@ -196,11 +163,11 @@ def suggest(root: Path, raw_targets: Iterable[str]) -> dict[str, object]:
                     {
                         "path": rel,
                         "reasons": sorted(reasons),
-                        "protected": _is_protected(rel),
+                        "protected": is_protected_path(rel),
                     }
                 )
     primary = [
-        {"path": item, "protected": _is_protected(item)}
+        {"path": item, "protected": is_protected_path(item)}
         for item in sorted(target_paths)
     ]
     # Direct patch targets and explicit path references are the most actionable
@@ -259,6 +226,19 @@ def task_warnings(
     return missing_source, missing_tests, protected
 
 
+def compute_scope_digest(paths: Iterable[str]) -> str:
+    """Compute a short, stateless, deterministic digest for a set of repo paths."""
+    normalized = sorted(
+        {
+            clean
+            for raw in paths
+            if (clean := raw.replace("\\", "/").strip().lstrip("./").rstrip("/"))
+        }
+    )
+    payload = "\n".join(normalized).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
+
+
 def auto_merge_non_protected_tests(
     root: Path,
     allowed_write_paths: tuple[str, ...],
@@ -274,9 +254,10 @@ def auto_merge_non_protected_tests(
 ]:
     """Auto-merge uncovered, non-protected referencing test files into allowed_write_paths.
 
-    Only runs when allowed_write_paths already includes a tests/ scope entry so
-    minimal/docs-only tasks are not mutated unexpectedly. Protected test files
-    are never auto-merged.
+    Only runs when allowed_write_paths already includes a tests/ scope entry, and
+    only merges non-protected tests directly referenced from allowed_write_paths
+    (never tests referenced solely from context_paths). Excludes tests/e2e/ and
+    tests/policy/ by default unless allowed_write_paths explicitly declares tests/e2e.
     """
     missing_source, missing_tests, protected = task_warnings(
         root,
@@ -295,10 +276,19 @@ def auto_merge_non_protected_tests(
             missing_tests,
             protected,
         )
+    write_targets = set(allowed_write_paths) | set(reference_paths)
+    write_suggestions = suggest(root, write_targets)
+    write_referenced_tests = set(write_suggestions["suggested_context_paths"]["tests"])
+    has_e2e_scope = any(
+        p == "tests/e2e" or p.startswith("tests/e2e/") for p in allowed_write_paths
+    )
     auto_added = tuple(
         path
         for path in missing_tests
-        if not is_protected_path(path) and not _is_covered_by(path, allowed_write_paths)
+        if path in write_referenced_tests
+        and not is_protected_path(path)
+        and (has_e2e_scope or not path.startswith("tests/e2e/"))
+        and not _is_covered_by(path, allowed_write_paths)
     )
     if not auto_added:
         return (

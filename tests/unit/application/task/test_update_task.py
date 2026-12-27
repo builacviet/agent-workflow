@@ -63,11 +63,36 @@ def test_update_returns_write_path_suggestions_and_protected_warning(
     )
 
     result = UpdateTaskUseCase(uow, repo).execute(
-        UpdateTaskInput(task_id="SH-01", allowed_write_paths=("docs/architecture.md",))
+        UpdateTaskInput(
+            task_id="SH-01",
+            allowed_write_paths=("docs/architecture.md",),
+            allow_protected_paths=True,
+        )
     )
 
     assert "src/pkg/consumer.py" in result.suggested_missing_paths
     assert "docs/architecture.md" in result.protected_paths_warning
+
+
+def test_update_task_rejects_protected_paths_without_allow_protected_paths():
+    uow = FakeUoW()
+    repo = InMemoryBacklogRepo()
+    CreateTaskUseCase(uow, repo).execute(_create_input())
+    committed_before = uow.committed
+
+    with pytest.raises(BusinessRuleError, match=r"pyproject\.toml"):
+        UpdateTaskUseCase(uow, repo).execute(
+            UpdateTaskInput(
+                task_id="SH-01",
+                allowed_write_paths=("pyproject.toml",),
+                allow_protected_paths=False,
+            )
+        )
+
+    assert uow.committed == committed_before
+    assert repo.tasks["SH-01"].allowed_write_paths == (
+        "src/agent_workflow/domain/states.py",
+    )
 
 
 def test_update_task_rejects_parent_and_dependency_cycles():

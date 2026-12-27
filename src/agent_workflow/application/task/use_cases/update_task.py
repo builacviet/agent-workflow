@@ -29,6 +29,7 @@ from agent_workflow.application.task.write_path_suggester import (
     auto_merge_non_protected_tests,
 )
 from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.domain.protected_paths import find_protected_paths
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.backlog import (
     validate_branch,
@@ -65,7 +66,20 @@ class UpdateTaskUseCase:
             raise InvalidApplicationRequestError("UpdateTaskInput is required")
         if type(request.authorize) is not bool:
             raise BusinessRuleError("authorize must be a boolean")
+        if type(request.allow_protected_paths) is not bool:
+            raise BusinessRuleError("allow_protected_paths must be a boolean")
         task_id = validate_nonblank_str(request.task_id, "task_id")
+
+        if request.allowed_write_paths not in (UNSET, None):
+            checked_allowed = validate_repo_relative_paths(
+                request.allowed_write_paths, "allowed_write_paths"
+            )
+            violating_protected = find_protected_paths(checked_allowed)
+            if violating_protected and not request.allow_protected_paths:
+                raise BusinessRuleError(
+                    "allowed_write_paths contains protected paths without allow_protected_paths=True: "
+                    + ", ".join(violating_protected)
+                )
 
         precomputed_allowed: tuple[str, ...] | None = None
         precomputed_merge: (

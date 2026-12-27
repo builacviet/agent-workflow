@@ -135,11 +135,32 @@ def test_create_returns_write_path_suggestions_and_protected_warning(
         _create_input(
             context_paths=(),
             allowed_write_paths=("src/pkg/core.py", "docs/architecture.md"),
+            allow_protected_paths=True,
         )
     )
 
     assert "src/pkg/consumer.py" in result.suggested_missing_paths
     assert "docs/architecture.md" in result.protected_paths_warning
+
+
+def test_create_task_rejects_protected_paths_without_allow_protected_paths():
+    uow = FakeUoW()
+    repo = InMemoryBacklogRepo()
+    create_uc = CreateTaskUseCase(uow, repo)
+
+    with pytest.raises(BusinessRuleError, match=r"docs/architecture\.md"):
+        create_uc.execute(
+            _create_input(
+                allowed_write_paths=(
+                    "src/agent_workflow/domain/states.py",
+                    "docs/architecture.md",
+                ),
+                allow_protected_paths=False,
+            )
+        )
+
+    assert uow.committed == 0
+    assert "SH-01" not in repo.tasks
 
 
 def test_create_task_authorize_immediately_validates_contract():

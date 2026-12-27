@@ -131,6 +131,14 @@ def test_deterministic_checks_detect_scope_violations_and_protected_paths():
     assert is_protected_path("docs/conventions/engineering-standards.md")
     assert is_protected_path("docs/architecture.md")
     assert is_protected_path("docs/tech-lead-review-policy.md")
+    assert is_protected_path("tests/conftest.py")
+    assert is_protected_path("tests/policy/test_architecture_policy.py")
+    assert is_protected_path("docker/agent-runtime.Dockerfile")
+    assert is_protected_path("nginx/default.conf")
+    assert is_protected_path("scripts/verify_local.py")
+    assert is_protected_path("src/agent_workflow/workers/trusted_git/publish.py")
+    assert is_protected_path("src/agent_workflow/contracts/payload.py")
+    assert is_protected_path("compose.yaml")
     assert not is_protected_path("src/agent_workflow/application/review/bundle.py")
 
     checks = compute_deterministic_checks(

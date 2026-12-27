@@ -31,40 +31,23 @@ from agent_workflow.application.review.bundle import (
 from agent_workflow.application.review.use_cases.get_review_context import (
     GetReviewContextOutput,
 )
+from agent_workflow.domain.protected_paths import (
+    PROTECTED_EXACT_PATHS as PROTECTED_EXACT_PATHS,
+)
+from agent_workflow.domain.protected_paths import (
+    PROTECTED_PREFIXES as PROTECTED_PREFIXES,
+)
+from agent_workflow.domain.protected_paths import (
+    is_protected_path,
+    normalize_repo_path,
+)
 from agent_workflow.domain.workflow_identity import validate_sha
 
 _ATTEMPT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
-PROTECTED_EXACT_PATHS: frozenset[str] = frozenset(
-    {
-        "AGENTS.md",
-        "architecture/policy.toml",
-        "pyproject.toml",
-        "docs/architecture.md",
-        "docs/tech-lead-review-policy.md",
-    }
-)
-
-PROTECTED_PREFIXES: tuple[str, ...] = (
-    ".github/workflows/",
-    "alembic/",
-    "docs/roles/",
-    "docs/conventions/",
-)
-
 
 def _normalize_repo_path(path: str) -> str:
-    normalized = path.replace("\\", "/").strip()
-    while normalized.startswith("./"):
-        normalized = normalized[2:]
-    return normalized
-
-
-def is_protected_path(path: str) -> bool:
-    normalized = _normalize_repo_path(path)
-    if normalized in PROTECTED_EXACT_PATHS:
-        return True
-    return any(normalized.startswith(prefix) for prefix in PROTECTED_PREFIXES)
+    return normalize_repo_path(path)
 
 
 def _matches_allowed_path(path: str, allowed_pattern: str) -> bool:

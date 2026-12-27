@@ -771,3 +771,38 @@ def test_task_log_reader_loki_and_jsonl_fallback(tmp_path: Path) -> None:
         format_log_line(loki_entries[0])
         == "2026-12-23T05:00:00Z [WARNING] [ci] retry retrying"
     )
+
+
+def test_web_api_authorize_and_allow_protected_paths_without_scope_digest(
+    tmp_path: Path,
+) -> None:
+    client, _ = _make_client(tmp_path)
+    headers = _basic_auth_header("admin", "super-secret-password")
+
+    created = client.post(
+        "/api/tasks",
+        headers=headers,
+        json={
+            "task_id": "WEB-1",
+            "title": "Web task",
+            "description": "Desc",
+            "acceptance_criteria": ["AC-1"],
+            "definition_of_done": "DoD",
+            "repository": "builacviet/agent-workflow",
+            "requested_effort": "medium",
+            "risk_level": "low",
+            "context_paths": ["src/agent_workflow/domain/states.py"],
+            "allowed_write_paths": ["docs/architecture.md"],
+            "allow_protected_paths": True,
+        },
+    )
+    assert created.status_code == 201
+    assert created.json()["task"]["status"] == "DRAFT"
+
+    authorized = client.post(
+        "/api/tasks/WEB-1/authorize",
+        headers=headers,
+        json={"branch": "codex/web-1"},
+    )
+    assert authorized.status_code == 200
+    assert authorized.json()["task"]["status"] == "READY"

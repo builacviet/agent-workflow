@@ -69,6 +69,7 @@ LEGACY = {
     "get_review_result",
     "register_task_handoff",
     "get_coder_assignment",
+    "suggest_task_paths",
     "create_task",
     "update_task",
     "list_tasks",
