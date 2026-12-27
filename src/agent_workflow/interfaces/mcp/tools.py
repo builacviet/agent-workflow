@@ -5,6 +5,7 @@ Dependencies: MCP SDK, Application use cases and ports, and MCP security.
 
 from collections.abc import Callable
 from dataclasses import asdict
+from pathlib import Path
 
 from mcp.server.auth.routes import build_resource_metadata_url
 from mcp.server.fastmcp import Context
@@ -27,6 +28,12 @@ from agent_workflow.application.task.backlog_dtos import (
     TaskSummary,
     UpdateTaskInput,
 )
+from agent_workflow.application.task.write_path_suggester import (
+    compute_scope_digest,
+)
+from agent_workflow.application.task.write_path_suggester import (
+    suggest as suggest_write_paths,
+)
 from agent_workflow.application.techlead.constants import DEFAULT_GITHUB_REPOSITORY
 from agent_workflow.application.techlead.dtos import NotionCommentCommand, ReviewCommand
 from agent_workflow.application.techlead.types import GitHubRepository, ReviewEvent
@@ -48,6 +55,7 @@ from agent_workflow.application.techlead.use_cases.verify_github_identity import
 from agent_workflow.application.techlead.use_cases.verify_notion_identity import (
     VerifyNotionIdentityUseCase,
 )
+from agent_workflow.domain.protected_paths import is_protected_path
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.handoff import HandoffRequest
 from agent_workflow.interfaces.mcp.review_request import Submission
@@ -239,6 +247,26 @@ def register_tools(
             return coder_assignment_response(assignment.execute(task_id))
 
     @mcp.tool()
+    def suggest_task_paths(paths: list[str], ctx: Context) -> dict:
+        """Authenticated read only: suggest referencing write/context paths and return a scope_digest."""
+        authorize_context(ctx)
+        result = suggest_write_paths(Path.cwd(), paths)
+        recommended_write_paths = [
+            path
+            for path in result["suggested_context_paths"]["tests"]
+            if not is_protected_path(path) and not path.startswith("tests/e2e/")
+        ]
+        return {
+            "primary": list(result["targets"]),
+            "recommended_write_paths": recommended_write_paths,
+            "recommended_context_paths": list(
+                result["suggested_context_paths"]["source"]
+            ),
+            "protected_paths_touched": list(result["protected_paths_touched"]),
+            "scope_digest": compute_scope_digest(paths),
+        }
+
+    @mcp.tool()
     def create_task(
         task_id: str,
         title: str,
@@ -259,6 +287,8 @@ def register_tools(
         base_sha: str | None = None,
         pin_base_sha: bool = False,
         authorize: bool = False,
+        allow_protected_paths: bool = False,
+        scope_digest: str | None = None,
         phase_assignments: dict[str, PhaseAssignment] | None = None,
     ) -> dict:
         """Authenticated mutation: create a DRAFT or immediately authorized task in PostgreSQL.
@@ -269,6 +299,15 @@ def register_tools(
         authorize_context(ctx)
         if task_backlog_writes_provider is None:
             raise RuntimeError("task backlog writes provider is not configured")
+        if allowed_write_paths is not None or authorize:
+            expected_digest = compute_scope_digest(
+                allowed_write_paths if allowed_write_paths is not None else ()
+            )
+            if not scope_digest or scope_digest.strip() != expected_digest:
+                raise ValueError(
+                    "valid scope_digest is required when setting allowed_write_paths or authorizing; "
+                    "call suggest_task_paths first"
+                )
         if base_sha is not None and base_sha.strip() != "" and pin_base_sha is not True:
             raise ValueError(
                 "base_sha requires pin_base_sha=True; leave base_sha null to auto-resolve main HEAD at dispatch"
@@ -296,6 +335,7 @@ def register_tools(
             branch=branch,
             base_sha=normalized_base_sha,
             authorize=authorize,
+            allow_protected_paths=allow_protected_paths,
             phase_assignments=(
                 {key: item.to_domain() for key, item in phase_assignments.items()}
                 if phase_assignments is not None
@@ -324,6 +364,8 @@ def register_tools(
         base_sha: str | None = None,
         pin_base_sha: bool = False,
         authorize: bool = False,
+        allow_protected_paths: bool = False,
+        scope_digest: str | None = None,
         phase_assignments: dict[str, PhaseAssignment] | None = None,
     ) -> dict:
         """Authenticated mutation: update a DRAFT task and optionally authorize it to READY.
@@ -334,6 +376,35 @@ def register_tools(
         authorize_context(ctx)
         if task_backlog_writes_provider is None:
             raise RuntimeError("task backlog writes provider is not configured")
+        if allowed_write_paths is not None:
+            expected_digest = compute_scope_digest(allowed_write_paths)
+            if not scope_digest or scope_digest.strip() != expected_digest:
+                raise ValueError(
+                    "valid scope_digest is required when setting allowed_write_paths; "
+                    "call suggest_task_paths first"
+                )
+        elif authorize:
+            if not scope_digest or not scope_digest.strip():
+                raise ValueError(
+                    "valid scope_digest is required when authorizing; "
+                    "call suggest_task_paths first"
+                )
+            if task_backlog_reads_provider is not None:
+                with task_backlog_reads_provider() as list_uc:
+                    matches = [
+                        item
+                        for item in list_uc.execute(ListTasksInput())
+                        if item.task_id == task_id
+                    ]
+                if matches:
+                    expected_digest = compute_scope_digest(
+                        matches[0].allowed_write_paths
+                    )
+                    if scope_digest.strip() != expected_digest:
+                        raise ValueError(
+                            "scope_digest does not match task allowed_write_paths; "
+                            "call suggest_task_paths first"
+                        )
         if base_sha is not None and base_sha.strip() != "" and pin_base_sha is not True:
             raise ValueError(
                 "base_sha requires pin_base_sha=True; pass base_sha='' to clear to auto-resolve mode"
@@ -365,6 +436,7 @@ def register_tools(
             branch=UNSET if branch is None else branch,
             base_sha=resolved_base_sha,
             authorize=authorize,
+            allow_protected_paths=allow_protected_paths,
             phase_assignments=(
                 UNSET
                 if phase_assignments is None

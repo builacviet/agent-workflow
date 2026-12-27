@@ -11,6 +11,10 @@ import pytest
 
 from agent_workflow import sandbox_state_paths
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
 
 def prepend_repo_src_to_pythonpath(
     environ: MutableMapping[str, str] | None = None,

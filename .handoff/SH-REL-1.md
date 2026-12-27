@@ -34,3 +34,11 @@ Controller should run the scoped tests and Ruff checks in its verification envir
 - Worker handoff SHA: 1860ad34ac770341a2e9e2fe8612d98c479f6010
 - Branch: task/SH-REL-1
 - Tests: python -m pytest -q -- tests/test_pg_dispatch_ledger.py tests/unit/application/dispatch/test_recover_orphan_dispatches.py: exit 0 in credential-free network-disabled test container
+
+## Option B Resolution (Post-Escalation Completion)
+
+- Merged `origin/main` (`9302c3a`, including `SH-TEST-1` and `SH-OPT-7`) into `task/SH-REL-1` cleanly (auto-resolved moved PG tests under `tests/integration/postgres/`).
+- Added concrete fail-safe `DockerWorkerPresence` adapter (`src/agent_workflow/infrastructure/runtime/worker_presence.py`) implementing `IWorkerPresence` using both `org.agent-workflow.sandbox.dispatch` label and `my-wfc-<dispatch_id>-` name checks (returns `True` on Docker error/timeout so live workers are never falsely recovered).
+- Wired `create_orphan_recovery_use_case` onto `compose_dispatch_execution` (`src/agent_workflow/composition/dispatch_deps.py`) and invoked it at the start of each `dispatch_tick` in `src/agent_workflow/interfaces/cli/watch_controller.py`.
+- Wired optional `WFC_PR_RECONCILIATION_INTERVAL_SECONDS` (bounded 180–300s, default 240s) into `create_ci_reconcile_use_case` / `compose_ci_execution` (`src/agent_workflow/composition/ci_deps.py`).
+- Added unit tests in `tests/unit/infrastructure/test_worker_presence.py`.

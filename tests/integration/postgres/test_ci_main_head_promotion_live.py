@@ -3,9 +3,9 @@
 import json
 
 import pytest
-import test_pg_ci_state as pg_ci_state
 from sqlalchemy import delete, select, update
 
+import tests.integration.postgres.test_pg_ci_state as pg_ci_state
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.infrastructure.database.models import (
     AgentDispatch,

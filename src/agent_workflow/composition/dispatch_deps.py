@@ -15,7 +15,13 @@ from agent_workflow.app_config import (
     WorkerSettings,
 )
 from agent_workflow.application.ci.use_cases.track_ci_task import TrackCiTaskUseCase
-from agent_workflow.application.dispatch.ports import IBaseShaResolver
+from agent_workflow.application.dispatch.ports import (
+    IBaseShaResolver,
+    IWorkerPresence,
+)
+from agent_workflow.application.dispatch.recover_orphan_dispatches import (
+    RecoverOrphanDispatchesUseCase,
+)
 from agent_workflow.application.dispatch.run_dispatch_pass import RunDispatchPassUseCase
 from agent_workflow.application.exceptions import (
     InvalidApplicationRequestError,
@@ -81,6 +87,9 @@ from agent_workflow.infrastructure.runtime.worker_config import (
 )
 from agent_workflow.infrastructure.runtime.worker_payload import (
     worker_assignment_payload,
+)
+from agent_workflow.infrastructure.runtime.worker_presence import (
+    DockerWorkerPresence,
 )
 from agent_workflow.sandbox_state_paths import validate_sandbox_state_dir
 
@@ -188,17 +197,24 @@ def compose_dispatch_execution(
     owner_notifier = load_optional_owner_notifier(environ)
     with PostgresFactory.open(app_config) as factory:
         if isinstance(owner_notifier, NoOpOwnerNotifier):
-            yield create_dispatch_use_case(
+            use_case = create_dispatch_use_case(
                 config, factory, registry=registry, app_config=app_config
             )
         else:
-            yield create_dispatch_use_case(
+            use_case = create_dispatch_use_case(
                 config,
                 factory,
                 registry=registry,
                 app_config=app_config,
                 owner_notifier=owner_notifier,
             )
+        orphan_recovery = create_orphan_recovery_use_case(
+            config,
+            factory,
+            owner_notifier=owner_notifier,
+        )
+        setattr(use_case, "recover_orphan_dispatches", orphan_recovery.execute)
+        yield use_case
 
 
 def create_dispatch_use_case(
@@ -306,6 +322,38 @@ def create_dispatch_use_case(
         agent_execution=agent_execution,
         owner_notifier=owner_notifier,
         base_sha_resolver=resolved_base_sha_resolver,
+    )
+
+
+def create_orphan_recovery_use_case(
+    config: WorkerSettings,
+    factory: PostgresFactory,
+    *,
+    owner_notifier: IOwnerNotifier | None = None,
+    worker_presence: IWorkerPresence | None = None,
+    grace_seconds: float = 60.0,
+) -> RecoverOrphanDispatchesUseCase:
+    """Assemble orphan ACTIVE dispatch recovery sharing the Controller factory."""
+    identity = DispatchIdentity(
+        config.app_id,
+        config.installation_id,
+        config.app_slug,
+        config.bot_id,
+    )
+    dispatch = PostgresDispatchLedger(
+        factory, role="dev", phase="code", identity=identity
+    )
+    leadership = PostgresLeadershipLock(factory, LeadershipDomain.CONTROLLER)
+    notifier = owner_notifier if owner_notifier is not None else NoOpOwnerNotifier()
+    presence = (
+        worker_presence if worker_presence is not None else DockerWorkerPresence()
+    )
+    return RecoverOrphanDispatchesUseCase(
+        leadership=leadership,
+        dispatch=dispatch,
+        worker_presence=presence,
+        owner_notifier=notifier,
+        grace_seconds=grace_seconds,
     )
 
 

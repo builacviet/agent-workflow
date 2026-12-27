@@ -60,7 +60,7 @@ class VerificationProfile:
 
     name: str = "python"
     auto_fix_lint: bool = True
-    architecture_test_path: str | None = "tests/test_architecture_policy.py"
+    architecture_test_path: str | None = "tests/policy/test_architecture_policy.py"
     max_test_files: int = 15
     max_output_chars: int = 3000
     max_failures: int = 3
