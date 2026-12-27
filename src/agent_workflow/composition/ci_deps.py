@@ -162,12 +162,15 @@ def compose_ci_execution(
     """Build the CI use case once and own its dependency lifetime."""
     installation_id, checks = _controller_checks(config.controller, checks)
     interval = _resolve_pr_reconciliation_interval(environ)
+    extra_kwargs: dict[str, float] = {}
+    if interval is not None:
+        extra_kwargs["pr_reconciliation_interval_seconds"] = interval
     with PostgresFactory.open(config.app_config) as factory:
         yield create_ci_reconcile_use_case(
             factory,
             checks,
             installation_id=installation_id,
-            pr_reconciliation_interval_seconds=interval,
+            **extra_kwargs,
         )
 
 
