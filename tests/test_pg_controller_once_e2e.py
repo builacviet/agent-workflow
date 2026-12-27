@@ -433,6 +433,7 @@ def test_single_factory_lazy_worker_and_terminal_order(
     monkeypatch.setattr(deps.leadership, "release", release)
     claim_mock = Mock(return_value=None if outcome == "empty" else claim)
     monkeypatch.setattr(deps.dispatch, "claim", claim_mock)
+    monkeypatch.setattr(deps.dispatch, "needs_base_sha", lambda *a, **k: False)
     monkeypatch.setattr(deps.dispatch, "finish", lambda *args: events.append("finish"))
     monkeypatch.setattr(deps.dispatch, "block", lambda *args: events.append("block"))
 
@@ -701,6 +702,7 @@ def test_pg_once_runs_native_dev_stages(
     monkeypatch.setattr(deps.leadership, "is_held", lambda: held)
     monkeypatch.setattr(deps.leadership, "release", release)
     monkeypatch.setattr(deps.dispatch, "claim", claim_task)
+    monkeypatch.setattr(deps.dispatch, "needs_base_sha", lambda *a, **k: False)
     monkeypatch.setattr(deps.dispatch, "retire_pre_launch", events.retire)
     monkeypatch.setattr(deps.dispatch, "record_runtime_evidence", events.evidence)
     monkeypatch.setattr(deps.dispatch, "finish", finish)
