@@ -162,25 +162,47 @@ class PublishUseCase:
                 and request.input_sha == context.base_sha
             ):
                 raise RuntimeContractError("missing corrective PR")
-            t_commit = time.monotonic()
-            sha = workspace.commit(context.task_id)
-            self.last_timings["commit_ms"] = round(
-                (time.monotonic() - t_commit) * 1000, 1
-            )
             verify = self._verify
-            t_verify_pre = time.monotonic()
-            verify(REPOSITORY, context.branch, context.base_sha, request.input_sha)
-            self.last_timings["verify_pre_push_ms"] = round(
-                (time.monotonic() - t_verify_pre) * 1000, 1
-            )
-            t_push = time.monotonic()
-            workspace.push(context.branch)
-            self.last_timings["push_ms"] = round((time.monotonic() - t_push) * 1000, 1)
-            t_verify_post = time.monotonic()
-            verify(REPOSITORY, context.branch, context.base_sha, sha)
-            self.last_timings["verify_post_push_ms"] = round(
-                (time.monotonic() - t_verify_post) * 1000, 1
-            )
+            remote_head_fn = getattr(workspace, "remote_head", None)
+            matches_tree_fn = getattr(workspace, "matches_staged_tree", None)
+            reconciled_sha: str | None = None
+            if callable(remote_head_fn):
+                remote_sha = remote_head_fn(context.branch)
+                if remote_sha is not None and remote_sha != request.input_sha:
+                    if not (callable(matches_tree_fn) and matches_tree_fn(remote_sha)):
+                        raise RuntimeContractError(
+                            "remote branch diverged from tested diff; operator reconciliation required"
+                        )
+                    reconciled_sha = remote_sha
+
+            if reconciled_sha is not None:
+                sha = reconciled_sha
+                t_verify_post = time.monotonic()
+                verify(REPOSITORY, context.branch, context.base_sha, sha)
+                self.last_timings["verify_post_push_ms"] = round(
+                    (time.monotonic() - t_verify_post) * 1000, 1
+                )
+            else:
+                t_commit = time.monotonic()
+                sha = workspace.commit(context.task_id)
+                self.last_timings["commit_ms"] = round(
+                    (time.monotonic() - t_commit) * 1000, 1
+                )
+                t_verify_pre = time.monotonic()
+                verify(REPOSITORY, context.branch, context.base_sha, request.input_sha)
+                self.last_timings["verify_pre_push_ms"] = round(
+                    (time.monotonic() - t_verify_pre) * 1000, 1
+                )
+                t_push = time.monotonic()
+                workspace.push(context.branch)
+                self.last_timings["push_ms"] = round(
+                    (time.monotonic() - t_push) * 1000, 1
+                )
+                t_verify_post = time.monotonic()
+                verify(REPOSITORY, context.branch, context.base_sha, sha)
+                self.last_timings["verify_post_push_ms"] = round(
+                    (time.monotonic() - t_verify_post) * 1000, 1
+                )
             t_pr = time.monotonic()
             if client.select(context.branch) != selected:
                 raise RuntimeContractError(

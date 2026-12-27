@@ -925,8 +925,14 @@ class AgentExecutionService:
                 _phase(engine, dispatch_id),
             ):
                 try:
-                    publish_output = engine.run_stage(
-                        claim, stage, "publish", publish_input
+                    publish_output = run_with_transient_retry(
+                        lambda: engine.run_stage(
+                            claim, stage, "publish", publish_input
+                        ),
+                        phase="publish",
+                        delays_s=(5, 15),
+                        require_leadership=engine.require_leadership,
+                        check_budget=check_deadline,
                     )
                 except BaseException as exc:
                     _emit_stage_substep_telemetry(

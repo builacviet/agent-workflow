@@ -579,3 +579,27 @@ class GitWorkspace:
             "HEAD:refs/heads/" + branch,
         )
         _record_ms(self.last_timings, "push_ms", t_push)
+
+    def remote_head(self, branch: str) -> str | None:
+        """Query remote branch tip via git ls-remote for publish reconciliation."""
+        raw = git_auth(
+            self._app,
+            self._root / "repo",
+            "ls-remote",
+            "--heads",
+            "origin",
+            "refs/heads/" + branch,
+        ).decode("utf-8", errors="replace")
+        for line in raw.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == f"refs/heads/{branch}":
+                return parts[0].strip()
+        return None
+
+    def matches_staged_tree(self, remote_sha: str) -> bool:
+        """Return True iff remote_sha's tree equals the currently staged index tree."""
+        repo = self._root / "repo"
+        git_auth(self._app, repo, "fetch", "--depth=1", "origin", remote_sha)
+        staged_tree = git(repo, "write-tree").decode().strip()
+        remote_tree = git(repo, "rev-parse", f"{remote_sha}^{{tree}}").decode().strip()
+        return bool(staged_tree) and staged_tree == remote_tree

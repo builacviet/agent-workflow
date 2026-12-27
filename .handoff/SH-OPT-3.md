@@ -26,3 +26,14 @@
 - Worker handoff SHA: 24260a3034ab602aa1d2eac8cbb2cc905e57b222
 - Branch: task/SH-OPT-3
 - Tests: python -m pytest -q -- tests/test_agent_runtime.py tests/test_architecture_boundary.py tests/unit/application/runtime/test_transient_retry.py: exit 0 in credential-free network-disabled test container
+
+
+---
+## Round 2 Fixes (Manual Fallback Assigned by Owner)
+- **AC-03 (`publish` reconcile-before-retry):**
+  - Added `remote_head()` (`git ls-remote`) and `matches_staged_tree()` (`git fetch` + `write-tree` vs `rev-parse <sha>^{tree}`) in `src/agent_workflow/workers/trusted_git/infrastructure/repository.py`.
+  - Updated `PublishUseCase.execute()` in `src/agent_workflow/workers/trusted_git/application/publish.py` to reconcile remote branch state before committing/pushing: if remote already has the exact staged tree, skips duplicate commit/push and creates/updates the single Draft PR; if remote diverged, fails closed with `RuntimeContractError`.
+  - Wired `publish` phase in `src/agent_workflow/application/runtime/services/agent_execution.py` with `run_with_transient_retry(..., phase="publish", delays_s=(5, 15))`.
+- **AC-04 (Unit tests):**
+  - Expanded `tests/unit/application/runtime/test_transient_retry.py` with `httpx.TransportError` classification, structured `phase_transient_retry` log assertions (`phase`, `attempt`, `delay_s`, `error_type`), `code` diff/lock-loss guard tests, and `PublishUseCase` reconcile-before-retry tests (existing PR, missing PR, diverged remote).
+- **Local Verification:** `ruff check` + `ruff format --check` clean; `pytest -q tests/unit/application/runtime/test_transient_retry.py tests/test_agent_runtime.py`: `67 passed in 0.96s`.

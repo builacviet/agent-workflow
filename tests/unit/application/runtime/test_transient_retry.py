@@ -105,3 +105,197 @@ def test_retry_does_not_retry_business_failure():
             sleep=lambda _delay: None,
         )
     assert attempts == 1
+
+
+def test_httpx_transport_error_is_classified_as_transient() -> None:
+    import httpx
+
+    assert is_transient_infra_error(httpx.ReadTimeout("socket timeout"))
+    assert is_transient_infra_error(httpx.ConnectError("connection reset"))
+
+
+def test_retry_emits_structured_phase_transient_retry_log(caplog) -> None:
+    import logging
+
+    attempts = 0
+
+    def operation():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise ConnectionError("network blip")
+        return "recovered"
+
+    with caplog.at_level(
+        logging.WARNING,
+        logger="agent_workflow.application.runtime.services.transient_retry",
+    ):
+        result = run_with_transient_retry(
+            operation,
+            phase="publish",
+            delays_s=(5, 15),
+            require_leadership=lambda: None,
+            check_budget=lambda: None,
+            sleep=lambda _delay: None,
+        )
+
+    assert result == "recovered"
+    records = [r for r in caplog.records if r.message == "phase_transient_retry"]
+    assert len(records) == 1
+    assert records[0].phase == "publish"
+    assert records[0].attempt == 1
+    assert records[0].delay_s == 5.0
+    assert records[0].error_type == "ConnectionError"
+
+
+def test_code_retry_guards_stop_on_diff_change_or_leadership_loss() -> None:
+    # Empty codex receipt retries only when workspace digest is unchanged.
+    empty_err = ValueError("invalid Codex receipt: Expecting value")
+    assert is_transient_infra_error(empty_err)
+    attempts = 0
+
+    def run_changed_diff():
+        nonlocal attempts
+        attempts += 1
+        raise empty_err
+
+    with pytest.raises(ValueError, match="invalid Codex receipt"):
+        run_with_transient_retry(
+            run_changed_diff,
+            phase="code",
+            delays_s=(5,),
+            require_leadership=lambda: None,
+            check_budget=lambda: None,
+            sleep=lambda _delay: pytest.fail("must not sleep when diff changed"),
+            retryable=lambda _exc: False,
+        )
+    assert attempts == 1
+
+    # Timeout concurrent with leadership loss must not retry.
+    with pytest.raises(PermissionError, match="leadership lost"):
+        run_with_transient_retry(
+            lambda: (_ for _ in ()).throw(TimeoutError("phase timeout")),
+            phase="code",
+            delays_s=(5,),
+            require_leadership=lambda: (_ for _ in ()).throw(
+                PermissionError("leadership lost")
+            ),
+            check_budget=lambda: None,
+            sleep=lambda _delay: pytest.fail("must not sleep after lock loss"),
+        )
+
+
+def test_publish_reconcile_before_retry_avoids_duplicate_push_and_pr() -> None:
+    from agent_workflow.domain.states import WorkflowStatus
+    from agent_workflow.workers.trusted_git.application.contracts import (
+        Change,
+        PublicationReceipt,
+        PublicationSelection,
+        PublishContext,
+        PublishRequest,
+    )
+    from agent_workflow.workers.trusted_git.application.publish import PublishUseCase
+
+    base_sha = "1" * 40
+    remote_sha = "2" * 40
+
+    class _FakeWorkspace:
+        def __init__(self, *, remote: str | None, matches: bool) -> None:
+            self._remote = remote
+            self._matches = matches
+            self.committed = False
+            self.pushed = False
+
+        def collect(self, input_sha, paths):
+            return (Change("src/a.py", b"x = 1\n", "100644"),)
+
+        def stage(self, entries):
+            self.staged = entries
+
+        def commit(self, task_id):
+            self.committed = True
+            return "3" * 40
+
+        def push(self, branch):
+            self.pushed = True
+
+        def remote_head(self, branch):
+            return self._remote
+
+        def matches_staged_tree(self, sha):
+            return self._matches and sha == self._remote
+
+    class _FakeClient:
+        def __init__(self, selection: PublicationSelection | None) -> None:
+            self._selection = selection
+            self.published: list[tuple] = []
+
+        def select(self, branch):
+            return self._selection
+
+        def publish(self, selected, branch, title, body):
+            self.published.append((selected, branch, title))
+            return PublicationReceipt(
+                number=selected.number if selected else 99,
+                url="https://github.com/builacviet/agent-workflow/pull/99",
+            )
+
+    context = PublishContext(
+        task_id="SH-OPT-3",
+        repository="builacviet/agent-workflow",
+        branch="task/SH-OPT-3",
+        base_sha=base_sha,
+        context_paths=("src/a.py",),
+        title="SH-OPT-3",
+        status=WorkflowStatus.IN_PROGRESS,
+        completed_review_rounds=0,
+        current_head_sha=None,
+    )
+    request = PublishRequest(
+        context=context,
+        input_sha=base_sha,
+        write_paths=("src/a.py", ".handoff/SH-OPT-3.md"),
+        handoff_path=".handoff/SH-OPT-3.md",
+        test_summary="pytest ok",
+    )
+
+    # Case A: remote already pushed matching tree & PR exists -> no commit/push, updates existing PR
+    ws_existing = _FakeWorkspace(remote=remote_sha, matches=True)
+    client_existing = _FakeClient(PublicationSelection(number=42))
+    verified: list[str] = []
+    use_case = PublishUseCase(
+        workspace=ws_existing,
+        client=client_existing,
+        writable=lambda path, paths: True,
+        verify=lambda repo, branch, base, head: verified.append(head),
+    )
+    result = use_case.execute(request)
+    assert result.head_sha == remote_sha
+    assert not ws_existing.committed
+    assert not ws_existing.pushed
+    assert verified == [remote_sha]
+    assert client_existing.published[0][0] == PublicationSelection(number=42)
+
+    # Case B: remote already pushed matching tree & PR missing -> no commit/push, creates 1 PR
+    ws_no_pr = _FakeWorkspace(remote=remote_sha, matches=True)
+    client_no_pr = _FakeClient(None)
+    result_no_pr = PublishUseCase(
+        workspace=ws_no_pr,
+        client=client_no_pr,
+        writable=lambda path, paths: True,
+        verify=lambda repo, branch, base, head: None,
+    ).execute(request)
+    assert result_no_pr.head_sha == remote_sha
+    assert not ws_no_pr.committed
+    assert not ws_no_pr.pushed
+    assert client_no_pr.published[0][0] is None
+
+    # Case C: remote moved to a different tree -> fail closed
+    ws_diverged = _FakeWorkspace(remote=remote_sha, matches=False)
+    with pytest.raises(RuntimeContractError, match="remote branch diverged"):
+        PublishUseCase(
+            workspace=ws_diverged,
+            client=_FakeClient(None),
+            writable=lambda path, paths: True,
+            verify=lambda repo, branch, base, head: None,
+        ).execute(request)
