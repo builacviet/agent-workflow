@@ -18,6 +18,9 @@ from agent_workflow.contracts.agent_runtime import (
     AgentSpec,
     decode_response,
 )
+from agent_workflow.infrastructure.runtime.failure_diagnostics import (
+    sanitize_stderr_tail,
+)
 
 PLUGIN_RUNTIME_ENV = "WFC_PLUGIN_RUNTIME"
 PLUGIN_MODEL_ENV = "WFC_PLUGIN_MODEL"
@@ -124,7 +127,7 @@ def validate_worker_receipt(
         suffix = f": {detail} ({meta})" if detail else f" ({meta})"
         err = RuntimeContractError(f"invalid {runtime_label} receipt{suffix}")
         if isinstance(output, bytes) and output:
-            excerpt = " ".join(output.decode("utf-8", errors="replace").split())[:500]
+            excerpt = sanitize_stderr_tail(output, max_length=500)
             setattr(err, "container_output_excerpt", excerpt)
         raise err from None
     return WorkerResult(request, receipt.declared_runtime_version)
