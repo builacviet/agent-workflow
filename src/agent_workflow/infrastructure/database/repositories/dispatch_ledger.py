@@ -222,7 +222,10 @@ class PostgresDispatchLedger:
                 if task.repository != REPOSITORY:
                     continue
                 if task.base_sha is None:
-                    if task.status != WorkflowStatus.READY.value or resolved_base_sha is None:
+                    if (
+                        task.status != WorkflowStatus.READY.value
+                        or resolved_base_sha is None
+                    ):
                         raise RuntimeAdmissionError(
                             "READY task requires resolved base_sha at dispatch claim"
                         )
