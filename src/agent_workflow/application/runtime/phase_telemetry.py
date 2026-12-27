@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent_workflow.contracts.exceptions import RuntimeExecutionError
+from agent_workflow.application.exceptions import RuntimeExecutionError
 
 _SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", ".venv", ".runtime"})
 _MAX_DIFF_FILE_BYTES = 262_144
