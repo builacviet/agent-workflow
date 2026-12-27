@@ -645,6 +645,29 @@ class DockerRuntime:
                 exc=exc,
             )
             raise
+        if mode == "code" and not output.strip():
+            # Capture container logs before removal so empty-receipt exits leave evidence.
+            log_tail = ""
+            try:
+                log_bytes = sandbox.docker_command(
+                    ["docker", "container", "logs", "--tail", "200", name]
+                )
+                log_tail = log_bytes.decode("utf-8", errors="replace").strip()
+            except Exception:
+                log_tail = "(container logs unavailable)"
+            empty_exc = RuntimeContractError(
+                f"empty {stage_runtime} worker receipt (raw_bytes={len(output)})"
+            )
+            setattr(empty_exc, "container_returncode", 0)
+            setattr(empty_exc, "container_stderr_tail", log_tail[-2000:])
+            setattr(empty_exc, "container_output_excerpt", log_tail[-500:])
+            self._record_stage_failure(
+                claim=claim,
+                phase=mode,
+                runtime=stage_runtime,
+                started=started,
+                exc=empty_exc,
+            )
         _assert_daemon(daemon_id)
         observed = (
             sandbox.docker_command(

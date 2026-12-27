@@ -96,7 +96,8 @@ def validate_worker_receipt(
             raise ValueError(f"non-bytes output (type={type(output).__name__})")
         if len(output) > max_bytes:
             raise ValueError(f"invalid receipt size ({len(output)}>{max_bytes})")
-        stripped = _strip_telemetry_lines(output.decode("utf-8"))
+        decoded = output.decode("utf-8")
+        stripped = _strip_telemetry_lines(decoded)
         receipt = decode_response(stripped)
         expected_spec = AgentSpec(
             request.spec.runtime,
@@ -117,6 +118,13 @@ def validate_worker_receipt(
             raise ValueError(f"receipt differs from admission ({','.join(mismatches)})")
     except (ValueError, TypeError, RecursionError) as exc:
         detail = " ".join(str(exc).split())[:160]
-        suffix = f": {detail}" if detail else ""
-        raise RuntimeContractError(f"invalid {runtime_label} receipt{suffix}") from None
+        raw_len = len(output) if isinstance(output, bytes) else -1
+        stripped_len = len(stripped) if "stripped" in locals() else -1
+        meta = f"raw_bytes={raw_len} stripped_chars={stripped_len}"
+        suffix = f": {detail} ({meta})" if detail else f" ({meta})"
+        err = RuntimeContractError(f"invalid {runtime_label} receipt{suffix}")
+        if isinstance(output, bytes) and output:
+            excerpt = " ".join(output.decode("utf-8", errors="replace").split())[:500]
+            setattr(err, "container_output_excerpt", excerpt)
+        raise err from None
     return WorkerResult(request, receipt.declared_runtime_version)
