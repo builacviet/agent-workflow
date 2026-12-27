@@ -368,6 +368,14 @@ def _clear_cache(cache_repo: Path, meta_path: Path) -> None:
         shutil.rmtree(cache_repo)
 
 
+def _reset_workspace_dir(path: Path) -> None:
+    """Safely remove a leftover non-symlink directory before retry mkdir()."""
+    if path.is_symlink():
+        raise RuntimeAdmissionError("symlink workspace path not allowed")
+    if path.exists():
+        shutil.rmtree(path)
+
+
 class GitWorkspace:
     def __init__(
         self, app: GitHubApp, root: Path, cache_dir: Path | None = None
@@ -464,6 +472,9 @@ class GitWorkspace:
         self.last_timings = {}
         self.last_cache_hit = False
         repo = self._root / "repo"
+        source = self._root / "source"
+        _reset_workspace_dir(repo)
+        _reset_workspace_dir(source)
         cache_dir = self._resolve_cache_dir()
         if cache_dir is not None:
             self._prepare_with_cache(cache_dir, context, input_sha, repo)
@@ -495,7 +506,6 @@ class GitWorkspace:
             _record_ms(self.last_timings, "checkout_ms", t_checkout)
 
         t_snapshot = time.monotonic()
-        source = self._root / "source"
         source.mkdir(mode=0o777)
         source.chmod(0o777)
         snapshot(repo, input_sha, source)
@@ -518,6 +528,7 @@ class GitWorkspace:
         self.last_timings = {}
         t_baseline = time.monotonic()
         baseline_dir = self._root / "baseline"
+        _reset_workspace_dir(baseline_dir)
         baseline_dir.mkdir()
         baseline = snapshot(self._root / "repo", input_sha, baseline_dir)
         _record_ms(self.last_timings, "baseline_snapshot_ms", t_baseline)
@@ -557,6 +568,12 @@ class GitWorkspace:
     def commit(self, task_id: str) -> str:
         t_commit = time.monotonic()
         repo = self._root / "repo"
+        staged_tree = git(repo, "write-tree").decode().strip()
+        head_tree = git(repo, "rev-parse", "HEAD^{tree}").decode().strip()
+        if staged_tree == head_tree and not git(repo, "status", "--porcelain").strip():
+            sha = git(repo, "rev-parse", "HEAD").decode().strip()
+            _record_ms(self.last_timings, "commit_ms", t_commit)
+            return sha
         git(
             repo,
             "-c",

@@ -619,20 +619,20 @@ class AgentExecutionService:
             engine.require_leadership()
             stage, envelope = workspace.prepare_stage(claim, context)
             prepare_input = json.dumps(envelope)
-            with (
-                _track_phase_telemetry(
-                    claim=claim,
-                    phase="prepare",
-                    round_num=review_round,
-                    request=request,
-                ),
-                _phase(engine, dispatch_id),
+            with _track_phase_telemetry(
+                claim=claim,
+                phase="prepare",
+                round_num=review_round,
+                request=request,
             ):
+
+                def _run_prepare_attempt():
+                    with _phase(engine, dispatch_id):
+                        return engine.run_stage(claim, stage, "prepare", prepare_input)
+
                 try:
                     prepare_output = run_with_transient_retry(
-                        lambda: engine.run_stage(
-                            claim, stage, "prepare", prepare_input
-                        ),
+                        _run_prepare_attempt,
                         phase="prepare",
                         delays_s=(5, 15),
                         require_leadership=engine.require_leadership,
@@ -713,31 +713,30 @@ class AgentExecutionService:
                 phase_name = "code"
                 engine.require_leadership()
                 engine.assert_engine(dispatch_id)
-                with (
-                    _track_phase_telemetry(
-                        claim=claim,
-                        phase="code",
-                        round_num=review_round,
-                        request=request,
-                        prompt_chars=len(current_prompt),
-                        bundle_chars=bundle_chars,
-                    ) as code_metrics,
-                    _phase(engine, dispatch_id),
-                ):
+                engine.require_leadership()
+                with _track_phase_telemetry(
+                    claim=claim,
+                    phase="code",
+                    round_num=review_round,
+                    request=request,
+                    prompt_chars=len(current_prompt),
+                    bundle_chars=bundle_chars,
+                ) as code_metrics:
                     before_digest = workspace.source_digest(source)
                     before_snapshot = snapshot_workspace_files(source)
                     if initial_snapshot is None:
                         initial_snapshot = before_snapshot
 
                     def run_code_attempt():
-                        output, observed_image_id = engine.run_code(
-                            claim,
-                            source,
-                            plan,
-                            request,
-                            current_prompt,
-                            approved_image_id,
-                        )
+                        with _phase(engine, dispatch_id):
+                            output, observed_image_id = engine.run_code(
+                                claim,
+                                source,
+                                plan,
+                                request,
+                                current_prompt,
+                                approved_image_id,
+                            )
                         runtime_result = self._registry.result(
                             request, output, observed_image_id=observed_image_id
                         )
@@ -913,22 +912,22 @@ class AgentExecutionService:
             envelope["test_summary"] = test_summary
             phase_name = "publish"
             publish_input = json.dumps(envelope)
-            with (
-                _track_phase_telemetry(
-                    claim=claim,
-                    phase="publish",
-                    round_num=review_round,
-                    request=request,
-                    diff_chars=last_diff_chars,
-                    files_changed_count=last_files_changed_count,
-                ),
-                _phase(engine, dispatch_id),
+            with _track_phase_telemetry(
+                claim=claim,
+                phase="publish",
+                round_num=review_round,
+                request=request,
+                diff_chars=last_diff_chars,
+                files_changed_count=last_files_changed_count,
             ):
+
+                def _run_publish_attempt():
+                    with _phase(engine, dispatch_id):
+                        return engine.run_stage(claim, stage, "publish", publish_input)
+
                 try:
                     publish_output = run_with_transient_retry(
-                        lambda: engine.run_stage(
-                            claim, stage, "publish", publish_input
-                        ),
+                        _run_publish_attempt,
                         phase="publish",
                         delays_s=(5, 15),
                         require_leadership=engine.require_leadership,

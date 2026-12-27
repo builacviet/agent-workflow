@@ -302,3 +302,97 @@ def test_publish_reconcile_before_retry_avoids_duplicate_push_and_pr() -> None:
             writable=lambda path, paths: True,
             verify=_verify_after_prior_push,
         ).execute(request)
+
+
+def test_business_rule_error_takes_precedence_over_codex_receipt_substring() -> None:
+    err = BusinessRuleError("invalid Codex receipt: Expecting value")
+    assert not is_transient_infra_error(err)
+
+
+def test_phase_cleanup_runs_between_retry_attempts() -> None:
+    from agent_workflow.application.runtime.services.agent_execution import _phase
+
+    events: list[str] = []
+
+    class _FakeEngine:
+        def require_leadership(self) -> None:
+            pass
+
+        def assert_engine(self, dispatch_id: str) -> None:
+            pass
+
+        def stop(self, dispatch_id: str) -> None:
+            events.append(f"stop:{dispatch_id}")
+
+    engine = _FakeEngine()
+    attempts = 0
+
+    def run_attempt() -> str:
+        nonlocal attempts
+        with _phase(engine, "disp-1"):
+            attempts += 1
+            events.append(f"attempt:{attempts}")
+            if attempts == 1:
+                raise ConnectionError("docker blip")
+            return "ok"
+
+    result = run_with_transient_retry(
+        run_attempt,
+        phase="publish",
+        delays_s=(5, 15),
+        require_leadership=lambda: None,
+        check_budget=lambda: None,
+        sleep=lambda delay: events.append(f"sleep:{delay}"),
+    )
+    assert result == "ok"
+    assert events == [
+        "attempt:1",
+        "stop:disp-1",
+        "sleep:5.0",
+        "attempt:2",
+        "stop:disp-1",
+    ]
+
+
+def test_real_git_workspace_collect_stage_commit_is_idempotent_across_retries(
+    tmp_path,
+) -> None:
+    from agent_workflow.workers.trusted_git.infrastructure.repository import (
+        GitWorkspace,
+        git,
+    )
+
+    repo = tmp_path / "repo"
+    source = tmp_path / "source"
+    repo.mkdir()
+    source.mkdir()
+    git(repo, "init")
+    git(repo, "config", "user.name", "Bot")
+    git(repo, "config", "user.email", "bot@example.com")
+    (repo / "a.py").write_bytes(b"X = 1\n")
+    git(repo, "add", "a.py")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-m", "init")
+    base_sha = git(repo, "rev-parse", "HEAD").decode().strip()
+
+    # Worker modifies a.py in source
+    (source / "a.py").write_bytes(b"X = 2\n")
+
+    class _FakeApp:
+        def identity(self):
+            return ("Bot", "bot@example.com")
+
+    ws = GitWorkspace(_FakeApp(), tmp_path)
+
+    # Attempt 1: collect -> stage -> commit
+    entries1 = ws.collect(base_sha, ("a.py",))
+    ws.stage(entries1)
+    sha1 = ws.commit("SH-OPT-3")
+
+    # Attempt 2 on same workspace (simulating retry after transient push/PR error):
+    # collect() must cleanly reset baseline/, and commit() must return the same HEAD SHA
+    entries2 = ws.collect(base_sha, ("a.py",))
+    ws.stage(entries2)
+    sha2 = ws.commit("SH-OPT-3")
+
+    assert sha1 == sha2
+    assert len(sha1) == 40

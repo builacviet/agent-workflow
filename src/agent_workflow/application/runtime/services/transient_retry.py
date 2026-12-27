@@ -20,9 +20,11 @@ _logger = logging.getLogger(__name__)
 
 def is_transient_infra_error(exc: BaseException) -> bool:
     """Return true only for the narrow, explicitly supported transient whitelist."""
+    if isinstance(exc, BusinessRuleError):
+        return False
     if "invalid codex receipt: expecting value" in str(exc).lower():
         return True
-    if isinstance(exc, (BusinessRuleError, RuntimeContractError)):
+    if isinstance(exc, RuntimeContractError):
         return False
     if isinstance(exc, (TimeoutError, ConnectionError)):
         return True
