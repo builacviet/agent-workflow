@@ -786,8 +786,10 @@ def test_queued_dependency_promotion_migration_matches_model_and_factory():
     assert all(len(rev.revision) <= 32 for rev in graph.walk_revisions())
     assert graph.get_current_head() == EXPECTED_REVISION == "pg02n_ready_null_base_sha"
     revision = graph.get_revision("pg02j_queued_promotion")
+    status_revision = graph.get_revision("pg02m_ready_status")
     current_revision = graph.get_revision(EXPECTED_REVISION)
     assert revision is not None
+    assert status_revision is not None
     assert current_revision is not None
     assert revision.down_revision == "pg02i_pre_publish_blocked"
     constraints = {
@@ -795,10 +797,10 @@ def test_queued_dependency_promotion_migration_matches_model_and_factory():
         for constraint in Task.__table__.constraints
         if isinstance(constraint, sa.CheckConstraint) and constraint.name is not None
     }
-    assert constraints["task_status_set"] == current_revision.module._CURRENT_STATUS_SET
+    assert constraints["task_status_set"] == status_revision.module._CURRENT_STATUS_SET
     assert (
         constraints["task_branch_base_sha_when_authorized"]
-        == revision.module._CURRENT_BRANCH_BASE_SHA
+        == current_revision.module._CURRENT_CHECK
     )
     assert "QUEUED" in revision.module._CURRENT_STATUS_SET
     assert "QUEUED" not in revision.module._PREVIOUS_STATUS_SET

@@ -118,7 +118,9 @@ def test_transaction_commit_rollback_and_close():
     engine = create_engine("sqlite://")
     with engine.begin() as conn:
         conn.execute(text("CREATE TABLE alembic_version (version_num text)"))
-        conn.execute(text("INSERT INTO alembic_version VALUES ('pg02n_ready_null_base_sha')"))
+        conn.execute(
+            text("INSERT INTO alembic_version VALUES ('pg02n_ready_null_base_sha')")
+        )
         conn.execute(text("CREATE TABLE items (value integer)"))
     factory = PostgresFactory(engine)
     with factory.transaction() as conn:
