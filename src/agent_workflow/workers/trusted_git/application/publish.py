@@ -162,6 +162,11 @@ class PublishUseCase:
                 and request.input_sha == context.base_sha
             ):
                 raise RuntimeContractError("missing corrective PR")
+            t_commit = time.monotonic()
+            sha = workspace.commit(context.task_id)
+            self.last_timings["commit_ms"] = round(
+                (time.monotonic() - t_commit) * 1000, 1
+            )
             verify = self._verify
             remote_head_fn = getattr(workspace, "remote_head", None)
             matches_tree_fn = getattr(workspace, "matches_staged_tree", None)
@@ -187,27 +192,17 @@ class PublishUseCase:
 
             if reconciled_sha is not None:
                 sha = reconciled_sha
-                t_verify_post = time.monotonic()
-                verify(REPOSITORY, context.branch, context.base_sha, sha)
-                self.last_timings["verify_post_push_ms"] = round(
-                    (time.monotonic() - t_verify_post) * 1000, 1
-                )
             else:
-                t_commit = time.monotonic()
-                sha = workspace.commit(context.task_id)
-                self.last_timings["commit_ms"] = round(
-                    (time.monotonic() - t_commit) * 1000, 1
-                )
                 t_push = time.monotonic()
                 workspace.push(context.branch)
                 self.last_timings["push_ms"] = round(
                     (time.monotonic() - t_push) * 1000, 1
                 )
-                t_verify_post = time.monotonic()
-                verify(REPOSITORY, context.branch, context.base_sha, sha)
-                self.last_timings["verify_post_push_ms"] = round(
-                    (time.monotonic() - t_verify_post) * 1000, 1
-                )
+            t_verify_post = time.monotonic()
+            verify(REPOSITORY, context.branch, context.base_sha, sha)
+            self.last_timings["verify_post_push_ms"] = round(
+                (time.monotonic() - t_verify_post) * 1000, 1
+            )
             t_pr = time.monotonic()
             if client.select(context.branch) != selected:
                 raise RuntimeContractError(

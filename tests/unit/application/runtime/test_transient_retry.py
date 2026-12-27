@@ -276,12 +276,11 @@ def test_publish_reconcile_before_retry_avoids_duplicate_push_and_pr() -> None:
     )
     result = use_case.execute(request)
     assert result.head_sha == remote_sha
-    assert not ws_existing.committed
     assert not ws_existing.pushed
     assert verified == [remote_sha]
     assert client_existing.published[0][0] == PublicationSelection(number=42)
 
-    # Case B: remote already pushed matching tree & PR missing -> no commit/push, creates 1 PR
+    # Case B: remote already pushed matching tree & PR missing -> no push, creates 1 PR
     ws_no_pr = _FakeWorkspace(remote=remote_sha, matches=True)
     client_no_pr = _FakeClient(None)
     result_no_pr = PublishUseCase(
@@ -291,7 +290,6 @@ def test_publish_reconcile_before_retry_avoids_duplicate_push_and_pr() -> None:
         verify=_verify_after_prior_push,
     ).execute(request)
     assert result_no_pr.head_sha == remote_sha
-    assert not ws_no_pr.committed
     assert not ws_no_pr.pushed
     assert client_no_pr.published[0][0] is None
 
