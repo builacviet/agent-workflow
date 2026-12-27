@@ -20,7 +20,9 @@ from agent_workflow.application.task.backlog_dtos import (
     TaskSummary,
 )
 from agent_workflow.application.task.backlog_ports import ITaskBacklogRepository
-from agent_workflow.application.task.write_path_suggester import task_warnings
+from agent_workflow.application.task.write_path_suggester import (
+    auto_merge_non_protected_tests,
+)
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import (
     validate_phase_assignments_against_agents,
@@ -186,6 +188,16 @@ class CreateTaskUseCase:
                 dependencies_met=not depends_on,
             )
 
+        (
+            allowed_write_paths,
+            auto_added_test_paths,
+            missing_source_paths,
+            missing_test_paths,
+            protected_paths,
+        ) = auto_merge_non_protected_tests(
+            Path.cwd(), allowed_write_paths, context_paths
+        )
+
         with self._uow:
             validate_task_phase_assignments_against_db(
                 phase_assignments, self._agent_config_reader
@@ -276,9 +288,6 @@ class CreateTaskUseCase:
             self._repository.create(record, event_action, now)
             self._uow.commit()
 
-        missing_source_paths, missing_test_paths, protected_paths = task_warnings(
-            Path.cwd(), record.allowed_write_paths, record.context_paths
-        )
         return TaskSummary(
             task_id=record.task_id,
             title=record.title,
@@ -299,5 +308,6 @@ class CreateTaskUseCase:
             suggested_missing_paths=tuple((*missing_source_paths, *missing_test_paths)),
             suggested_missing_source_paths=missing_source_paths,
             suggested_missing_test_paths=missing_test_paths,
+            auto_added_test_paths=auto_added_test_paths,
             protected_paths_warning=protected_paths,
         )

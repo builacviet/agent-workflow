@@ -362,14 +362,12 @@ def compose_config(fixture):
 def activate_mounts(path, source):
     lines = source.splitlines(keepends=True)
     declarations = [
-        line
-        for line in lines
-        if line.startswith(("    # volumes:", "    #   -", "    #     "))
+        line for line in lines if line.startswith(("      # -", "      #   "))
     ]
-    assert len(declarations) == 7
+    assert len(declarations) == 6
     path.write_text(
         "".join(
-            line.replace("    # ", "    ", 1) if line in declarations else line
+            line.replace("      # ", "      ", 1) if line in declarations else line
             for line in lines
         ),
         encoding="utf-8",
@@ -386,7 +384,10 @@ def test_default_and_activated_compose(compose_fixture, tmp_path):
     assert "command" not in services["mcp"] or services["mcp"]["command"] is None
     assert "entrypoint" not in services["mcp"] or services["mcp"]["entrypoint"] is None
     assert "WFC_DB_PATH" not in (services["mcp"].get("environment") or {})
-    assert not services["mcp"].get("volumes")
+    default_mcp_volumes = services["mcp"].get("volumes") or []
+    assert len(default_mcp_volumes) == 1
+    assert default_mcp_volumes[0]["target"] == "/app/tests"
+    assert default_mcp_volumes[0]["read_only"] is True
     assert services["mcp"]["depends_on"]["postgres"]["condition"] == "service_healthy"
     assert (
         services["webhook"]["depends_on"]["postgres"]["condition"] == "service_healthy"
@@ -412,13 +413,14 @@ def test_default_and_activated_compose(compose_fixture, tmp_path):
     assert enabled.returncode == 0, enabled.stderr
     actual = json.loads(enabled.stdout)
     mounts = actual["services"]["mcp"]["volumes"]
-    assert len(mounts) == 1
+    assert len(mounts) == 2
     mount = next(m for m in mounts if m["target"] == "/run/secrets/wf-teamlead.pem")
     assert mount["type"] == "bind"
     assert Path(mount["source"]) == secret_dir / "wf-teamlead.pem"
     assert mount["read_only"] is True
     assert mount["bind"]["create_host_path"] is False
     actual["services"]["mcp"].pop("volumes", None)
+    baseline["services"]["mcp"].pop("volumes", None)
     webhook_mounts = actual["services"]["webhook"].pop("volumes", [])
     assert len(webhook_mounts) == 1
     assert Path(webhook_mounts[0]["source"]) == secret_dir / "controller-webhook-secret"

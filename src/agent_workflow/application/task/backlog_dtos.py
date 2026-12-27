@@ -131,4 +131,5 @@ class TaskSummary:
     suggested_missing_paths: tuple[str, ...] = ()
     suggested_missing_source_paths: tuple[str, ...] = ()
     suggested_missing_test_paths: tuple[str, ...] = ()
+    auto_added_test_paths: tuple[str, ...] = ()
     protected_paths_warning: tuple[str, ...] = ()

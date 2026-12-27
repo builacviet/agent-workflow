@@ -31,15 +31,21 @@ services:
       WFC_PUBLIC_HOST: ${NGROK_DOMAIN:-caddy-reopen-scotch.ngrok-free.dev}
     ports:
       - "127.0.0.1:18001:8000"
-    # Tech Lead GitHub App mount: Owner uncomments volumes and entry for local activation.
-    # Keep commented in Git; see docs/guides/mcp-techlead-integrations.md.
-    # volumes:
-    #   - type: bind
-    #     source: ${WFC_SECRETS_DIR:?Set WFC_SECRETS_DIR}/wf-teamlead.pem
-    #     target: /run/secrets/wf-teamlead.pem
-    #     read_only: true
-    #     bind:
-    #       create_host_path: false
+    volumes:
+      - type: bind
+        source: ./tests
+        target: /app/tests
+        read_only: true
+        bind:
+          create_host_path: false
+      # Tech Lead GitHub App mount: Owner uncomments entry for local activation.
+      # Keep commented in Git; see docs/guides/mcp-techlead-integrations.md.
+      # - type: bind
+      #   source: ${WFC_SECRETS_DIR:?Set WFC_SECRETS_DIR}/wf-teamlead.pem
+      #   target: /run/secrets/wf-teamlead.pem
+      #   read_only: true
+      #   bind:
+      #     create_host_path: false
     read_only: true
     tmpfs:
       - /tmp

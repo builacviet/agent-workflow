@@ -25,7 +25,9 @@ from agent_workflow.application.task.use_cases.create_task import (
     resolve_authorized_status,
     validate_task_phase_assignments_against_db,
 )
-from agent_workflow.application.task.write_path_suggester import task_warnings
+from agent_workflow.application.task.write_path_suggester import (
+    auto_merge_non_protected_tests,
+)
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.backlog import (
@@ -64,6 +66,36 @@ class UpdateTaskUseCase:
         if type(request.authorize) is not bool:
             raise BusinessRuleError("authorize must be a boolean")
         task_id = validate_nonblank_str(request.task_id, "task_id")
+
+        precomputed_allowed: tuple[str, ...] | None = None
+        precomputed_merge: (
+            tuple[
+                tuple[str, ...],
+                tuple[str, ...],
+                tuple[str, ...],
+                tuple[str, ...],
+                tuple[str, ...],
+            ]
+            | None
+        ) = None
+        if (
+            request.allowed_write_paths is not UNSET
+            and request.context_paths is not UNSET
+        ):
+            pre_allowed = (
+                ()
+                if request.allowed_write_paths is None
+                else validate_repo_relative_paths(
+                    request.allowed_write_paths, "allowed_write_paths"
+                )
+            )
+            pre_context = validate_repo_relative_paths(
+                request.context_paths, "context_paths"
+            )
+            precomputed_merge = auto_merge_non_protected_tests(
+                Path.cwd(), pre_allowed, pre_context
+            )
+            precomputed_allowed = precomputed_merge[0]
 
         with self._uow:
             self._repository.acquire_backlog_lock()
@@ -219,6 +251,28 @@ class UpdateTaskUseCase:
                 next_status = WorkflowStatus.DRAFT
                 event_action = "TASK_UPDATED"
 
+            if precomputed_merge is not None and precomputed_allowed is not None:
+                (
+                    allowed_write_paths,
+                    auto_added_test_paths,
+                    missing_source_paths,
+                    missing_test_paths,
+                    protected_paths,
+                ) = precomputed_merge
+            else:
+                (
+                    allowed_write_paths,
+                    auto_added_test_paths,
+                    missing_source_paths,
+                    missing_test_paths,
+                    protected_paths,
+                ) = auto_merge_non_protected_tests(
+                    Path.cwd(),
+                    allowed_write_paths,
+                    context_paths,
+                    reference_paths=existing.allowed_write_paths,
+                )
+
             now = self._clock()
             updated = TaskBacklogRecord(
                 task_id=existing.task_id,
@@ -246,12 +300,6 @@ class UpdateTaskUseCase:
             self._repository.update(updated, existing.status, event_action, now)
             self._uow.commit()
 
-        missing_source_paths, missing_test_paths, protected_paths = task_warnings(
-            Path.cwd(),
-            updated.allowed_write_paths,
-            updated.context_paths,
-            reference_paths=existing.allowed_write_paths,
-        )
         return TaskSummary(
             task_id=updated.task_id,
             title=updated.title,
@@ -272,5 +320,6 @@ class UpdateTaskUseCase:
             suggested_missing_paths=tuple((*missing_source_paths, *missing_test_paths)),
             suggested_missing_source_paths=missing_source_paths,
             suggested_missing_test_paths=missing_test_paths,
+            auto_added_test_paths=auto_added_test_paths,
             protected_paths_warning=protected_paths,
         )

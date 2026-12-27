@@ -213,6 +213,13 @@ def serialize_task_summary(summary: TaskSummary) -> dict[str, Any]:
         "dependencies_met": summary.dependencies_met,
         "allowed_write_paths": list(summary.allowed_write_paths),
         "suggested_missing_paths": list(summary.suggested_missing_paths),
+        "suggested_missing_source_paths": list(
+            getattr(summary, "suggested_missing_source_paths", ())
+        ),
+        "suggested_missing_test_paths": list(
+            getattr(summary, "suggested_missing_test_paths", ())
+        ),
+        "auto_added_test_paths": list(getattr(summary, "auto_added_test_paths", ())),
         "protected_paths_warning": list(summary.protected_paths_warning),
         "created_at": summary.created_at,
         "updated_at": summary.updated_at,
