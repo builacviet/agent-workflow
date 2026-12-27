@@ -22,3 +22,16 @@
 - `ruff check` & `ruff format --check` on all 7 modified Python files: `All checks passed!`, `7 files already formatted`.
 - `pytest -q tests/unit/test_suggest_write_paths.py tests/unit/application/task/test_create_task.py tests/unit/application/task/test_update_task.py`: verified passing.
 - Hosted `pull_request` CI runs full pytest, ruff, frontend build/typecheck, and PG16 migration + compose smoke checks.
+
+
+---
+## Round 2 Fixes (Addressing Native Review 6519586554)
+- **[BLOCKER] Prevented scope explosion & protected gate-test auto-merge:**
+  - `_targets()` only expands source directories (`src/`), skips `__init__.py` and `conftest.py` from bare filename matching, and never expands `tests/`.
+  - Tightened `_references()` reverse-import matching (`imported == module`, `imported.startswith(module + ".")`, or exact `ImportFrom` alias resolution; removed loose `imported in module` and relative `.` matching).
+  - Protected CI/security/architecture gate tests and `tests/conftest.py` in `PROTECTED_PARTS` and `_PROTECTED_TEST_TOKENS`.
+- **[MAJOR] Performance & lock-hold reduction:**
+  - Precomputed `target_names` (`set[str]`) once per `suggest()` call (`O(1)` lookup instead of `Path(target).name` inside nested loops).
+  - Precomputed `auto_merge_non_protected_tests()` before acquiring the backlog lock in `UpdateTaskUseCase` when `allowed_write_paths` & `context_paths` are supplied.
+- **[MINOR] Use-case & regression tests:**
+  - Added regression tests in `tests/unit/test_suggest_write_paths.py` for protected gate-test blocking, real-repo no-scope-explosion + speed check, and `CreateTaskUseCase` / `UpdateTaskUseCase` persistence of `auto_added_test_paths`.

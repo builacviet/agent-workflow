@@ -186,3 +186,114 @@ def test_mcp_and_web_api_serialize_split_suggester_fields() -> None:
         assert payload["suggested_missing_test_paths"] == []
         assert payload["auto_added_test_paths"] == ["tests/test_a.py"]
         assert payload["suggested_missing_paths"] == ["src/b.py"]
+
+
+def test_auto_merge_blocks_protected_gate_tests_and_conftest(tmp_path: Path) -> None:
+    (tmp_path / "src/pkg").mkdir(parents=True)
+    (tmp_path / "tests/unit").mkdir(parents=True)
+    (tmp_path / "src/pkg/core.py").write_text("X = 1\n", encoding="utf-8")
+    (tmp_path / "tests/conftest.py").write_text(
+        "from pkg.core import X\n", encoding="utf-8"
+    )
+    (tmp_path / "tests/test_architecture_policy.py").write_text(
+        "from pkg.core import X\n", encoding="utf-8"
+    )
+    (tmp_path / "tests/test_security_boundary.py").write_text(
+        "from pkg.core import X\n", encoding="utf-8"
+    )
+    (tmp_path / "tests/test_normal_core.py").write_text(
+        "from pkg.core import X\n", encoding="utf-8"
+    )
+
+    merged, auto_added, _, remaining_tests, protected = (
+        MODULE.auto_merge_non_protected_tests(
+            tmp_path, ("src/pkg", "tests/unit"), ("src/pkg/core.py",)
+        )
+    )
+
+    assert auto_added == ("tests/test_normal_core.py",)
+    assert "tests/test_normal_core.py" in merged
+    for blocked in (
+        "tests/conftest.py",
+        "tests/test_architecture_policy.py",
+        "tests/test_security_boundary.py",
+    ):
+        assert blocked not in merged
+        assert blocked in remaining_tests
+        assert blocked in protected
+
+
+def test_no_scope_explosion_on_real_repo_and_fast_runtime() -> None:
+    import time
+
+    repo_root = Path(__file__).resolve().parents[2]
+    started = time.monotonic()
+    merged, auto_added, _, _, protected = MODULE.auto_merge_non_protected_tests(
+        repo_root,
+        ("src/agent_workflow/application/task/write_path_suggester.py", "tests/unit"),
+        ("src/agent_workflow/application/task/write_path_suggester.py",),
+    )
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 10.0
+    assert len(auto_added) < 10
+    assert "tests/test_architecture_policy.py" not in merged
+    assert "tests/conftest.py" not in merged
+    assert "tests/test_prompt_instruction_injection.py" not in merged
+    assert "tests/test_trusted_git_boundary.py" not in merged
+    assert isinstance(protected, tuple)
+
+
+def test_create_and_update_use_cases_persist_auto_added_tests(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from agent_workflow.application.task.backlog_dtos import (
+        CreateTaskInput,
+        UpdateTaskInput,
+    )
+    from agent_workflow.application.task.use_cases.create_task import CreateTaskUseCase
+    from agent_workflow.application.task.use_cases.update_task import UpdateTaskUseCase
+    from tests.unit.application.task.test_create_task import (
+        FakeUoW,
+        InMemoryBacklogRepo,
+    )
+
+    (tmp_path / "src/pkg/mod").mkdir(parents=True)
+    (tmp_path / "tests/unit").mkdir(parents=True)
+    (tmp_path / "src/pkg/mod/worker.py").write_text("VAL = 1\n", encoding="utf-8")
+    (tmp_path / "tests/test_worker_root.py").write_text(
+        "from pkg.mod.worker import VAL\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    uow = FakeUoW()
+    repo = InMemoryBacklogRepo()
+    created = CreateTaskUseCase(uow, repo).execute(
+        CreateTaskInput(
+            task_id="T-AUTO",
+            title="Auto test merge",
+            description="Desc",
+            acceptance_criteria=("AC",),
+            definition_of_done="DoD",
+            repository="builacviet/agent-workflow",
+            requested_effort="medium",
+            risk_level="medium",
+            require_verified_effort=False,
+            context_paths=("src/pkg/mod/worker.py",),
+            allowed_write_paths=("src/pkg/mod", "tests/unit"),
+        )
+    )
+    assert created.auto_added_test_paths == ("tests/test_worker_root.py",)
+    assert "tests/test_worker_root.py" in created.allowed_write_paths
+    assert "tests/test_worker_root.py" in repo.tasks["T-AUTO"].allowed_write_paths
+
+    updated = UpdateTaskUseCase(uow, repo).execute(
+        UpdateTaskInput(
+            task_id="T-AUTO",
+            allowed_write_paths=("src/pkg/mod", "tests/unit"),
+            context_paths=("src/pkg/mod/worker.py",),
+        )
+    )
+    assert updated.auto_added_test_paths == ("tests/test_worker_root.py",)
+    assert "tests/test_worker_root.py" in updated.allowed_write_paths
+    assert "tests/test_worker_root.py" in repo.tasks["T-AUTO"].allowed_write_paths
