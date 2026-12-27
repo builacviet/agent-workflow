@@ -31,6 +31,7 @@ from agent_workflow.application.runtime.dtos import (
     RuntimeSpec,
     WorkerResult,
 )
+from agent_workflow.application.runtime.phase_telemetry import classify_phase_outcome
 from agent_workflow.application.runtime.ports import RuntimeAdapters
 from agent_workflow.application.runtime.services.agent_execution import (
     AgentExecutionService,
@@ -65,6 +66,34 @@ from agent_workflow.workers.agent_runtime.application.cli_usage_parser import (
 from agent_workflow.workers.agent_runtime.interfaces import cli as worker_cli
 
 SECRET_PROMPT = "SUPER_SECRET_PROMPT_CANARY ghp_SecretCanary123456"
+
+
+@pytest.mark.parametrize(
+    "stderr_tail",
+    ["outcome=timeout", "deadline"],
+)
+def test_classify_phase_outcome_ignores_timeout_words_in_failed_test_output(
+    stderr_tail: str,
+) -> None:
+    exc = RuntimeExecutionError("test command failed")
+    setattr(exc, "container_returncode", 1)
+    setattr(exc, "stderr_tail", stderr_tail)
+
+    assert classify_phase_outcome(exc) == "failed"
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        TimeoutError("dispatch deadline exceeded"),
+        subprocess.TimeoutExpired(cmd=["docker"], timeout=10),
+        RuntimeExecutionError("runtime deadline or output budget exceeded"),
+    ],
+)
+def test_classify_phase_outcome_keeps_real_runtime_timeouts(
+    exc: BaseException,
+) -> None:
+    assert classify_phase_outcome(exc) == "timeout"
 
 
 def _claim() -> DispatchClaim:
