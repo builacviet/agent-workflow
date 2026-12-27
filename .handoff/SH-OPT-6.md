@@ -5,9 +5,9 @@
 - **Route:** Manual fallback explicitly assigned by Owner.
 
 ## Summary of Changes
-1. **Container `tests/` visibility:**
-   - Added `COPY tests /app/tests` in `docker/control-plane.Dockerfile` (`base` stage used by `mcp` and `admin-api`) so `write_path_suggester` always sees `tests/` in containers.
-   - Added read-only bind mount `./tests:/app/tests:ro` to `admin-api` in `compose.admin.yaml` (left `compose.yaml` `mcp` commented `volumes:` block untouched to preserve `test_runtime_config_templates.py` invariants).
+1. **Container `tests/` visibility (runtime image stays clean):**
+   - Added read-only bind mount `./tests:/app/tests:ro` (`create_host_path: false`) to `mcp` in `compose.yaml` and `admin-api` in `compose.admin.yaml` so `write_path_suggester` always sees up-to-date `tests/` without baking tests into the Docker image.
+   - Updated `tests/test_runtime_config_templates.py` to match the `/app/tests` read-only mount alongside the commented `wf-teamlead.pem` secret mount.
 2. **Directory expansion & prefix coverage:**
    - Updated `_targets()` in `src/agent_workflow/application/task/write_path_suggester.py` to expand directory targets via `rglob("*.py")` under `root` so referencing top-level `tests/test_*.py` files are discovered.
    - Added `_is_covered_by()` so files already covered by directory prefixes (e.g. `tests/unit`) are not flagged as missing or duplicated.
