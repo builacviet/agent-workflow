@@ -284,7 +284,7 @@ def test_http_mcp_boundary_and_complete_tool_contract(monkeypatch):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = await session.list_tools()
-                    assert len(tools.tools) == 14
+                    assert len(tools.tools) == 15
                     assert {tool.name for tool in tools.tools} == {
                         "ping",
                         "get_server_info",
@@ -298,6 +298,7 @@ def test_http_mcp_boundary_and_complete_tool_contract(monkeypatch):
                         "suggest_task_paths",
                         "create_task",
                         "update_task",
+                        "get_task",
                         "list_tasks",
                         "reopen_blocked_task",
                     }

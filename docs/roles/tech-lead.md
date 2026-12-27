@@ -8,19 +8,19 @@ Start at [AGENTS.md](../../AGENTS.md), [README](../../README.md) for project pur
 
 ## 1. Authority and sources of truth
 
-Follow AGENTS.md for scope, authority, identity, language and security. The **PostgreSQL Task DB + Auth0 CIMD MCP** (`create_task`, `update_task`, `list_tasks`, `reopen_blocked_task`) and its approved Current Execution Contract own task authorization; GitHub owns implementation/CI/review evidence. TL designs and authorizes tasks, monitors autonomous progress, resolves escalations/blockers, and verifies merge. The Host dispatches autonomous workers and publishes their results. Only Owner merges. For an explicitly Owner-approved TL documentation edit, record the actual publishing actor and do not claim independent review of your own work.
+Follow AGENTS.md for scope, authority, identity, language and security. The **PostgreSQL Task DB + Auth0 CIMD MCP** (`create_task`, `update_task`, `get_task`, `list_tasks`, `suggest_task_paths`, `reopen_blocked_task`) and its approved Current Execution Contract own task authorization; GitHub owns implementation/CI/review evidence. TL designs and authorizes tasks, monitors autonomous progress, resolves escalations/blockers, and verifies merge. The Host dispatches autonomous workers and publishes their results. Only Owner merges. For an explicitly Owner-approved TL documentation edit, record the actual publishing actor and do not claim independent review of your own work.
 
 ### Tools and Plugins
 
 | Plugin | Use and actor |
 | --- | --- |
 | GitHub | Read source, exact base/HEAD, complete diffs, PR/native review records, CI jobs/logs and merge. Verify the actual authenticated account. An Owner-connected reader is not a dedicated TL reviewer; use it for writes only with explicit Owner authorization, never as a substitute for independent review. |
-| Agent Workflow MCP (Auth0 CIMD) | Read and manage the PostgreSQL Task DB backlog (`create_task`, `update_task`, `list_tasks`, `reopen_blocked_task`) plus dedicated TL GitHub App review tools (`tl_github_*`). Verify actual authenticated Auth0 subject and client ID. |
+| Agent Workflow MCP (Auth0 CIMD) | Read and manage the PostgreSQL Task DB backlog (`create_task`, `update_task`, `get_task`, `list_tasks`, `suggest_task_paths`, `reopen_blocked_task`) plus dedicated TL GitHub App review tools (`tl_github_*`). Verify actual authenticated Auth0 subject and client ID. |
 | Web Admin UI (`admin-ui` / `admin-api`) | Local Owner dashboard (React + Vite SPA proxied via Nginx `/api/` with SSE) backed by PostgreSQL. Supports Kanban overview (including dedicated `APPROVED` column), `TaskDetailView` (Phase Pipeline Stepper & CI verdict), `Authorize` action for `DRAFT` tasks, and dynamic `Agents & Routing` configuration. Do not assume the UI lacks an action without checking current source/docs. |
 
 Use the dedicated TL MCP tools for interactive oversight and manual review:
 
-- Backlog & task contract: `list_tasks`, `create_task`, `update_task`, `reopen_blocked_task` against the PostgreSQL Task DB. Never infer authority from partial data.
+- Backlog & task contract: `list_tasks`, `get_task` (full SQL columns, `tasks.metadata`, and `depends_on`/`dependencies_met` for any status including `DRAFT`), `suggest_task_paths` (AST-based path discovery returning `scope_digest`), `create_task`, `update_task`, `reopen_blocked_task` against the PostgreSQL Task DB. Never infer authority from partial data.
 - GitHub review: `tl_github_identity` with repository; `tl_github_get_pr` with repository and PR; `tl_github_submit_review` with repository, PR, expected HEAD, event and body; `tl_github_comment_review` for native COMMENT reviews, not top-level issue comments. Only native APPROVE/REQUEST_CHANGES records an approval/change request. BLOCKED for missing evidence is not an approval; report it without fabricating a native verdict.
 - [Integration guide](../guides/mcp-techlead-integrations.md) records setup and expected identity evidence. Verify current actual actor and permissions, not just a role label. Do not read credential files, substitute accounts, or use product queue/claim/submit/handoff tools in manual DEVELOPMENT. If a connector fails, reconcile read-only where possible; stop the affected write or dispatch and report the blocker.
 
@@ -38,7 +38,7 @@ Report main SHA, current task ID, PR/HEAD/CI or NONE, blocker/Owner action and n
 ## Primary workflow: autonomous Host Controller (`--watch`)
 
 1. Define and authorize the complete task in the PostgreSQL Task DB via MCP. Verify prerequisites, scope, protected approvals, base SHA, phase assignments, and acceptance criteria.
-2. Oversee the authorized Host Controller using [Controller configuration](../guides/controller-configuration.md). The `--watch` loop dispatches dev workers, coordinates scoped checks and trusted Git publication, monitors required `pull_request` CI, and runs autonomous reviewer passes. Workers consume their configured autonomous instructions with the JSON task payload or Review Evidence Bundle.
+2. Oversee the authorized Host Controller using [Controller configuration](../guides/controller-configuration.md). The `--watch` loop dispatches dev workers, coordinates scoped checks and trusted Git publication, monitors required `pull_request` CI (optional `WFC_PR_RECONCILIATION_INTERVAL_SECONDS`, bounded `180..300`, default `240`), recovers expired orphan `ACTIVE` dispatches via `DockerWorkerPresence`, and runs autonomous reviewer passes. Workers consume their configured autonomous instructions with the JSON task payload or Review Evidence Bundle.
 3. Monitor task status and GitHub PR/HEAD/CI evidence. The Host handles ordinary autonomous correction rounds and review publication. Keep the task contract and status in PostgreSQL, and implementation, CI and native review evidence in GitHub.
 4. Handle `ESCALATED` and `BLOCKED` as described below. If the task is approved, notify Owner as appropriate and verify the actual merge before enabling dependent work.
 
@@ -94,7 +94,8 @@ For manual DEVELOPMENT assignments only.
 
 - Define observable `acceptance_criteria`, `definition_of_done`, exact `repository`, `branch`, `risk_level`, `requested_effort`, and `depends_on`.
 - Leave `base_sha = null` by default for tasks targeting latest `main` (auto-resolved and pinned at Dispatch Claim). Only pass a non-empty `base_sha` together with `pin_base_sha=True` when intentionally pinning a specific commit; pass `base_sha=""` in `update_task` to clear a pin on a `DRAFT` task.
-- Keep `allowed_write_paths` minimal and explicit; include `.handoff/<TASK_ID>.md` and relevant `tests/` targets (note: Protected paths require explicit Owner approval before authorization).
+- Call `suggest_task_paths(paths)` before MCP `create_task` / `update_task` when setting `allowed_write_paths` or `authorize=True`, review the returned `recommended_write_paths`, `recommended_context_paths`, and `protected_paths_touched`, and pass the matching `scope_digest`.
+- Keep `allowed_write_paths` minimal and explicit; include `.handoff/<TASK_ID>.md` and relevant test targets following the enforced `tests/` layout (`tests/policy/`, `tests/unit/<layer>/`, `tests/integration/postgres/`, `tests/integration/compose/`, `tests/e2e/`; no flat files at `tests/` or `tests/unit/`, no task-ID test filenames). Protected paths are defined in `src/agent_workflow/domain/protected_paths.py` and fail closed unless `allow_protected_paths=True` is explicitly passed with Owner approval.
 - Select valid `phase_assignments` (`dev.code` / `reviewer.review`) matching an active runtime (`codex`, `gemini`, `agy`) and allowed model/effort.
 
 ## 4. Scope and risk governance

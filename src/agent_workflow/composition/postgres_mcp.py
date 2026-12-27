@@ -26,6 +26,7 @@ from agent_workflow.application.task.use_cases.create_task import CreateTaskUseC
 from agent_workflow.application.task.use_cases.get_coder_assignment import (
     GetCoderAssignmentUseCase,
 )
+from agent_workflow.application.task.use_cases.get_task import GetTaskUseCase
 from agent_workflow.application.task.use_cases.list_tasks import ListTasksUseCase
 from agent_workflow.application.task.use_cases.reopen_blocked_task import (
     ReopenBlockedTaskUseCase,
@@ -165,6 +166,17 @@ def postgres_mcp_task_backlog_reads(
         factory.get_scoped_session() as session,
     ):
         yield ListTasksUseCase(PostgresTaskBacklogReader(session))
+
+
+@contextmanager
+def postgres_mcp_task_backlog_get(
+    app_config: AppConfig,
+) -> Iterator[GetTaskUseCase]:
+    with (
+        PostgresFactory.open(app_config) as factory,
+        factory.get_scoped_session() as session,
+    ):
+        yield GetTaskUseCase(PostgresTaskBacklogReader(session))
 
 
 @contextmanager

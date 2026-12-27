@@ -39,3 +39,34 @@ Use the task-approved isolated worktree and environment. Python extras are `mcp`
 Canonical entrypoints: `agent_workflow.interfaces.cli.admin`, `agent_workflow.interfaces.cli.controller`, `agent_workflow.interfaces.mcp.server`, and `agent_workflow.interfaces.webhook.server`. Admin operations require approved disposable PostgreSQL and separately applied migrations; no implicit schema creation or SQLite fallback. Do not run seed/reset or activate services, public tunnels, shared databases or real external effects without applicable Owner authorization. Root Compose defines the PostgreSQL 16, MCP and webhook stack; its existence is not evidence of verified production deployment. See the architecture and runtime guides for current boundaries.
 
 Historical POC, migration and completed task evidence remains in Git history; synthetic TASK-001 references are fixtures, not live tasks. The README describes the project, not execution permission or current task status.
+
+## Setup, Docker Build & Redeploy
+
+Quick-reference commands for the local Owner environment (run from the repo root after ensuring `.runtime/*.env` and required secrets are configured; see the guides above for details).
+
+```powershell
+# 1. Start full control-plane + Web Admin stack (postgres, mcp, webhook, router, admin-api, admin-ui)
+docker compose -f compose.yaml -f compose.admin.yaml --profile admin up -d --build
+
+# 2. Redeploy only MCP + Admin API after merging backend/MCP changes
+docker compose -f compose.yaml -f compose.admin.yaml --profile admin up -d --build --no-deps mcp admin-api
+
+# 3. Redeploy only Web Admin UI after frontend/ changes
+docker compose -f compose.yaml -f compose.admin.yaml --profile admin up -d --build --no-deps admin-ui
+
+# 4. Redeploy only GitHub webhook receiver after webhook changes
+docker compose -f compose.yaml up -d --build --no-deps webhook
+
+# 5. Rebuild trusted Git worker image after src/agent_workflow/workers/trusted_git/ changes
+docker build -f docker/trusted-git.Dockerfile -t agent-workflow-trusted-git:latest .
+
+# 6. Apply Alembic migrations (requires PG_RUNTIME_DSN / configured Postgres)
+python -m alembic -c alembic.ini upgrade head
+
+# 7. Run architecture & test-layout policy gates locally
+python -m pytest -q tests/policy
+```
+
+Notes:
+- Keep `wf-teamlead.pem` bind mount configured for `mcp` if `tl_github_*` review tools are needed (see [Tech Lead integrations](docs/guides/mcp-techlead-integrations.md)).
+- The Host Controller (`--watch`) runs directly from the local checkout, so `git pull` picks up Controller changes without rebuilding Docker images.

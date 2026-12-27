@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agent_workflow.application.exceptions import CorruptedPersistenceDataError
-from agent_workflow.application.task.backlog_dtos import TaskSummary
+from agent_workflow.application.task.backlog_dtos import TaskDetails, TaskSummary
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.backlog import (
@@ -45,6 +45,54 @@ def _parse_summary_metadata(
     except (KeyError, TypeError, ValueError, RecursionError, BusinessRuleError):
         raise CorruptedPersistenceDataError("invalid persisted task metadata") from None
     return title, risk_level, tuple(allowed_write_paths), phase_assignments
+
+
+def _parse_details_metadata(metadata_text: str) -> dict[str, object]:
+    try:
+        metadata = json.loads(metadata_text)
+        if not isinstance(metadata, dict):
+            raise TypeError
+        title = metadata["title"]
+        description = metadata.get("description", "")
+        acceptance_criteria = metadata.get("acceptance_criteria", [])
+        definition_of_done = metadata.get("definition_of_done", "")
+        risk_level = metadata.get("risk_level", "")
+        require_verified_effort = metadata.get("require_verified_effort", False)
+        context_paths = metadata.get("context_paths", [])
+        allowed_write_paths = metadata.get("allowed_write_paths", [])
+        raw_phase_assignments = metadata.get("phase_assignments", {})
+        synthetic = metadata.get("synthetic", False)
+        if (
+            not isinstance(title, str)
+            or not isinstance(description, str)
+            or not isinstance(acceptance_criteria, list)
+            or not all(isinstance(item, str) for item in acceptance_criteria)
+            or not isinstance(definition_of_done, str)
+            or not isinstance(risk_level, str)
+            or type(require_verified_effort) is not bool
+            or not isinstance(context_paths, list)
+            or not all(isinstance(path, str) for path in context_paths)
+            or not isinstance(allowed_write_paths, list)
+            or not all(isinstance(path, str) for path in allowed_write_paths)
+            or not isinstance(raw_phase_assignments, dict)
+            or type(synthetic) is not bool
+        ):
+            raise TypeError
+        phase_assignments = validate_phase_assignments(raw_phase_assignments)
+    except (KeyError, TypeError, ValueError, RecursionError, BusinessRuleError):
+        raise CorruptedPersistenceDataError("invalid persisted task metadata") from None
+    return {
+        "title": title,
+        "description": description,
+        "acceptance_criteria": tuple(acceptance_criteria),
+        "definition_of_done": definition_of_done,
+        "risk_level": risk_level,
+        "require_verified_effort": require_verified_effort,
+        "context_paths": tuple(context_paths),
+        "allowed_write_paths": tuple(allowed_write_paths),
+        "phase_assignments": phase_assignments,
+        "synthetic": synthetic,
+    }
 
 
 class PostgresTaskBacklogReader:
@@ -126,3 +174,54 @@ class PostgresTaskBacklogReader:
                 )
             )
         return tuple(summaries)
+
+    def get_task(self, task_id: str) -> TaskDetails | None:
+        row = self._session.get(Task, task_id)
+        if row is None:
+            return None
+        parsed = _parse_details_metadata(row.metadata_text)
+        dep_ids = tuple(
+            self._session.scalars(
+                select(TaskDependency.depends_on_task_id)
+                .where(TaskDependency.task_id == row.task_id)
+                .order_by(TaskDependency.depends_on_task_id.asc())
+            )
+        )
+        dependencies_met = True
+        if dep_ids:
+            status_rows = self._session.execute(
+                select(Task.task_id, Task.status).where(Task.task_id.in_(dep_ids))
+            ).all()
+            dep_statuses = {
+                dep_id: WorkflowStatus(dep_status) for dep_id, dep_status in status_rows
+            }
+            dependencies_met = all(
+                dep_statuses.get(dep_id) == WorkflowStatus.MERGED for dep_id in dep_ids
+            )
+        return TaskDetails(
+            task_id=row.task_id,
+            status=WorkflowStatus(row.status),
+            current_head_sha=row.current_head_sha,
+            priority=row.priority,
+            parent_task_id=row.parent_task_id,
+            max_review_rounds=row.max_review_rounds,
+            completed_review_rounds=row.completed_review_rounds,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+            title=parsed["title"],
+            description=parsed["description"],
+            acceptance_criteria=parsed["acceptance_criteria"],
+            definition_of_done=parsed["definition_of_done"],
+            repository=row.repository,
+            branch=row.branch,
+            base_sha=row.base_sha,
+            requested_effort=row.requested_effort,
+            risk_level=parsed["risk_level"],
+            require_verified_effort=parsed["require_verified_effort"],
+            context_paths=parsed["context_paths"],
+            allowed_write_paths=parsed["allowed_write_paths"],
+            synthetic=parsed["synthetic"],
+            depends_on=dep_ids,
+            dependencies_met=dependencies_met,
+            phase_assignments=parsed["phase_assignments"],
+        )

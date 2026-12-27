@@ -10,6 +10,7 @@ from typing import Protocol
 
 from agent_workflow.application.task.backlog_dtos import (
     TaskBacklogRecord,
+    TaskDetails,
     TaskSummary,
 )
 from agent_workflow.domain.states import WorkflowStatus
@@ -54,6 +55,8 @@ class ITaskBacklogReader(Protocol):
         status: WorkflowStatus | None = None,
         parent_task_id: str | None = None,
     ) -> tuple[TaskSummary, ...]: ...
+
+    def get_task(self, task_id: str) -> TaskDetails | None: ...
 
 
 class ITaskReopenRepository(Protocol):

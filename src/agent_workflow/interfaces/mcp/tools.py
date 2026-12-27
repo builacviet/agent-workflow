@@ -25,9 +25,11 @@ from agent_workflow.application.task.backlog_dtos import (
     CreateTaskInput,
     ListTasksInput,
     ReopenBlockedTaskInput,
+    TaskDetails,
     TaskSummary,
     UpdateTaskInput,
 )
+from agent_workflow.application.task.use_cases.get_task import GetTaskUseCase
 from agent_workflow.application.task.write_path_suggester import (
     compute_scope_digest,
 )
@@ -129,6 +131,44 @@ def _task_summary_response(summary: TaskSummary) -> dict:
         },
         "created_at": summary.created_at,
         "updated_at": summary.updated_at,
+    }
+
+
+def _task_details_response(details: TaskDetails) -> dict:
+    return {
+        "task_id": details.task_id,
+        "status": details.status.value,
+        "current_head_sha": details.current_head_sha,
+        "priority": details.priority,
+        "parent_task_id": details.parent_task_id,
+        "max_review_rounds": details.max_review_rounds,
+        "completed_review_rounds": details.completed_review_rounds,
+        "created_at": details.created_at,
+        "updated_at": details.updated_at,
+        "title": details.title,
+        "description": details.description,
+        "acceptance_criteria": list(details.acceptance_criteria),
+        "definition_of_done": details.definition_of_done,
+        "repository": details.repository,
+        "branch": details.branch,
+        "base_sha": details.base_sha,
+        "requested_effort": details.requested_effort,
+        "risk_level": details.risk_level,
+        "require_verified_effort": details.require_verified_effort,
+        "context_paths": list(details.context_paths),
+        "allowed_write_paths": list(details.allowed_write_paths),
+        "phase_assignments": {
+            key: {
+                "agent": value.agent,
+                "provider": value.provider,
+                "model": value.model,
+                "effort": value.effort,
+            }
+            for key, value in details.phase_assignments.items()
+        },
+        "synthetic": details.synthetic,
+        "depends_on": list(details.depends_on),
+        "dependencies_met": details.dependencies_met,
     }
 
 
@@ -445,6 +485,18 @@ def register_tools(
         )
         with task_backlog_writes_provider() as (_, update_uc):
             return _task_summary_response(update_uc.execute(request))
+
+    @mcp.tool()
+    def get_task(task_id: str, ctx: Context) -> dict:
+        """Authenticated read only: return complete task details for any status including DRAFT."""
+        authorize_context(ctx)
+        if task_backlog_reads_provider is None:
+            raise RuntimeError("task backlog reads provider is not configured")
+        with task_backlog_reads_provider() as list_uc:
+            reader = getattr(list_uc, "_reader", None)
+            if reader is None:
+                raise RuntimeError("task backlog reader is not configured")
+            return _task_details_response(GetTaskUseCase(reader).execute(task_id))
 
     @mcp.tool()
     def list_tasks(
