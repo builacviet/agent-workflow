@@ -47,7 +47,7 @@ class Task(Base):
         ),
         CheckConstraint("parent_task_id <> task_id", name="task_parent_not_self"),
         CheckConstraint(
-            "status = 'DRAFT' OR (status = 'QUEUED' AND branch IS NOT NULL) OR (branch IS NOT NULL AND base_sha IS NOT NULL)",
+            "status = 'DRAFT' OR (status IN ('QUEUED','READY') AND branch IS NOT NULL) OR (branch IS NOT NULL AND base_sha IS NOT NULL)",
             name="task_branch_base_sha_when_authorized",
         ),
     )

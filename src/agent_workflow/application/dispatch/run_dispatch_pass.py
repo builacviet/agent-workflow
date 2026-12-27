@@ -17,6 +17,7 @@ from agent_workflow.application.dispatch.eligibility import (
 from agent_workflow.application.dispatch.ports import (
     BlockedDispatchSummary,
     DispatchClaim,
+    IBaseShaResolver,
     ICoderAssignmentReader,
     IDispatchLeadership,
     IDispatchRepository,
@@ -37,6 +38,7 @@ from agent_workflow.application.task.use_cases.get_coder_assignment import (
 )
 from agent_workflow.budget import dispatch_budget
 from agent_workflow.domain.states import DispatchStatus
+from agent_workflow.domain.task.authorization import REPOSITORY
 from agent_workflow.observability.redaction import sanitize_log_text
 
 if TYPE_CHECKING:
@@ -167,12 +169,14 @@ class RunDispatchPassUseCase:
         agent_execution: AgentExecutionService,
         *,
         owner_notifier: IOwnerNotifier | None = None,
+        base_sha_resolver: IBaseShaResolver | None = None,
     ) -> None:
         self._leadership = leadership
         self._dispatch = dispatch
         self._assignment = assignment
         self._agent_execution = agent_execution
         self._owner_notifier = owner_notifier
+        self._base_sha_resolver = base_sha_resolver
 
     def execute(self, task_ids: set[str] | None, timeout: int = 1800) -> bool:
         """Attempt one claim and give the Worker a guard for its own effects."""
@@ -187,9 +191,31 @@ class RunDispatchPassUseCase:
         try:
             if not leadership.try_acquire():
                 return False
-            claim = _fenced(
-                guard, self._dispatch.claim, task_ids, timeout, track_pre_launch=True
-            )
+            resolved_base_sha: str | None = None
+            needs_base = getattr(self._dispatch, "needs_base_sha", None)
+            if (
+                self._base_sha_resolver is not None
+                and callable(needs_base)
+                and needs_base(task_ids)
+            ):
+                resolved_base_sha = self._base_sha_resolver.resolve_base_sha(REPOSITORY)
+            if resolved_base_sha is not None:
+                claim = _fenced(
+                    guard,
+                    self._dispatch.claim,
+                    task_ids,
+                    timeout,
+                    track_pre_launch=True,
+                    resolved_base_sha=resolved_base_sha,
+                )
+            else:
+                claim = _fenced(
+                    guard,
+                    self._dispatch.claim,
+                    task_ids,
+                    timeout,
+                    track_pre_launch=True,
+                )
             if claim is None:
                 return False
             context: DispatchAssignment | None = None

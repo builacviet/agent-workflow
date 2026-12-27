@@ -15,6 +15,7 @@ from agent_workflow.app_config import (
     WorkerSettings,
 )
 from agent_workflow.application.ci.use_cases.track_ci_task import TrackCiTaskUseCase
+from agent_workflow.application.dispatch.ports import IBaseShaResolver
 from agent_workflow.application.dispatch.run_dispatch_pass import RunDispatchPassUseCase
 from agent_workflow.application.exceptions import (
     InvalidApplicationRequestError,
@@ -49,6 +50,9 @@ from agent_workflow.infrastructure.database.repositories.dispatch_ledger import 
 from agent_workflow.infrastructure.database.session_factory import (
     PostgresFactory,
     PostgresUnavailableError,
+)
+from agent_workflow.infrastructure.git.github_base_sha_resolver import (
+    TrustedGitHubBaseShaResolver,
 )
 from agent_workflow.infrastructure.git.github_corrective_commenter import (
     TrustedGitHubCorrectiveCommenter,
@@ -250,15 +254,18 @@ def create_dispatch_use_case(
         dev_instruction_paths = None
 
     resolved_commenter: ICorrectivePrCommenter | None = corrective_commenter
-    if (
-        resolved_commenter is None
-        and config.pem
+    resolved_base_sha_resolver: IBaseShaResolver | None = None
+    has_github_app = (
+        bool(config.pem)
         and config.app_id > 0
         and config.installation_id > 0
-        and config.app_slug.strip()
+        and bool(config.app_slug.strip())
         and config.bot_id > 0
-    ):
+    )
+    if resolved_commenter is None and has_github_app:
         resolved_commenter = TrustedGitHubCorrectiveCommenter(config)
+    if has_github_app:
+        resolved_base_sha_resolver = TrustedGitHubBaseShaResolver(config)
 
     agent_execution = AgentExecutionService(
         adapter_factory=partial(
@@ -298,6 +305,7 @@ def create_dispatch_use_case(
         assignment=assignment,
         agent_execution=agent_execution,
         owner_notifier=owner_notifier,
+        base_sha_resolver=resolved_base_sha_resolver,
     )
 
 

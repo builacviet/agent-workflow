@@ -105,7 +105,7 @@ def test_missing_version_table_fails_closed(fake_engine):
 def test_open_uses_bounded_timeout_and_checks_revision(monkeypatch, fake_engine):
     engine = fake_engine
     engine.connect.return_value.__enter__.return_value.execute.return_value.scalars.return_value.all.return_value = [
-        "pg02m_ready_status"
+        "pg02n_ready_null_base_sha"
     ]
     create = MagicMock(return_value=engine)
     monkeypatch.setattr(session_factory, "create_engine", create)
@@ -118,7 +118,9 @@ def test_transaction_commit_rollback_and_close():
     engine = create_engine("sqlite://")
     with engine.begin() as conn:
         conn.execute(text("CREATE TABLE alembic_version (version_num text)"))
-        conn.execute(text("INSERT INTO alembic_version VALUES ('pg02m_ready_status')"))
+        conn.execute(
+            text("INSERT INTO alembic_version VALUES ('pg02n_ready_null_base_sha')")
+        )
         conn.execute(text("CREATE TABLE items (value integer)"))
     factory = PostgresFactory(engine)
     with factory.transaction() as conn:

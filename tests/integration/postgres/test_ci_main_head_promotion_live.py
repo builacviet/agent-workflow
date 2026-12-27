@@ -202,7 +202,7 @@ def test_pg_authorize_missing_base_sha_queues_ready_tasks(
                 result = UpdateTaskUseCase(uow, repo).execute(
                     UpdateTaskInput(task_id=task_id, authorize=True)
                 )
-            assert result.status == WorkflowStatus.QUEUED
+            assert result.status == WorkflowStatus.READY
             assert result.base_sha is None
             assert result.dependencies_met
         with factory.get_scoped_session() as session:
@@ -213,6 +213,6 @@ def test_pg_authorize_missing_base_sha_queues_ready_tasks(
                     .order_by(TaskEvent.event_id)
                 )
             )
-            assert actions[-1] == "TASK_QUEUED"
+            assert actions[-1] == "TASK_AUTHORIZED"
     finally:
         _cleanup(factory, [task_id])

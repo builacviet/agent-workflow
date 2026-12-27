@@ -48,6 +48,10 @@ class IDispatchLeadership(Protocol):
     def release(self) -> bool: ...
 
 
+class IBaseShaResolver(Protocol):
+    def resolve_base_sha(self, repository: str, branch: str = "main") -> str: ...
+
+
 class IDispatchRepository(Protocol):
     def claim(
         self,

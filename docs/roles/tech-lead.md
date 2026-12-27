@@ -92,7 +92,8 @@ For manual DEVELOPMENT assignments only.
 
 ### Task creation checklist (PostgreSQL Task DB)
 
-- Define observable `acceptance_criteria`, `definition_of_done`, exact `repository`, `branch`, `base_sha`, `risk_level`, `requested_effort`, and `depends_on`.
+- Define observable `acceptance_criteria`, `definition_of_done`, exact `repository`, `branch`, `risk_level`, `requested_effort`, and `depends_on`.
+- Leave `base_sha = null` by default for tasks targeting latest `main` (auto-resolved and pinned at Dispatch Claim). Only pass a non-empty `base_sha` together with `pin_base_sha=True` when intentionally pinning a specific commit; pass `base_sha=""` in `update_task` to clear a pin on a `DRAFT` task.
 - Keep `allowed_write_paths` minimal and explicit; include `.handoff/<TASK_ID>.md` and relevant `tests/` targets (note: Protected paths require explicit Owner approval before authorization).
 - Select valid `phase_assignments` (`dev.code` / `reviewer.review`) matching an active runtime (`codex`, `gemini`, `agy`) and allowed model/effort.
 
