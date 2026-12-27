@@ -140,6 +140,20 @@ def run_watch_loop(
         ) -> Iterator[RunDispatchPassUseCase]:
             nonlocal blocked_items
             with compose_dispatch(cfg) as use_case:
+                recover_orphans = getattr(use_case, "recover_orphan_dispatches", None)
+                if callable(recover_orphans):
+                    try:
+                        recovered_count = recover_orphans()
+                        if recovered_count:
+                            _LOGGER.warning(
+                                "orphan_dispatches_recovered count=%s",
+                                recovered_count,
+                            )
+                    except Exception as recovery_exc:
+                        _LOGGER.warning(
+                            "Orphan dispatch recovery failed (%s)",
+                            type(recovery_exc).__name__,
+                        )
                 try:
                     yield use_case
                 finally:

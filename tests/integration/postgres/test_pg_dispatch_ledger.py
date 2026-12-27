@@ -15,6 +15,7 @@ from agent_workflow.infrastructure.database.models import (
     AgentDispatch,
     AgentExecutionEvidence,
     Task,
+    TaskEvent,
 )
 from agent_workflow.infrastructure.database.repositories import dispatch_ledger
 from agent_workflow.infrastructure.database.repositories.dispatch_ledger import (
@@ -31,7 +32,9 @@ class _SqliteCompatSession(Session):
     """Ignore PostgreSQL-only advisory lock calls in offline SQLite unit tests."""
 
     def execute(self, statement, *args, **kwargs):
-        if "pg_advisory_xact_lock" in str(statement):
+        if "pg_advisory_xact_lock" in str(statement) or str(statement).startswith(
+            "SET TRANSACTION"
+        ):
             return None
         return super().execute(statement, *args, **kwargs)
 
@@ -87,6 +90,20 @@ def ledger_env(monkeypatch):
                 "updated_at REAL NOT NULL DEFAULT 0.0, "
                 "priority INTEGER NOT NULL DEFAULT 100, "
                 "parent_task_id TEXT"
+                ")"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE task_events ("
+                "event_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "task_id TEXT NOT NULL, "
+                "previous_status TEXT, "
+                "next_status TEXT NOT NULL, "
+                "action TEXT NOT NULL, "
+                "sha TEXT, "
+                "timestamp REAL NOT NULL, "
+                "metadata TEXT NOT NULL"
                 ")"
             )
         )
@@ -187,6 +204,8 @@ def _seed_dispatch(
     result_sha: str | None = None,
     identity: DispatchIdentity = IDENTITY,
     with_evidence: bool = False,
+    deadline: float = 1060.0,
+    detail: str = "",
 ) -> None:
     with Session(engine) as session:
         session.add(
@@ -206,9 +225,9 @@ def _seed_dispatch(
                 input_sha=BASE_SHA,
                 status=status,
                 slot=slot,
-                deadline=1060.0,
+                deadline=deadline,
                 result_sha=result_sha,
-                detail="",
+                detail=detail,
             )
         )
         if with_evidence:
@@ -229,6 +248,51 @@ def _seed_dispatch(
                 )
             )
         session.commit()
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected_status", "expected_slot"),
+    [
+        ("PRE_LAUNCH", "PRE_PUBLISH_BLOCKED", None),
+        ("", "BLOCKED", 1),
+    ],
+)
+def test_recover_expired_dispatch_syncs_task_and_releases_only_prelaunch_slot(
+    ledger_env, detail, expected_status, expected_slot, monkeypatch
+):
+    monkeypatch.setattr(
+        dispatch_ledger.transaction_options,
+        "set_workflow_query_timeout",
+        lambda *_: None,
+    )
+    ledger, engine = ledger_env
+    dispatch_id = "f" * 32
+    _seed_dispatch(
+        engine,
+        dispatch_id=dispatch_id,
+        status="ACTIVE",
+        slot=1,
+        deadline=10.0,
+        detail=detail,
+    )
+
+    stale = ledger.list_expired_active(now=100.0, grace_seconds=60.0)
+    assert [(row.dispatch_id, row.task_id) for row in stale] == [
+        (dispatch_id, "T-REPLAY")
+    ]
+    assert (
+        ledger.recover_expired(dispatch_id, now=100.0, grace_seconds=60.0)
+        == expected_status
+    )
+    assert ledger.recover_expired(dispatch_id, now=100.0, grace_seconds=60.0) is None
+
+    with Session(engine) as session:
+        dispatch = session.get(AgentDispatch, dispatch_id)
+        task = session.get(Task, "T-REPLAY")
+        events = session.query(TaskEvent).filter_by(task_id="T-REPLAY").all()
+    assert (dispatch.status, dispatch.slot) == (expected_status, expected_slot)
+    assert task.status == "BLOCKED"
+    assert [event.action for event in events] == ["ORPHAN_DISPATCH_RECOVERED"]
 
 
 def test_claim_retries_unpublished_acknowledged_dispatch_and_preserves_history(

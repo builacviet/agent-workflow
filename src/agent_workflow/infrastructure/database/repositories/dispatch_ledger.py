@@ -3,6 +3,7 @@ Responsibility: Persist Dev/Code dispatch claims and runtime evidence in Postgre
 Dependencies: Application ports, Domain rules, execution budget, and database adapters.
 """
 
+import math
 import re
 import time
 import uuid
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session, aliased
 from agent_workflow.application.dispatch.ports import (
     BlockedDispatchSummary,
     DispatchClaim,
+    ExpiredActiveDispatch,
 )
 from agent_workflow.application.exceptions import (
     CorruptedPersistenceDataError,
@@ -626,6 +628,126 @@ class PostgresDispatchLedger:
             )
             for row in rows
         )
+
+    def list_expired_active(
+        self, *, now: float, grace_seconds: float
+    ) -> tuple[ExpiredActiveDispatch, ...]:
+        """Read expired active claims; callers must confirm worker absence."""
+        if (
+            isinstance(now, bool)
+            or not isinstance(now, (int, float))
+            or not math.isfinite(now)
+            or not isinstance(grace_seconds, (int, float))
+            or isinstance(grace_seconds, bool)
+            or not math.isfinite(grace_seconds)
+            or grace_seconds < 0
+        ):
+            raise InvalidApplicationRequestError("invalid dispatch recovery cutoff")
+        cutoff = float(now) - float(grace_seconds)
+        check_deadline()
+        with (
+            self.factory.get_scoped_session() as session,
+            session.begin() as transaction,
+        ):
+            try:
+                if session.bind.dialect.name == "postgresql":
+                    session.connection().execute(
+                        text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ ONLY")
+                    )
+                transaction_options.set_workflow_query_timeout(session)
+                rows = session.execute(
+                    select(
+                        AgentDispatch.dispatch_id,
+                        AgentDispatch.task_id,
+                        AgentDispatch.deadline,
+                    )
+                    .where(
+                        AgentDispatch.role == self.role,
+                        AgentDispatch.phase == self.phase,
+                        AgentDispatch.status == DispatchStatus.ACTIVE.value,
+                        AgentDispatch.slot == 1,
+                        AgentDispatch.deadline <= cutoff,
+                        AgentDispatch.task_id.is_not(None),
+                    )
+                    .order_by(
+                        AgentDispatch.deadline.asc(), AgentDispatch.dispatch_id.asc()
+                    )
+                    .limit(100)
+                ).all()
+                check_deadline()
+            finally:
+                if transaction.is_active:
+                    transaction.rollback()
+        check_deadline()
+        return tuple(
+            ExpiredActiveDispatch(
+                dispatch_id=row.dispatch_id,
+                task_id=row.task_id,
+                deadline=float(row.deadline),
+            )
+            for row in rows
+        )
+
+    def recover_expired(
+        self, dispatch_id: str, *, now: float, grace_seconds: float
+    ) -> str | None:
+        """Atomically block a still-expired claim and synchronize its task."""
+        if (
+            not isinstance(dispatch_id, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", dispatch_id)
+            or isinstance(now, bool)
+            or not isinstance(now, (int, float))
+            or not math.isfinite(now)
+            or isinstance(grace_seconds, bool)
+            or not isinstance(grace_seconds, (int, float))
+            or not math.isfinite(grace_seconds)
+            or grace_seconds < 0
+        ):
+            raise InvalidApplicationRequestError("invalid dispatch recovery request")
+        cutoff = float(now) - float(grace_seconds)
+        with (
+            self.factory.get_scoped_session() as session,
+            SqlAlchemyUnitOfWork(session) as unit,
+        ):
+            row = self._locked(session, dispatch_id)
+            if (
+                row is None
+                or row.status != DispatchStatus.ACTIVE.value
+                or row.slot != 1
+                or row.deadline > cutoff
+            ):
+                return None
+            task = session.execute(
+                select(Task).where(Task.task_id == row.task_id).with_for_update()
+            ).scalar_one_or_none()
+            if task is None:
+                raise RuntimeContractError("dispatch task state changed")
+            pre_publish = _is_pre_launch_detail(row.detail)
+            row.status = (
+                DispatchStatus.PRE_PUBLISH_BLOCKED.value
+                if pre_publish
+                else DispatchStatus.BLOCKED.value
+            )
+            row.slot = None if pre_publish else 1
+            row.detail = f"{row.detail} | {_BLOCKED}"[:500] if pre_publish else _BLOCKED
+            if task.status != WorkflowStatus.BLOCKED:
+                previous_status = task.status
+                task.status = WorkflowStatus.BLOCKED
+                task.updated_at = float(now)
+                session.add(
+                    TaskEvent(
+                        task_id=task.task_id,
+                        previous_status=previous_status,
+                        next_status=WorkflowStatus.BLOCKED,
+                        action="ORPHAN_DISPATCH_RECOVERED",
+                        sha=task.current_head_sha,
+                        timestamp=task.updated_at,
+                        metadata_text="{}",
+                    )
+                )
+            session.flush()
+            unit.commit()
+            return row.status
 
     def acknowledge(self, dispatch_id: str) -> None:
         """Called only after operator reconciliation of external effects."""

@@ -3,7 +3,8 @@ Responsibility: Preflight Controller credentials and scope CI dependencies.
 Dependencies: Application CI, PostgreSQL adapters and Controller GitHub adapters.
 """
 
-from collections.abc import Iterator
+import os
+from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 
@@ -106,10 +107,16 @@ def create_ci_reconcile_use_case(
     *,
     installation_id: int,
     notifier: IOwnerNotifier | None = None,
+    pr_reconciliation_interval_seconds: float | None = None,
 ) -> ReconcileCiUseCase:
     """Assemble guarded CI Application graph once per command scope."""
     reader, repository = create_ci_state_adapters(factory)
     leadership = PostgresCiLeadershipScope(factory=factory)
+    interval_kwargs: dict[str, float] = {}
+    if pr_reconciliation_interval_seconds is not None:
+        interval_kwargs["pr_reconciliation_interval_seconds"] = (
+            pr_reconciliation_interval_seconds
+        )
     return ReconcileCiUseCase(
         reader=GuardedCiReader(reader=reader, require_owner=leadership.require_owner),
         checks=GuardedCiChecks(checks=checks, require_owner=leadership.require_owner),
@@ -121,7 +128,28 @@ def create_ci_reconcile_use_case(
             scope=PostgresCiRepairScope(factory=factory)
         ),
         notifier=notifier,
+        **interval_kwargs,
     )
+
+
+def _resolve_pr_reconciliation_interval(
+    environ: Mapping[str, str] | None = None,
+) -> float | None:
+    env = os.environ if environ is None else environ
+    raw = env.get("WFC_PR_RECONCILIATION_INTERVAL_SECONDS")
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = float(raw.strip())
+    except ValueError as exc:
+        raise InvalidApplicationRequestError(
+            "WFC_PR_RECONCILIATION_INTERVAL_SECONDS must be a number between 180 and 300"
+        ) from exc
+    if not 180 <= value <= 300:
+        raise InvalidApplicationRequestError(
+            "WFC_PR_RECONCILIATION_INTERVAL_SECONDS must be between 180 and 300"
+        )
+    return value
 
 
 @contextmanager
@@ -129,12 +157,20 @@ def compose_ci_execution(
     config: ResolvedControllerSettings,
     *,
     checks: ICiChecksReader | None = None,
+    environ: Mapping[str, str] | None = None,
 ) -> Iterator[ReconcileCiUseCase]:
     """Build the CI use case once and own its dependency lifetime."""
     installation_id, checks = _controller_checks(config.controller, checks)
+    interval = _resolve_pr_reconciliation_interval(environ)
+    extra_kwargs: dict[str, float] = {}
+    if interval is not None:
+        extra_kwargs["pr_reconciliation_interval_seconds"] = interval
     with PostgresFactory.open(config.app_config) as factory:
         yield create_ci_reconcile_use_case(
-            factory, checks, installation_id=installation_id
+            factory,
+            checks,
+            installation_id=installation_id,
+            **extra_kwargs,
         )
 
 

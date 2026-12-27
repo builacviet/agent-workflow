@@ -18,6 +18,13 @@ class BlockedDispatchSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class ExpiredActiveDispatch:
+    dispatch_id: str
+    task_id: str
+    deadline: float
+
+
+@dataclass(frozen=True, slots=True)
 class DispatchClaim:
     dispatch_id: str
     task_id: str
@@ -74,6 +81,18 @@ class IDispatchRepository(Protocol):
     def escalate_local_test_failure(
         self, dispatch_id: str, task_id: str, detail: str
     ) -> None: ...
+
+    def list_expired_active(
+        self, *, now: float, grace_seconds: float
+    ) -> tuple[ExpiredActiveDispatch, ...]: ...
+
+    def recover_expired(
+        self, dispatch_id: str, *, now: float, grace_seconds: float
+    ) -> str | None: ...
+
+
+class IWorkerPresence(Protocol):
+    def is_running(self, dispatch_id: str) -> bool: ...
 
 
 class ICoderAssignmentReader(Protocol[_Assignment]):
