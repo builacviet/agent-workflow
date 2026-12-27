@@ -30,19 +30,31 @@ def _module_path(value: str) -> str:
     return normalized.replace(".", "/") + ".py"
 
 
-def _targets(raw_targets: Iterable[str]) -> tuple[set[str], set[str]]:
+def _add_target_path(path: str, paths: set[str], modules: set[str]) -> None:
+    paths.add(path)
+    if path.endswith(".py"):
+        stem = path[:-3]
+        if stem.startswith("src/"):
+            stem = stem[len("src/") :]
+        modules.add(stem.replace("/", "."))
+        if stem.startswith("agent_workflow."):
+            modules.add(stem)
+
+
+def _targets(
+    raw_targets: Iterable[str], *, root: Path | None = None
+) -> tuple[set[str], set[str]]:
     paths: set[str] = set()
     modules: set[str] = set()
     for raw in raw_targets:
         path = _module_path(raw)
-        paths.add(path)
-        if path.endswith(".py"):
-            stem = path[:-3]
-            if stem.startswith("src/"):
-                stem = stem[len("src/") :]
-            modules.add(stem.replace("/", "."))
-            if stem.startswith("agent_workflow."):
-                modules.add(stem)
+        _add_target_path(path, paths, modules)
+        if root is not None and not path.endswith(".py"):
+            candidate_dir = root / path
+            if candidate_dir.is_dir():
+                for child in sorted(candidate_dir.rglob("*.py")):
+                    rel = child.relative_to(root).as_posix()
+                    _add_target_path(rel, paths, modules)
     return paths, modules
 
 
@@ -117,8 +129,23 @@ def _is_protected(path: str) -> bool:
     )
 
 
+def is_protected_path(path: str) -> bool:
+    return _is_protected(path)
+
+
+def _is_covered_by(path: str, prefixes: Iterable[str]) -> bool:
+    clean = path.replace("\\", "/").lstrip("./")
+    for raw in prefixes:
+        prefix = raw.replace("\\", "/").strip().lstrip("./").rstrip("/")
+        if not prefix:
+            continue
+        if clean == prefix or clean.startswith(prefix + "/"):
+            return True
+    return False
+
+
 def suggest(root: Path, raw_targets: Iterable[str]) -> dict[str, object]:
-    target_paths, target_modules = _targets(raw_targets)
+    target_paths, target_modules = _targets(raw_targets, root=root)
     groups: dict[str, list[dict[str, object]]] = {"source": [], "tests": []}
     for subdir, group in (("src", "source"), ("tests", "tests")):
         base = root / subdir
@@ -184,12 +211,72 @@ def task_warnings(
     missing_source = tuple(
         path
         for path in result["suggested_context_paths"]["source"]
-        if path not in supplied
+        if not _is_covered_by(path, supplied)
     )
     missing_tests = tuple(
         path
         for path in result["suggested_context_paths"]["tests"]
-        if path not in supplied
+        if not _is_covered_by(path, supplied)
     )
     protected = tuple(result["protected_paths_touched"])
     return missing_source, missing_tests, protected
+
+
+def auto_merge_non_protected_tests(
+    root: Path,
+    allowed_write_paths: tuple[str, ...],
+    context_paths: tuple[str, ...],
+    *,
+    reference_paths: Iterable[str] = (),
+) -> tuple[
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+]:
+    """Auto-merge uncovered, non-protected referencing test files into allowed_write_paths.
+
+    Only runs when allowed_write_paths already includes a tests/ scope entry so
+    minimal/docs-only tasks are not mutated unexpectedly. Protected test files
+    are never auto-merged.
+    """
+    missing_source, missing_tests, protected = task_warnings(
+        root,
+        allowed_write_paths,
+        context_paths,
+        reference_paths=reference_paths,
+    )
+    has_test_scope = any(
+        p == "tests" or p.startswith("tests/") for p in allowed_write_paths
+    )
+    if not has_test_scope or not missing_tests:
+        return (
+            allowed_write_paths,
+            (),
+            missing_source,
+            missing_tests,
+            protected,
+        )
+    auto_added = tuple(
+        path
+        for path in missing_tests
+        if not is_protected_path(path) and not _is_covered_by(path, allowed_write_paths)
+    )
+    if not auto_added:
+        return (
+            allowed_write_paths,
+            (),
+            missing_source,
+            missing_tests,
+            protected,
+        )
+    merged_allowed = tuple((*allowed_write_paths, *auto_added))
+    remaining_tests = tuple(path for path in missing_tests if path not in auto_added)
+    return (
+        merged_allowed,
+        auto_added,
+        missing_source,
+        remaining_tests,
+        protected,
+    )

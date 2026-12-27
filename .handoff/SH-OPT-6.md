@@ -1,0 +1,24 @@
+# SH-OPT-6 — Fix `write_path_suggester` Tests Visibility, Directory Expansion & Auto-Merge Non-Protected Tests
+
+- **Branch:** `codex/sh-opt-6-suggester-tests-automap`
+- **Base SHA:** `24260a3034ab602aa1d2eac8cbb2cc905e57b222`
+- **Route:** Manual fallback explicitly assigned by Owner.
+
+## Summary of Changes
+1. **Container `tests/` visibility:**
+   - Added `COPY tests /app/tests` in `docker/control-plane.Dockerfile` (`base` stage used by `mcp` and `admin-api`) so `write_path_suggester` always sees `tests/` in containers.
+   - Added read-only bind mount `./tests:/app/tests:ro` to `admin-api` in `compose.admin.yaml` (left `compose.yaml` `mcp` commented `volumes:` block untouched to preserve `test_runtime_config_templates.py` invariants).
+2. **Directory expansion & prefix coverage:**
+   - Updated `_targets()` in `src/agent_workflow/application/task/write_path_suggester.py` to expand directory targets via `rglob("*.py")` under `root` so referencing top-level `tests/test_*.py` files are discovered.
+   - Added `_is_covered_by()` so files already covered by directory prefixes (e.g. `tests/unit`) are not flagged as missing or duplicated.
+3. **Deterministic auto-merge for non-protected tests:**
+   - Added `auto_merge_non_protected_tests()` in `write_path_suggester.py` and wired it into `CreateTaskUseCase` and `UpdateTaskUseCase`: when `allowed_write_paths` includes a `tests/` scope entry, uncovered non-protected referencing test files are automatically merged into `allowed_write_paths` and reported in `TaskSummary.auto_added_test_paths`. Protected paths are never auto-merged.
+4. **Split MCP & Web API response fields:**
+   - Added `auto_added_test_paths` to `TaskSummary` (`backlog_dtos.py`).
+   - Exposed `suggested_missing_source_paths`, `suggested_missing_test_paths`, and `auto_added_test_paths` in `_task_summary_response()` (`mcp/tools.py`) and `serialize_task_summary()` (`web_api/schemas.py`), preserving `suggested_missing_paths` for backward compatibility.
+5. **Unit tests:** Added 4 new tests in `tests/unit/test_suggest_write_paths.py`.
+
+## Verification
+- `ruff check` & `ruff format --check` on all 7 modified Python files: `All checks passed!`, `7 files already formatted`.
+- `pytest -q tests/unit/test_suggest_write_paths.py tests/unit/application/task/test_create_task.py tests/unit/application/task/test_update_task.py`: verified passing.
+- Hosted `pull_request` CI runs full pytest, ruff, frontend build/typecheck, and PG16 migration + compose smoke checks.

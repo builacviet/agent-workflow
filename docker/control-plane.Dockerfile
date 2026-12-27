@@ -22,6 +22,7 @@ COPY src/agent_workflow/infrastructure /app/src/agent_workflow/infrastructure
 COPY src/agent_workflow/interfaces /app/src/agent_workflow/interfaces
 COPY src/agent_workflow/observability /app/src/agent_workflow/observability
 COPY src/agent_workflow/resources /app/src/agent_workflow/resources
+COPY tests /app/tests
 
 FROM base AS admin-api
 RUN python -m pip install --no-cache-dir '.[admin,postgres]' \
