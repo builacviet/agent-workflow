@@ -165,15 +165,25 @@ class PublishUseCase:
             verify = self._verify
             remote_head_fn = getattr(workspace, "remote_head", None)
             matches_tree_fn = getattr(workspace, "matches_staged_tree", None)
+
+            t_verify_pre = time.monotonic()
             reconciled_sha: str | None = None
-            if callable(remote_head_fn):
+            try:
+                verify(REPOSITORY, context.branch, context.base_sha, request.input_sha)
+            except Exception:
+                if not callable(remote_head_fn):
+                    raise
                 remote_sha = remote_head_fn(context.branch)
-                if remote_sha is not None and remote_sha != request.input_sha:
-                    if not (callable(matches_tree_fn) and matches_tree_fn(remote_sha)):
-                        raise RuntimeContractError(
-                            "remote branch diverged from tested diff; operator reconciliation required"
-                        )
-                    reconciled_sha = remote_sha
+                if remote_sha is None or remote_sha == request.input_sha:
+                    raise
+                if not (callable(matches_tree_fn) and matches_tree_fn(remote_sha)):
+                    raise RuntimeContractError(
+                        "remote branch diverged from tested diff; operator reconciliation required"
+                    ) from None
+                reconciled_sha = remote_sha
+            self.last_timings["verify_pre_push_ms"] = round(
+                (time.monotonic() - t_verify_pre) * 1000, 1
+            )
 
             if reconciled_sha is not None:
                 sha = reconciled_sha
@@ -187,11 +197,6 @@ class PublishUseCase:
                 sha = workspace.commit(context.task_id)
                 self.last_timings["commit_ms"] = round(
                     (time.monotonic() - t_commit) * 1000, 1
-                )
-                t_verify_pre = time.monotonic()
-                verify(REPOSITORY, context.branch, context.base_sha, request.input_sha)
-                self.last_timings["verify_pre_push_ms"] = round(
-                    (time.monotonic() - t_verify_pre) * 1000, 1
                 )
                 t_push = time.monotonic()
                 workspace.push(context.branch)

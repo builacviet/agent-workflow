@@ -259,6 +259,11 @@ def test_publish_reconcile_before_retry_avoids_duplicate_push_and_pr() -> None:
         test_summary="pytest ok",
     )
 
+    def _verify_after_prior_push(repo, branch, base, head):
+        if head == base_sha:
+            raise RuntimeContractError("remote branch already moved past input_sha")
+        verified.append(head)
+
     # Case A: remote already pushed matching tree & PR exists -> no commit/push, updates existing PR
     ws_existing = _FakeWorkspace(remote=remote_sha, matches=True)
     client_existing = _FakeClient(PublicationSelection(number=42))
@@ -267,7 +272,7 @@ def test_publish_reconcile_before_retry_avoids_duplicate_push_and_pr() -> None:
         workspace=ws_existing,
         client=client_existing,
         writable=lambda path, paths: True,
-        verify=lambda repo, branch, base, head: verified.append(head),
+        verify=_verify_after_prior_push,
     )
     result = use_case.execute(request)
     assert result.head_sha == remote_sha
@@ -283,7 +288,7 @@ def test_publish_reconcile_before_retry_avoids_duplicate_push_and_pr() -> None:
         workspace=ws_no_pr,
         client=client_no_pr,
         writable=lambda path, paths: True,
-        verify=lambda repo, branch, base, head: None,
+        verify=_verify_after_prior_push,
     ).execute(request)
     assert result_no_pr.head_sha == remote_sha
     assert not ws_no_pr.committed
@@ -297,5 +302,5 @@ def test_publish_reconcile_before_retry_avoids_duplicate_push_and_pr() -> None:
             workspace=ws_diverged,
             client=_FakeClient(None),
             writable=lambda path, paths: True,
-            verify=lambda repo, branch, base, head: None,
+            verify=_verify_after_prior_push,
         ).execute(request)
