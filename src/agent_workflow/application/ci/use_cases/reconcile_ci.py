@@ -43,7 +43,7 @@ from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
 from agent_workflow.observability.redaction import sanitize_log_text
 
 _LOGGER = logging.getLogger(__name__)
-_PR_RECONCILIATION_INTERVAL_SECONDS = 60
+_DEFAULT_PR_RECONCILIATION_INTERVAL_SECONDS = 240
 
 
 class ReconcileCiUseCase:
@@ -60,12 +60,23 @@ class ReconcileCiUseCase:
         required_check_names: frozenset[str] = REQUIRED_CI_JOB_SET,
         repair_requester: RequestCiRepairUseCase | None = None,
         notifier: IOwnerNotifier | None = None,
+        pr_reconciliation_interval_seconds: float = (
+            _DEFAULT_PR_RECONCILIATION_INTERVAL_SECONDS
+        ),
     ):
         if type(installation_id) is not int or installation_id <= 0:
             raise InvalidApplicationRequestError("invalid Controller installation ID")
         if checks.installation_id != installation_id:
             raise InvalidApplicationRequestError(
                 "Controller checks installation differs from App"
+            )
+        if (
+            isinstance(pr_reconciliation_interval_seconds, bool)
+            or not isinstance(pr_reconciliation_interval_seconds, (int, float))
+            or not 180 <= pr_reconciliation_interval_seconds <= 300
+        ):
+            raise InvalidApplicationRequestError(
+                "PR reconciliation interval must be between 180 and 300 seconds"
             )
         if check_name not in REQUIRED_CI_CHECK_NAMES:
             raise InvalidApplicationRequestError("only approved V1 check may pass CI")
@@ -85,6 +96,9 @@ class ReconcileCiUseCase:
         self.required_check_names = required_check_names
         self.repair_requester = repair_requester
         self.notifier = notifier
+        self.pr_reconciliation_interval_seconds = float(
+            pr_reconciliation_interval_seconds
+        )
 
     def _handle_ci_failure(
         self, tracked, request: CiRequest, evidence: CiEvidence
@@ -306,7 +320,7 @@ class ReconcileCiUseCase:
                 due_before = (
                     None
                     if startup
-                    else time.time() - _PR_RECONCILIATION_INTERVAL_SECONDS
+                    else time.time() - self.pr_reconciliation_interval_seconds
                 )
                 self._reconcile_pr_closures(None, due_before)
             observations = self.observe_all() if startup or ci_events else ()

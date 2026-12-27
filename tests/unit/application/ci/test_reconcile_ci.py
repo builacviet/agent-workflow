@@ -323,12 +323,53 @@ def test_startup_reconciles_missing_webhook_and_retries_unavailable_api(closure)
 def test_periodic_pr_reconcile_recovers_missed_webhook_without_ci_polling(closure):
     ctx, target, _ = closure
     ctx.reader.pending_events.return_value = []
+    assert ctx.use_case.pr_reconciliation_interval_seconds == 240
     assert ctx.use_case.execute() == ()
     ctx.recorder.record_pr_closure.assert_called_once_with(
         target, WorkflowStatus.MERGED, merge_commit_sha=MERGE_SHA
     )
     ctx.checks.list_check_runs.assert_not_called()
     ctx.acknowledger.execute.assert_not_called()
+
+
+def test_periodic_pr_reconcile_uses_configured_bounded_cadence(
+    reconciliation, monkeypatch
+):
+    ctx = reconciliation
+    ctx.reader.pending_events.return_value = []
+    use_case = ReconcileCiUseCase(
+        ctx.reader,
+        ctx.checks,
+        recorder=ctx.recorder,
+        acknowledger=ctx.acknowledger,
+        leadership=ctx.leadership,
+        installation_id=17,
+        pr_reconciliation_interval_seconds=180,
+    )
+    due_values = []
+    ctx.reader.pr_closure_targets.side_effect = lambda _numbers, _after, due: (
+        due_values.append(due) or ()
+    )
+    monkeypatch.setattr(reconcile_ci.time, "time", lambda: 1000)
+
+    use_case.execute()
+
+    assert due_values == [820]
+
+
+@pytest.mark.parametrize("interval", [179, 301, True, float("nan")])
+def test_pr_reconciliation_interval_rejects_invalid_values(reconciliation, interval):
+    ctx = reconciliation
+    with pytest.raises(InvalidApplicationRequestError):
+        ReconcileCiUseCase(
+            ctx.reader,
+            ctx.checks,
+            recorder=ctx.recorder,
+            acknowledger=ctx.acknowledger,
+            leadership=ctx.leadership,
+            installation_id=17,
+            pr_reconciliation_interval_seconds=interval,
+        )
 
 
 @pytest.mark.parametrize("ready", [False, True])
