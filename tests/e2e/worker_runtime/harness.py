@@ -987,7 +987,6 @@ def run_cases(engine: Engine, config: dict, dsn: str, base: str):
     import unittest
 
     import pytest
-    from pg_task_fixtures import authorize_task
     from sqlalchemy import text
 
     from agent_workflow.app_config import AppConfig
@@ -1022,6 +1021,7 @@ def run_cases(engine: Engine, config: dict, dsn: str, base: str):
         worker_assignment_payload,
     )
     from agent_workflow.infrastructure.runtime.workspace import RuntimeWorkspace
+    from tests.fixtures.pg_task_fixtures import authorize_task
 
     check = unittest.TestCase()  # assertions remain active under Python -O
     identity = DispatchIdentity(1, 2, "fixture-app", 123)

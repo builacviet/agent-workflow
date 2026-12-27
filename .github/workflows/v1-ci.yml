@@ -71,7 +71,7 @@ jobs:
           : > .runtime/ngrok.env
 
       - name: Enforce architecture import and cycle policy
-        run: python -m pytest -q tests/test_architecture_policy.py
+        run: python -m pytest -q tests/policy/test_architecture_policy.py
 
       - name: Run pytest
         run: python -m pytest -q
@@ -118,25 +118,25 @@ jobs:
         run: python -m alembic -c alembic.ini upgrade head
 
       - name: Check revision and PostgreSQL safety constraints
-        run: python -m pytest -q tests/test_pg_migrations.py
+        run: python -m pytest -q tests/integration/postgres/test_pg_migrations.py
 
       - name: Test PostgreSQL runtime connections
-        run: python -m pytest -q tests/test_pg_connection.py
+        run: python -m pytest -q tests/integration/postgres/test_pg_connection.py
 
       - name: Test PostgreSQL session advisory locks
-        run: python -m pytest -q tests/test_pg_leadership.py
+        run: python -m pytest -q tests/integration/postgres/test_pg_leadership.py
 
       - name: Test PostgreSQL workflow adapter
-        run: python -m pytest -q tests/test_pg_workflow_adapter.py
+        run: python -m pytest -q tests/integration/postgres/test_pg_workflow_adapter.py
 
       - name: Test PostgreSQL dispatch ledger
-        run: python -m pytest -q tests/test_pg_dispatch_adapter.py
+        run: python -m pytest -q tests/integration/postgres/test_pg_dispatch_adapter.py
 
       - name: Test PostgreSQL webhook inbox
-        run: python -m pytest -q tests/test_pg_webhook_adapter.py
+        run: python -m pytest -q tests/integration/postgres/test_pg_webhook_adapter.py
 
       - name: Test PostgreSQL Controller CI evidence
-        run: python -m pytest -q tests/test_pg_ci_state.py
+        run: python -m pytest -q tests/integration/postgres/test_pg_ci_state.py
 
       - name: Test PostgreSQL R2 integration
         run: python -m pytest -q tests/integration/postgres
@@ -157,7 +157,7 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install 'pytest>=8,<10'
       - name: Test isolated disposable Compose project
-        run: python -m pytest -q tests/test_pg_dev_compose.py
+        run: python -m pytest -q tests/e2e/test_pg_dev_compose.py
         env:
           PG_DEV_LIVE_TEST: '1'
 

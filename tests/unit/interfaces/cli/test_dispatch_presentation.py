@@ -6,11 +6,11 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from test_worker_config import controller_settings
 
 from agent_workflow.app_config import AppConfig
 from agent_workflow.application.exceptions import InvalidApplicationRequestError
 from agent_workflow.interfaces.cli import dispatch_controller as cli
+from tests.unit.test_worker_config import controller_settings
 
 DSN = "postgresql+psycopg://user:fake@127.0.0.1/dispatch_test"
 

@@ -23,13 +23,13 @@ from pathlib import Path
 
 PG_BIN = Path("/usr/lib/postgresql/16/bin")
 PG_TESTS = (
-    "tests/test_pg_migrations.py",
-    "tests/test_pg_connection.py",
-    "tests/test_pg_leadership.py",
-    "tests/test_pg_workflow_adapter.py",
-    "tests/test_pg_dispatch_adapter.py",
-    "tests/test_pg_webhook_adapter.py",
-    "tests/test_pg_ci_state.py",
+    "tests/integration/postgres/test_pg_migrations.py",
+    "tests/integration/postgres/test_pg_connection.py",
+    "tests/integration/postgres/test_pg_leadership.py",
+    "tests/integration/postgres/test_pg_workflow_adapter.py",
+    "tests/integration/postgres/test_pg_dispatch_adapter.py",
+    "tests/integration/postgres/test_pg_webhook_adapter.py",
+    "tests/integration/postgres/test_pg_ci_state.py",
     "tests/integration/postgres",
 )
 EXTRAS = ".[test,mcp,postgres,quality]"
@@ -367,7 +367,7 @@ def python_checks(
         snapshot,
         python,
         "architecture",
-        ("tests/test_architecture_policy.py",),
+        ("tests/policy/test_architecture_policy.py",),
     )
     # No ambient DSN or live Docker opt-in: mirror the hosted Python job.
     pytest_step(attempt, snapshot, python, "python_full")

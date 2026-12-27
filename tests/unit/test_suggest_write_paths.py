@@ -237,10 +237,10 @@ def test_no_scope_explosion_on_real_repo_and_fast_runtime() -> None:
 
     assert elapsed < 10.0
     assert len(auto_added) < 10
-    assert "tests/test_architecture_policy.py" not in merged
+    assert "tests/policy/test_architecture_policy.py" not in merged
     assert "tests/conftest.py" not in merged
-    assert "tests/test_prompt_instruction_injection.py" not in merged
-    assert "tests/test_trusted_git_boundary.py" not in merged
+    assert "tests/policy/test_prompt_instruction_injection.py" not in merged
+    assert "tests/policy/test_trusted_git_boundary.py" not in merged
     assert isinstance(protected, tuple)
 
 
