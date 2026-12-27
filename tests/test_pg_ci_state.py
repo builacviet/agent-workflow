@@ -1556,7 +1556,7 @@ def test_pg_missed_closure_recovers_across_fresh_watch_compositions(setup):
         conn.execute(
             update(CITask)
             .where(CITask.task_id == task_id)
-            .values(pr_checked_at=checked_at - 61)
+            .values(pr_checked_at=checked_at - 241)
         )
     closed = {
         "number": PR,

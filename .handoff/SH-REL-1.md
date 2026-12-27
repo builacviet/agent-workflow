@@ -22,8 +22,20 @@
 
 Controller should run scoped tests and Ruff checks in its verification environment. End-to-end AC-02 requires an authorized scope amendment for the relevant watch/composition and runtime/container-presence paths.
 
+## CI repair follow-up
+
+- Updated `tests/test_pg_ci_state.py` missed-closure fixture to age `pr_checked_at` by 241 seconds. The reconciliation cadence now defaults to 240 seconds, so the previous 61-second offset did not make the binding due and the PostgreSQL Controller CI evidence job failed.
+- CI evidence inspected: `PostgreSQL Alembic migration` failed at its `Test PostgreSQL Controller CI evidence` step, which runs `python -m pytest -q tests/test_pg_ci_state.py`; prior migration, dispatch, and webhook steps passed. The public check annotation contained no individual assertion details.
+- Verification: NOT RUN in this worker; the Controller owns scoped test execution. Rerun `python -m pytest -q tests/test_pg_ci_state.py` and the PostgreSQL Alembic migration gate.
+
 ---
 ## Controller Verification
 - Worker handoff SHA: d9980f59f65134aeb8a776540507c835c749dc82
 - Branch: task/SH-REL-1
 - Tests: python -m pytest -q -- tests/integration/postgres/test_ci_main_head_promotion_live.py tests/test_agent_runtime.py tests/test_agent_runtime_wire.py tests/test_agy_plugin.py tests/test_ci_gate.py tests/test_ci_only_controller.py tests/test_context_compiler.py tests/test_controller_watch_loop.py tests/test_device_auth.py tests/test_gemini_plugin.py tests/test_github_app_checks.py tests/test_http_deadline.py tests/test_pg_ci_auto_repair.py tests/test_pg_ci_leadership.py tests/test_pg_ci_state.py tests/test_pg_controller_composition.py tests/test_pg_controller_leadership.py tests/test_pg_dispatch_adapter.py tests/test_pg_dispatch_ledger.py tests/test_pg_leadership.py tests/test_pg_worker_wiring.py tests/test_sh04b1_enhancements.py tests/test_worker_images.py tests/unit/application/ci/test_reconcile_ci.py tests/unit/application/ci/test_request_ci_repair.py tests/unit/application/controller/test_run_watch_loop.py tests/unit/infrastructure/database/test_ci_error_translation.py tests/unit/infrastructure/database/test_ci_queued_promotion.py tests/unit/infrastructure/runtime/test_dynamic_dispatch_resolution.py tests/unit/observability/test_error_logging_and_container_diagnostics.py: exit 0 in credential-free network-disabled test container
+
+---
+## Controller Verification
+- Worker handoff SHA: 4b1a66e6ac16747f933d57d29e18897f9f216e2b
+- Branch: task/SH-REL-1
+- Tests: python -m pytest -q -- tests/integration/postgres/test_ci_main_head_promotion_live.py tests/test_agent_runtime.py tests/test_agent_runtime_wire.py tests/test_agy_plugin.py tests/test_ci_gate.py tests/test_ci_only_controller.py tests/test_context_compiler.py tests/test_controller_watch_loop.py tests/test_device_auth.py tests/test_gemini_plugin.py tests/test_github_app_checks.py tests/test_http_deadline.py tests/test_pg_ci_auto_repair.py tests/test_pg_ci_leadership.py tests/test_pg_ci_state.py tests/test_pg_controller_composition.py tests/test_pg_controller_leadership.py tests/test_pg_dispatch_adapter.py tests/test_pg_dispatch_ledger.py tests/test_pg_leadership.py tests/test_pg_worker_wiring.py tests/test_sh04b1_enhancements.py tests/test_worker_images.py tests/unit/application/controller/test_run_watch_loop.py tests/unit/infrastructure/database/test_ci_error_translation.py tests/unit/infrastructure/database/test_ci_queued_promotion.py tests/unit/infrastructure/runtime/test_dynamic_dispatch_resolution.py: exit 0 in credential-free network-disabled test container
