@@ -70,7 +70,7 @@ SECRET_PROMPT = "SUPER_SECRET_PROMPT_CANARY ghp_SecretCanary123456"
 
 @pytest.mark.parametrize(
     "stderr_tail",
-    ["outcome=timeout", "deadline"],
+    ["outcome=timeout", "deadline", "outcome=timeout; worker deadline exceeded"],
 )
 def test_classify_phase_outcome_ignores_timeout_words_in_failed_test_output(
     stderr_tail: str,

@@ -9,7 +9,6 @@ import difflib
 import json
 import logging
 import os
-import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,7 +55,11 @@ def classify_phase_outcome(exc: BaseException | None) -> str:
         return "timeout"
     if getattr(exc, "container_returncode", None) == 124:
         return "timeout"
-    if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
+    # Keep the Application layer free of subprocess imports. TimeoutExpired is
+    # still recognized by its standard-library type identity.
+    if isinstance(exc, TimeoutError) or (
+        type(exc).__module__ == "subprocess" and type(exc).__name__ == "TimeoutExpired"
+    ):
         return "timeout"
     # RuntimeExecutionError messages are authored by the runtime boundary. Do
     # not scan arbitrary exception text: it may include captured pytest output.
