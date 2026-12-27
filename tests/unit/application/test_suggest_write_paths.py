@@ -191,14 +191,15 @@ def test_mcp_and_web_api_serialize_split_suggester_fields() -> None:
 def test_auto_merge_blocks_protected_gate_tests_and_conftest(tmp_path: Path) -> None:
     (tmp_path / "src/pkg").mkdir(parents=True)
     (tmp_path / "tests/unit").mkdir(parents=True)
+    (tmp_path / "tests/policy").mkdir(parents=True)
     (tmp_path / "src/pkg/core.py").write_text("X = 1\n", encoding="utf-8")
     (tmp_path / "tests/conftest.py").write_text(
         "from pkg.core import X\n", encoding="utf-8"
     )
-    (tmp_path / "tests/test_architecture_policy.py").write_text(
+    (tmp_path / "tests/policy/test_architecture_policy.py").write_text(
         "from pkg.core import X\n", encoding="utf-8"
     )
-    (tmp_path / "tests/test_security_boundary.py").write_text(
+    (tmp_path / "tests/policy/test_trusted_git_boundary.py").write_text(
         "from pkg.core import X\n", encoding="utf-8"
     )
     (tmp_path / "tests/test_normal_core.py").write_text(
@@ -215,12 +216,62 @@ def test_auto_merge_blocks_protected_gate_tests_and_conftest(tmp_path: Path) -> 
     assert "tests/test_normal_core.py" in merged
     for blocked in (
         "tests/conftest.py",
-        "tests/test_architecture_policy.py",
-        "tests/test_security_boundary.py",
+        "tests/policy/test_architecture_policy.py",
+        "tests/policy/test_trusted_git_boundary.py",
     ):
         assert blocked not in merged
         assert blocked in remaining_tests
         assert blocked in protected
+
+
+def test_auto_merge_ignores_context_only_tests_and_excludes_e2e_by_default(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "src/pkg").mkdir(parents=True)
+    (tmp_path / "tests/unit").mkdir(parents=True)
+    (tmp_path / "tests/e2e").mkdir(parents=True)
+    (tmp_path / "tests/policy").mkdir(parents=True)
+    (tmp_path / "src/pkg/write_mod.py").write_text("W = 1\n", encoding="utf-8")
+    (tmp_path / "src/pkg/ctx_mod.py").write_text("C = 1\n", encoding="utf-8")
+    (tmp_path / "tests/test_write_only.py").write_text(
+        "from pkg.write_mod import W\n", encoding="utf-8"
+    )
+    (tmp_path / "tests/test_context_only.py").write_text(
+        "from pkg.ctx_mod import C\n", encoding="utf-8"
+    )
+    (tmp_path / "tests/e2e/test_write_e2e.py").write_text(
+        "from pkg.write_mod import W\n", encoding="utf-8"
+    )
+    (tmp_path / "tests/policy/test_gate.py").write_text(
+        "from pkg.write_mod import W\n", encoding="utf-8"
+    )
+
+    merged, auto_added, _, remaining_tests, _ = MODULE.auto_merge_non_protected_tests(
+        tmp_path,
+        ("src/pkg/write_mod.py", "tests/unit"),
+        ("src/pkg/ctx_mod.py",),
+    )
+
+    assert auto_added == ("tests/test_write_only.py",)
+    assert "tests/test_write_only.py" in merged
+    assert "tests/test_context_only.py" not in merged
+    assert "tests/e2e/test_write_e2e.py" not in merged
+    assert "tests/policy/test_gate.py" not in merged
+    assert set(remaining_tests) == {
+        "tests/test_context_only.py",
+        "tests/e2e/test_write_e2e.py",
+        "tests/policy/test_gate.py",
+    }
+
+    # Explicit tests/e2e scope allows auto-merging e2e tests referenced by write paths.
+    merged_e2e, added_e2e, _, _, _ = MODULE.auto_merge_non_protected_tests(
+        tmp_path,
+        ("src/pkg/write_mod.py", "tests/unit", "tests/e2e/test_other_e2e.py"),
+        ("src/pkg/ctx_mod.py",),
+    )
+    assert "tests/e2e/test_write_e2e.py" in added_e2e
+    assert "tests/e2e/test_write_e2e.py" in merged_e2e
+    assert "tests/policy/test_gate.py" not in merged_e2e
 
 
 def test_no_scope_explosion_on_real_repo_and_fast_runtime() -> None:

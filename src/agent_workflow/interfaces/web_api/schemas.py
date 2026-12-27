@@ -43,6 +43,7 @@ class CreateTaskRequest(BaseModel):
     branch: str | None = None
     base_sha: str | None = None
     authorize: StrictBool = False
+    allow_protected_paths: StrictBool = False
     phase_assignments: dict[str, dict[str, Any]] | None = None
 
     def to_use_case_input(self) -> CreateTaskInput:
@@ -68,6 +69,7 @@ class CreateTaskRequest(BaseModel):
             branch=self.branch,
             base_sha=self.base_sha,
             authorize=self.authorize,
+            allow_protected_paths=self.allow_protected_paths,
             phase_assignments=self.phase_assignments,
         )
 
@@ -89,6 +91,7 @@ class UpdateTaskRequest(BaseModel):
     branch: str | None = None
     base_sha: str | None = None
     authorize: StrictBool = False
+    allow_protected_paths: StrictBool = False
     phase_assignments: dict[str, dict[str, Any]] | None = None
 
     def to_use_case_input(
@@ -135,6 +138,7 @@ class UpdateTaskRequest(BaseModel):
             branch=self.branch if "branch" in fields else UNSET,
             base_sha=self.base_sha if "base_sha" in fields else UNSET,
             authorize=True if force_authorize else self.authorize,
+            allow_protected_paths=self.allow_protected_paths,
             phase_assignments=(
                 self.phase_assignments if "phase_assignments" in fields else UNSET
             ),

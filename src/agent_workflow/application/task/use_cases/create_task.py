@@ -24,6 +24,7 @@ from agent_workflow.application.task.write_path_suggester import (
     auto_merge_non_protected_tests,
 )
 from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.domain.protected_paths import find_protected_paths
 from agent_workflow.domain.runtime.dynamic_config import (
     validate_phase_assignments_against_agents,
 )
@@ -144,6 +145,8 @@ class CreateTaskUseCase:
             raise BusinessRuleError("require_verified_effort must be a boolean")
         if type(request.authorize) is not bool:
             raise BusinessRuleError("authorize must be a boolean")
+        if type(request.allow_protected_paths) is not bool:
+            raise BusinessRuleError("allow_protected_paths must be a boolean")
 
         task_id = validate_nonblank_str(request.task_id, "task_id")
         title = validate_nonblank_str(request.title, "title")
@@ -164,6 +167,12 @@ class CreateTaskUseCase:
             if request.allowed_write_paths is not None
             else ()
         )
+        violating_protected = find_protected_paths(allowed_write_paths)
+        if violating_protected and not request.allow_protected_paths:
+            raise BusinessRuleError(
+                "allowed_write_paths contains protected paths without allow_protected_paths=True: "
+                + ", ".join(violating_protected)
+            )
         parent_task_id = validate_parent_task_id(task_id, request.parent_task_id)
         depends_on = validate_depends_on(task_id, request.depends_on)
         priority = validate_priority(request.priority)

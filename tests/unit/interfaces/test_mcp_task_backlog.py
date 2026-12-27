@@ -328,6 +328,19 @@ def test_mcp_backlog_tools_require_auth_and_dispatch_in_auth0_and_bearer(monkeyp
     )
     reset = auth_context_var.set(AuthenticatedUser(token))
     try:
+        suggest_result = asyncio.run(
+            mcp.call_tool(
+                "suggest_task_paths",
+                {"paths": ["src/agent_workflow/domain/states.py"]},
+            )
+        )
+        suggest_blocks = (
+            suggest_result[0] if isinstance(suggest_result, tuple) else suggest_result
+        )
+        suggest_payload = json.loads(suggest_blocks[0].text)
+        scope_digest = suggest_payload["scope_digest"]
+        assert scope_digest
+
         created_result = asyncio.run(
             mcp.call_tool(
                 "create_task",
@@ -343,6 +356,7 @@ def test_mcp_backlog_tools_require_auth_and_dispatch_in_auth0_and_bearer(monkeyp
                     "require_verified_effort": True,
                     "context_paths": ["README.md"],
                     "allowed_write_paths": ["src/agent_workflow/domain/states.py"],
+                    "scope_digest": scope_digest,
                 },
             )
         )
@@ -552,5 +566,172 @@ def test_phase_assignments_persist_in_metadata_and_validate_strictly(monkeypatch
                         },
                     )
                 )
+        finally:
+            auth_context_var.reset(reset)
+
+
+def test_mcp_suggest_task_paths_and_scope_digest_gate(tmp_path, monkeypatch):
+    (tmp_path / "src/pkg").mkdir(parents=True)
+    (tmp_path / "tests/unit").mkdir(parents=True)
+    (tmp_path / "tests/e2e").mkdir(parents=True)
+    (tmp_path / "tests/policy").mkdir(parents=True)
+    (tmp_path / "src/pkg/core.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (tmp_path / "src/pkg/consumer.py").write_text(
+        "from pkg.core import VALUE\n", encoding="utf-8"
+    )
+    (tmp_path / "tests/unit/test_core.py").write_text(
+        "from pkg.core import VALUE\n", encoding="utf-8"
+    )
+    (tmp_path / "tests/e2e/test_core_e2e.py").write_text(
+        "from pkg.core import VALUE\n", encoding="utf-8"
+    )
+    (tmp_path / "tests/policy/test_core_policy.py").write_text(
+        "from pkg.core import VALUE\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    with _sqlite_session() as session:
+        uow = _SqliteUoW(session)
+        repo = _NoLockBacklogRepository(session)
+        reader = PostgresTaskBacklogReader(session)
+        create_uc = CreateTaskUseCase(uow, repo, clock=lambda: 100.0)
+        update_uc = UpdateTaskUseCase(uow, repo, clock=lambda: 200.0)
+        list_uc = ListTasksUseCase(reader)
+
+        mcp = build_mcp_server()
+        monkeypatch.setenv("WFC_AUTH_MODE", "auth0")
+        monkeypatch.setenv("WFC_AUTH0_ALLOWED_SUB", SUBJECT)
+        monkeypatch.setenv("WFC_AUTH0_SCOPE", "wfc:workflow")
+        monkeypatch.setenv("PG_RUNTIME_DSN", DSN)
+
+        from agent_workflow.composition import postgres_mcp
+
+        monkeypatch.setattr(
+            postgres_mcp,
+            "postgres_mcp_task_backlog_writes",
+            lambda _cfg: nullcontext((create_uc, update_uc)),
+        )
+        monkeypatch.setattr(
+            postgres_mcp,
+            "postgres_mcp_task_backlog_reads",
+            lambda _cfg: nullcontext(list_uc),
+        )
+        token = AccessToken(
+            token="synthetic",
+            client_id="test",
+            scopes=["wfc:workflow"],
+            subject=SUBJECT,
+        )
+        reset = auth_context_var.set(AuthenticatedUser(token))
+        try:
+            suggest_raw = asyncio.run(
+                mcp.call_tool("suggest_task_paths", {"paths": ["src/pkg/core.py"]})
+            )
+            suggest_blocks = (
+                suggest_raw[0] if isinstance(suggest_raw, tuple) else suggest_raw
+            )
+            suggested = json.loads(suggest_blocks[0].text)
+            assert suggested["primary"] == ["src/pkg/core.py"]
+            assert suggested["recommended_write_paths"] == ["tests/unit/test_core.py"]
+            assert suggested["recommended_context_paths"] == ["src/pkg/consumer.py"]
+            assert (
+                "tests/policy/test_core_policy.py"
+                in suggested["protected_paths_touched"]
+            )
+            assert len(suggested["scope_digest"]) == 16
+
+            # Missing or mismatched scope_digest is rejected on create_task.
+            with pytest.raises(ToolError, match="suggest_task_paths"):
+                asyncio.run(
+                    mcp.call_tool(
+                        "create_task",
+                        {
+                            "task_id": "GATE-1",
+                            "title": "Gate",
+                            "description": "Desc",
+                            "acceptance_criteria": ["AC-1"],
+                            "definition_of_done": "DoD",
+                            "repository": REPO,
+                            "requested_effort": "medium",
+                            "risk_level": "low",
+                            "require_verified_effort": True,
+                            "context_paths": ["src/pkg/consumer.py"],
+                            "allowed_write_paths": ["src/pkg/core.py"],
+                        },
+                    )
+                )
+
+            with pytest.raises(ToolError, match="suggest_task_paths"):
+                asyncio.run(
+                    mcp.call_tool(
+                        "create_task",
+                        {
+                            "task_id": "GATE-1",
+                            "title": "Gate",
+                            "description": "Desc",
+                            "acceptance_criteria": ["AC-1"],
+                            "definition_of_done": "DoD",
+                            "repository": REPO,
+                            "requested_effort": "medium",
+                            "risk_level": "low",
+                            "require_verified_effort": True,
+                            "context_paths": ["src/pkg/consumer.py"],
+                            "allowed_write_paths": ["src/pkg/core.py"],
+                            "scope_digest": "deadbeef00000000",
+                        },
+                    )
+                )
+
+            # Valid scope_digest allows create_task.
+            created_raw = asyncio.run(
+                mcp.call_tool(
+                    "create_task",
+                    {
+                        "task_id": "GATE-1",
+                        "title": "Gate",
+                        "description": "Desc",
+                        "acceptance_criteria": ["AC-1"],
+                        "definition_of_done": "DoD",
+                        "repository": REPO,
+                        "requested_effort": "medium",
+                        "risk_level": "low",
+                        "require_verified_effort": True,
+                        "context_paths": ["src/pkg/consumer.py"],
+                        "allowed_write_paths": ["src/pkg/core.py"],
+                        "scope_digest": suggested["scope_digest"],
+                    },
+                )
+            )
+            created_blocks = (
+                created_raw[0] if isinstance(created_raw, tuple) else created_raw
+            )
+            assert json.loads(created_blocks[0].text)["task_id"] == "GATE-1"
+
+            # update_task with authorize=True requires valid scope_digest.
+            with pytest.raises(ToolError, match="suggest_task_paths"):
+                asyncio.run(
+                    mcp.call_tool(
+                        "update_task",
+                        {
+                            "task_id": "GATE-1",
+                            "branch": "codex/gate-1",
+                            "authorize": True,
+                        },
+                    )
+                )
+
+            auth_raw = asyncio.run(
+                mcp.call_tool(
+                    "update_task",
+                    {
+                        "task_id": "GATE-1",
+                        "branch": "codex/gate-1",
+                        "authorize": True,
+                        "scope_digest": suggested["scope_digest"],
+                    },
+                )
+            )
+            auth_blocks = auth_raw[0] if isinstance(auth_raw, tuple) else auth_raw
+            assert json.loads(auth_blocks[0].text)["status"] == "READY"
         finally:
             auth_context_var.reset(reset)

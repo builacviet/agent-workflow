@@ -42,6 +42,7 @@ class CreateTaskInput:
     branch: str | None = None
     base_sha: str | None = None
     authorize: bool = False
+    allow_protected_paths: bool = False
     phase_assignments: Mapping[str, PhaseAssignment | Mapping[str, object]] | None = (
         None
     )
@@ -64,6 +65,7 @@ class UpdateTaskInput:
     branch: str | None | _UnsetType = UNSET
     base_sha: str | None | _UnsetType = UNSET
     authorize: bool = False
+    allow_protected_paths: bool = False
     phase_assignments: (
         Mapping[str, PhaseAssignment | Mapping[str, object]] | None | _UnsetType
     ) = UNSET
