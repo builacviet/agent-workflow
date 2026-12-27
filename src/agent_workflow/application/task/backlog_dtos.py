@@ -135,3 +135,34 @@ class TaskSummary:
     suggested_missing_test_paths: tuple[str, ...] = ()
     auto_added_test_paths: tuple[str, ...] = ()
     protected_paths_warning: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class TaskDetails:
+    task_id: str
+    status: WorkflowStatus
+    current_head_sha: str | None
+    priority: int
+    parent_task_id: str | None
+    max_review_rounds: int
+    completed_review_rounds: int
+    created_at: float
+    updated_at: float
+    title: str
+    description: str
+    acceptance_criteria: tuple[str, ...]
+    definition_of_done: str
+    repository: str
+    branch: str | None
+    base_sha: str | None
+    requested_effort: str
+    risk_level: str
+    require_verified_effort: bool
+    context_paths: tuple[str, ...]
+    allowed_write_paths: tuple[str, ...]
+    synthetic: bool
+    depends_on: tuple[str, ...]
+    dependencies_met: bool
+    phase_assignments: Mapping[str, PhaseAssignment] = field(
+        default_factory=lambda: _EMPTY_PHASE_ASSIGNMENTS
+    )

@@ -72,6 +72,7 @@ LEGACY = {
     "suggest_task_paths",
     "create_task",
     "update_task",
+    "get_task",
     "list_tasks",
     "reopen_blocked_task",
 }
