@@ -135,7 +135,7 @@ def _is_safe_regular_file(source_dir: Path, source_root: Path, rel_path: str) ->
     )
 
 
-_FALLBACK_TEST_TARGET = "tests/test_architecture_boundary.py"
+_FALLBACK_TEST_TARGET = "tests/policy/test_architecture_boundary.py"
 _MAX_SCOPED_TEST_TARGETS = 50
 _MAX_TEST_SCAN_FILES = 5000
 _MAX_TEST_SCAN_BYTES = 512 * 1024

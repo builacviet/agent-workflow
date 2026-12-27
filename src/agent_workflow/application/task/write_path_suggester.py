@@ -18,10 +18,11 @@ PROTECTED_PARTS = {
     ".github/workflows",
     "alembic",
     "tests/conftest.py",
-    "tests/test_architecture_policy.py",
-    "tests/test_architecture_boundary.py",
-    "tests/test_prompt_instruction_injection.py",
-    "tests/test_trusted_git_boundary.py",
+    "tests/policy",
+    "tests/policy/test_architecture_policy.py",
+    "tests/policy/test_architecture_boundary.py",
+    "tests/policy/test_prompt_instruction_injection.py",
+    "tests/policy/test_trusted_git_boundary.py",
 }
 PROTECTED_PREFIXES = ("docs/roles/", "docs/conventions/")
 _IGNORED_BARE_NAMES = frozenset({"__init__.py", "conftest.py"})
