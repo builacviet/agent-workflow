@@ -187,7 +187,7 @@ def test_update_authorizes_without_base_sha_into_queued(merged_dependency):
     result = UpdateTaskUseCase(uow, repo).execute(
         UpdateTaskInput(task_id="C", branch="codex/c", authorize=True)
     )
-    assert result.status == WorkflowStatus.QUEUED
+    assert result.status == WorkflowStatus.READY
     assert result.base_sha is None
     assert result.dependencies_met is True
-    assert repo.events[-1][-1] == "TASK_QUEUED"
+    assert repo.events[-1][-1] == "TASK_AUTHORIZED"

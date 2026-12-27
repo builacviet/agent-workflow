@@ -117,12 +117,51 @@ class PostgresDispatchLedger:
             .with_for_update()
         ).scalar_one_or_none()
 
+    def needs_base_sha(self, task_ids: set[str] | None = None) -> bool:
+        """Read-only check: whether any READY eligible task has base_sha IS NULL."""
+        if task_ids is not None and not task_ids:
+            return False
+        with (
+            self.factory.get_scoped_session() as session,
+            session.begin() as transaction,
+        ):
+            try:
+                dep_task = aliased(Task)
+                unmet_dependency = (
+                    select(TaskDependency.depends_on_task_id)
+                    .outerjoin(
+                        dep_task,
+                        dep_task.task_id == TaskDependency.depends_on_task_id,
+                    )
+                    .where(
+                        TaskDependency.task_id == Task.task_id,
+                        or_(
+                            dep_task.task_id.is_(None),
+                            dep_task.status != WorkflowStatus.MERGED.value,
+                        ),
+                    )
+                )
+                query = select(Task.task_id).where(
+                    Task.status == WorkflowStatus.READY.value,
+                    Task.base_sha.is_(None),
+                    Task.repository == REPOSITORY,
+                    Task.completed_review_rounds < 2,
+                    ~sql_exists(unmet_dependency),
+                )
+                if task_ids is not None:
+                    query = query.where(Task.task_id.in_(task_ids))
+                return session.execute(query.limit(1)).first() is not None
+            finally:
+                if transaction.is_active:
+                    transaction.rollback()
+
     def claim(
         self,
         task_ids: set[str] | None,
         timeout: int,
         *,
         track_pre_launch: bool = False,
+        resolved_base_sha: str | None = None,
     ) -> DispatchClaim | None:
         if type(timeout) is not int or not 60 <= timeout <= 3600:
             raise InvalidApplicationRequestError(
@@ -182,6 +221,13 @@ class PostgresDispatchLedger:
             for task in candidates:
                 if task.repository != REPOSITORY:
                     continue
+                if task.base_sha is None:
+                    if task.status != WorkflowStatus.READY.value or resolved_base_sha is None:
+                        raise RuntimeAdmissionError(
+                            "READY task requires resolved base_sha at dispatch claim"
+                        )
+                    validate_sha(resolved_base_sha)
+                    task.base_sha = resolved_base_sha
                 sha = task.current_head_sha or task.base_sha
                 validate_sha(sha)
                 round_number = task.completed_review_rounds

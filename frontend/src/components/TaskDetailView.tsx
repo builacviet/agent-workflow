@@ -453,7 +453,17 @@ export function TaskDetailView({
                 <div className="flex items-center justify-between gap-2">
                   <dt className="text-[#6B7280]">Base SHA</dt>
                   <dd className="font-mono text-[#111827]">
-                    {shortSha(task.base_sha)}
+                    {task.base_sha ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 border border-amber-200">
+                        Pinned: {shortSha(task.base_sha)}
+                      </span>
+                    ) : task.status === 'DRAFT' || task.status === 'READY' ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-800 border border-emerald-200">
+                        Auto (main @ dispatch)
+                      </span>
+                    ) : (
+                      shortSha(task.base_sha)
+                    )}
                   </dd>
                 </div>
                 <div className="flex items-center justify-between gap-2">

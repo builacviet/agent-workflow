@@ -250,13 +250,25 @@ def register_tools(
         priority: int = 100,
         branch: str | None = None,
         base_sha: str | None = None,
+        pin_base_sha: bool = False,
         authorize: bool = False,
         phase_assignments: dict[str, PhaseAssignment] | None = None,
     ) -> dict:
-        """Authenticated mutation: create a DRAFT or immediately authorized task in PostgreSQL."""
+        """Authenticated mutation: create a DRAFT or immediately authorized task in PostgreSQL.
+
+        Leave ``base_sha`` null to auto-resolve latest ``main`` HEAD at dispatch claim.
+        Passing a non-empty ``base_sha`` requires ``pin_base_sha=True`` to prevent accidental pins.
+        """
         authorize_context(ctx)
         if task_backlog_writes_provider is None:
             raise RuntimeError("task backlog writes provider is not configured")
+        if base_sha is not None and base_sha.strip() != "" and pin_base_sha is not True:
+            raise ValueError(
+                "base_sha requires pin_base_sha=True; leave base_sha null to auto-resolve main HEAD at dispatch"
+            )
+        normalized_base_sha = (
+            None if base_sha is None or base_sha.strip() == "" else base_sha
+        )
         request = CreateTaskInput(
             task_id=task_id,
             title=title,
@@ -275,7 +287,7 @@ def register_tools(
             depends_on=tuple(depends_on) if depends_on is not None else (),
             priority=priority,
             branch=branch,
-            base_sha=base_sha,
+            base_sha=normalized_base_sha,
             authorize=authorize,
             phase_assignments=(
                 {key: item.to_domain() for key, item in phase_assignments.items()}
@@ -303,13 +315,27 @@ def register_tools(
         priority: int | None = None,
         branch: str | None = None,
         base_sha: str | None = None,
+        pin_base_sha: bool = False,
         authorize: bool = False,
         phase_assignments: dict[str, PhaseAssignment] | None = None,
     ) -> dict:
-        """Authenticated mutation: update a DRAFT task and optionally authorize it to READY."""
+        """Authenticated mutation: update a DRAFT task and optionally authorize it to READY.
+
+        Leave ``base_sha`` omitted/null to keep existing value, pass ``base_sha=""`` to clear to
+        auto-resolve mode (no ``pin_base_sha`` needed), or pass a commit SHA with ``pin_base_sha=True``.
+        """
         authorize_context(ctx)
         if task_backlog_writes_provider is None:
             raise RuntimeError("task backlog writes provider is not configured")
+        if base_sha is not None and base_sha.strip() != "" and pin_base_sha is not True:
+            raise ValueError(
+                "base_sha requires pin_base_sha=True; pass base_sha='' to clear to auto-resolve mode"
+            )
+        resolved_base_sha = (
+            UNSET
+            if base_sha is None
+            else (None if base_sha.strip() == "" else base_sha)
+        )
         request = UpdateTaskInput(
             task_id=task_id,
             title=UNSET if title is None else title,
@@ -330,7 +356,7 @@ def register_tools(
             depends_on=UNSET if depends_on is None else tuple(depends_on),
             priority=UNSET if priority is None else priority,
             branch=UNSET if branch is None else branch,
-            base_sha=UNSET if base_sha is None else base_sha,
+            base_sha=resolved_base_sha,
             authorize=authorize,
             phase_assignments=(
                 UNSET

@@ -266,7 +266,7 @@ def test_create_task_authorize_routes_to_queued_when_dependencies_unmerged():
             authorize=True,
         )
     )
-    assert queued_merged.status == WorkflowStatus.QUEUED
+    assert queued_merged.status == WorkflowStatus.READY
     assert queued_merged.dependencies_met is True
     ready = create_uc.execute(
         _create_input(
@@ -288,6 +288,6 @@ def test_independent_authorized_task_without_base_sha_is_queued():
     result = CreateTaskUseCase(FakeUoW(), repo).execute(
         _create_input(branch="codex/queued", authorize=True)
     )
-    assert result.status == WorkflowStatus.QUEUED
+    assert result.status == WorkflowStatus.READY
     assert result.base_sha is None
-    assert repo.events[-1][-1] == "TASK_QUEUED"
+    assert repo.events[-1][-1] == "TASK_AUTHORIZED"

@@ -63,7 +63,9 @@ def resolve_authorized_status(
     dependencies_met: bool,
 ) -> tuple[WorkflowStatus, str]:
     """Validate authorization contract and return (status, event_action)."""
-    if dependencies_met and base_sha is not None:
+    if dependencies_met:
+        if branch is None:
+            raise BusinessRuleError("branch is required when authorizing a task")
         validate_authorization_contract(
             task_id=task_id,
             title=title,
@@ -72,7 +74,7 @@ def resolve_authorized_status(
             definition_of_done=definition_of_done,
             repository=repository,
             branch=branch,
-            base_sha=base_sha,
+            base_sha=base_sha if base_sha is not None else _PLACEHOLDER_BASE_SHA,
             requested_effort=requested_effort,
             risk_level=risk_level,
             require_verified_effort=require_verified_effort,
