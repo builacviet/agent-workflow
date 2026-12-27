@@ -1,6 +1,6 @@
 """Layer: Application
 Responsibility: Emit zero-LLM structured phase telemetry events and measure workspace diff metrics.
-Dependencies: Python standard library only.
+Dependencies: Python standard library and shared runtime error contracts.
 """
 
 from __future__ import annotations
@@ -12,6 +12,8 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+
+from agent_workflow.application.exceptions import RuntimeExecutionError
 
 _SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", ".venv", ".runtime"})
 _MAX_DIFF_FILE_BYTES = 262_144
@@ -53,10 +55,20 @@ def classify_phase_outcome(exc: BaseException | None) -> str:
         return "timeout"
     if getattr(exc, "container_returncode", None) == 124:
         return "timeout"
-    if isinstance(exc, TimeoutError):
+    # Keep the Application layer free of subprocess imports. TimeoutExpired is
+    # still recognized by its standard-library type identity.
+    if isinstance(exc, TimeoutError) or (
+        type(exc).__module__ == "subprocess" and type(exc).__name__ == "TimeoutExpired"
+    ):
         return "timeout"
+    # RuntimeExecutionError messages are authored by the runtime boundary. Do
+    # not scan arbitrary exception text: it may include captured pytest output.
     message = str(exc).lower()
-    if "timed out" in message or "timeout" in message or "deadline" in message:
+    if (
+        isinstance(exc, RuntimeExecutionError)
+        and message.startswith(("runtime ", "container ", "docker "))
+        and any(signal in message for signal in (" timed out", " timeout", "deadline"))
+    ):
         return "timeout"
     return "failed"
 
