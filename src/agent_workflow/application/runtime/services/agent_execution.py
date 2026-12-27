@@ -70,6 +70,10 @@ from agent_workflow.application.runtime.services.test_retry import (
     sanitize_test_failure_summary,
     test_failure_fingerprint,
 )
+from agent_workflow.application.runtime.services.transient_retry import (
+    is_transient_infra_error,
+    run_with_transient_retry,
+)
 from agent_workflow.application.task.use_cases.get_coder_assignment import (
     CoderAssignmentOutput,
     DispatchAssignment,
@@ -625,8 +629,14 @@ class AgentExecutionService:
                 _phase(engine, dispatch_id),
             ):
                 try:
-                    prepare_output = engine.run_stage(
-                        claim, stage, "prepare", prepare_input
+                    prepare_output = run_with_transient_retry(
+                        lambda: engine.run_stage(
+                            claim, stage, "prepare", prepare_input
+                        ),
+                        phase="prepare",
+                        delays_s=(5, 15),
+                        require_leadership=engine.require_leadership,
+                        check_budget=check_deadline,
                     )
                 except BaseException as exc:
                     _emit_stage_substep_telemetry(
@@ -718,11 +728,47 @@ class AgentExecutionService:
                     before_snapshot = snapshot_workspace_files(source)
                     if initial_snapshot is None:
                         initial_snapshot = before_snapshot
-                    output, observed_image_id = engine.run_code(
-                        claim, source, plan, request, current_prompt, approved_image_id
-                    )
-                    runtime_result = self._registry.result(
-                        request, output, observed_image_id=observed_image_id
+
+                    def run_code_attempt():
+                        output, observed_image_id = engine.run_code(
+                            claim,
+                            source,
+                            plan,
+                            request,
+                            current_prompt,
+                            approved_image_id,
+                        )
+                        runtime_result = self._registry.result(
+                            request, output, observed_image_id=observed_image_id
+                        )
+                        return output, observed_image_id, runtime_result
+
+                    def retry_code_error(exc: BaseException) -> bool:
+                        # A failed CLI receipt is retryable only when the attempt
+                        # produced no source changes. Retrying after a diff exists
+                        # could overwrite valid work or rerun a completed phase.
+                        if not is_transient_infra_error(exc):
+                            return False
+                        if isinstance(exc, TimeoutError):
+                            try:
+                                engine.require_leadership()
+                            except Exception:
+                                # A timeout concurrent with lock loss is a
+                                # terminal attempt failure, not a retry signal.
+                                return False
+                        if "invalid codex receipt: expecting value" in str(exc).lower():
+                            return workspace.source_digest(source) == before_digest
+                        return True
+
+                    output, observed_image_id, runtime_result = (
+                        run_with_transient_retry(
+                            run_code_attempt,
+                            phase="code",
+                            delays_s=(5,),
+                            require_leadership=engine.require_leadership,
+                            check_budget=check_deadline,
+                            retryable=retry_code_error,
+                        )
                     )
                     if isinstance(output, bytes):
                         usage = parse_telemetry_from_stderr(
