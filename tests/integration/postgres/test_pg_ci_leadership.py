@@ -29,7 +29,7 @@ from agent_workflow.interfaces.cli.ci_controller import (
     run_ci_pass,
 )
 from tests.integration.postgres.test_pg_controller_leadership import Leader
-from tests.unit.test_worker_config import ci_settings
+from tests.unit.infrastructure.test_worker_config import ci_settings
 
 REPO = "builacviet/agent-workflow"
 SHA = "b" * 40

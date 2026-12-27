@@ -11,7 +11,7 @@ def test_packaged_reference_available():
 
 
 def test_retired_packages_and_entrypoints_are_absent():
-    source = Path(__file__).resolve().parents[2] / "src"
+    source = Path(__file__).resolve().parents[3] / "src"
     assert not (source / "my_wfc").exists()
     assert not (source / "order_service").exists()
     assert not (source / "agent_workflow" / "mcp").exists()

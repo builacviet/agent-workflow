@@ -20,7 +20,7 @@ from agent_workflow.domain.exceptions import DomainError
 from agent_workflow.infrastructure.logging.json_formatter import ci_log_scope
 from agent_workflow.interfaces.cli import ci_controller
 from agent_workflow.observability.correlation import get_correlation_id
-from tests.unit.test_worker_config import ci_settings
+from tests.unit.infrastructure.test_worker_config import ci_settings
 
 
 def test_one_shot_passes_typed_request_and_renders_typed_response(capsys):

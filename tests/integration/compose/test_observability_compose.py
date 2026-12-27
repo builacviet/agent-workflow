@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 OBS_DIR = ROOT / "ops" / "observability"
 COMPOSE_OBS = ROOT / "compose.observability.yaml"
 GUIDE = ROOT / "docs" / "guides" / "observability.md"

@@ -67,7 +67,14 @@ from agent_workflow.interfaces.mcp.review_request import Submission
 from agent_workflow.interfaces.mcp.server import build_mcp_server
 from agent_workflow.interfaces.review_assignment_response import review_context_response
 from tests.fixtures.pg_task_fixtures import authorize_task, record_handoff
-from tests.unit.test_agent_workflow import BASE, HEAD, NEXT, REPO, payload, spec
+from tests.unit.infrastructure.test_agent_workflow import (
+    BASE,
+    HEAD,
+    NEXT,
+    REPO,
+    payload,
+    spec,
+)
 
 mcp = build_mcp_server()
 

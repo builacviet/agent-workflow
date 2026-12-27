@@ -17,7 +17,10 @@ from agent_workflow.composition import dispatch_deps
 from agent_workflow.composition.mcp_deps import review_queue_provider
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.infrastructure.database.session_factory import PostgresFactory
-from tests.unit.test_worker_config import controller_settings, worker_settings
+from tests.unit.infrastructure.test_worker_config import (
+    controller_settings,
+    worker_settings,
+)
 
 
 @pytest.mark.parametrize(

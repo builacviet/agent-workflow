@@ -41,10 +41,10 @@ from agent_workflow.workers.trusted_git.infrastructure import (
     repository as worker_repository,
 )
 from tests.policy.test_trusted_git_boundary import publish
-from tests.unit.test_agent_runtime import assignment_for
-from tests.unit.test_agent_workflow import spec
-from tests.unit.test_runtime_plugins import FAKE_IMAGE_ID, FakePlugin
-from tests.unit.test_worker_config import worker_settings
+from tests.unit.application.test_agent_runtime import assignment_for
+from tests.unit.infrastructure.test_agent_workflow import spec
+from tests.unit.infrastructure.test_runtime_plugins import FAKE_IMAGE_ID, FakePlugin
+from tests.unit.infrastructure.test_worker_config import worker_settings
 
 
 @pytest.fixture

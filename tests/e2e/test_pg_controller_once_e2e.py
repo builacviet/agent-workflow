@@ -65,8 +65,8 @@ from tests.integration.postgres.test_pg_worker_wiring import (
     _bind_dependencies,
     compose_postgres_controller,
 )
-from tests.unit.test_agent_runtime import assignment_for
-from tests.unit.test_worker_config import (
+from tests.unit.application.test_agent_runtime import assignment_for
+from tests.unit.infrastructure.test_worker_config import (
     controller_settings,
     worker_settings,
     yaml_document,

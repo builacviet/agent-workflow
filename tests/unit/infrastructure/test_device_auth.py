@@ -20,12 +20,12 @@ from agent_workflow.infrastructure.runtime.registry import (
     RuntimeRegistry,
     runtime_spec_from_config,
 )
-from tests.unit.test_worker_config import worker_settings
+from tests.unit.infrastructure.test_worker_config import worker_settings
 
 
 def test_worker_entrypoint_uses_trusted_git_module():
     source = (
-        Path(__file__).resolve().parents[2]
+        Path(__file__).resolve().parents[3]
         / "src/agent_workflow/workers/trusted_git/cli.py"
     ).read_text()
     assert "agent_workflow.workers.trusted_git.main" in source
@@ -196,7 +196,7 @@ def test_entry_uses_file_login_without_api_key(tmp_path, monkeypatch, logged_in)
     with pytest.raises(SystemExit) as result:
         runpy.run_path(
             str(
-                Path(__file__).resolve().parents[2]
+                Path(__file__).resolve().parents[3]
                 / "src/agent_workflow/workers/agent_runtime/interfaces/cli.py"
             ),
             run_name="__main__",

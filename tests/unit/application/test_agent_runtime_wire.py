@@ -21,7 +21,7 @@ from agent_workflow.infrastructure.runtime.docker_runtime import DockerRuntime
 from agent_workflow.infrastructure.runtime.registry import RuntimeRegistry
 from agent_workflow.infrastructure.runtime.sandbox import SandboxManager
 from agent_workflow.workers.agent_runtime.infrastructure import codex_executor
-from tests.unit.test_worker_config import worker_settings
+from tests.unit.infrastructure.test_worker_config import worker_settings
 
 
 @pytest.fixture
@@ -101,7 +101,7 @@ def test_controller_to_entrypoint_to_executor_to_registry(
         with pytest.raises(SystemExit) as result:
             runpy.run_path(
                 str(
-                    Path(__file__).resolve().parents[2]
+                    Path(__file__).resolve().parents[3]
                     / "src/agent_workflow/workers/agent_runtime/interfaces/cli.py"
                 ),
                 run_name="__main__",
@@ -262,7 +262,7 @@ def test_strict_receipt(boundary, mutation):
 def test_shared_fake_host_with_real_codex_registry_runs_all_phases():
     # PG lifecycle tests reuse this host. Exercise its real registry seam offline
     # too, so a skipped PG suite cannot hide a raw-output fixture regression.
-    from tests.unit.test_agent_runtime import (
+    from tests.unit.application.test_agent_runtime import (
         HEAD,
         FakeDispatch,
         FakeRuntime,

@@ -2,7 +2,7 @@
 
 import pytest
 
-from tests.unit.test_worker_config import worker_settings
+from tests.unit.infrastructure.test_worker_config import worker_settings
 
 
 def test_cleanup_remains_available_after_deadline(monkeypatch, tmp_path):

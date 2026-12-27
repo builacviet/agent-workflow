@@ -18,7 +18,7 @@ from agent_workflow.application.exceptions import ApplicationError
 from agent_workflow.composition import ci_deps
 from agent_workflow.interfaces.cli import ci_controller as ci_cli
 from agent_workflow.interfaces.cli.controller_cli import run_controller_cli
-from tests.unit.test_worker_config import ci_settings
+from tests.unit.infrastructure.test_worker_config import ci_settings
 
 CONTROLLER_MODULE = "agent_workflow.interfaces.cli.controller"
 

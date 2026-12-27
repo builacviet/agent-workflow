@@ -17,7 +17,7 @@ from agent_workflow.domain.states import (
     WorkflowStatus as DomainWorkflowStatus,
 )
 
-SRC_ROOT = Path(__file__).resolve().parents[2] / "src" / "agent_workflow"
+SRC_ROOT = Path(__file__).resolve().parents[3] / "src" / "agent_workflow"
 
 
 def test_domain_states_reexports_contract_enums() -> None:

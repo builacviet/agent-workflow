@@ -296,7 +296,10 @@ def test_production_publish_presentation_emits_exact_wire_receipt(
 ):
     from contextlib import nullcontext
 
-    from tests.unit.test_r1_04_publish_uncertainty import _publish_harness, _selected_pr
+    from tests.unit.workers.test_trusted_git_publish_uncertainty import (
+        _publish_harness,
+        _selected_pr,
+    )
 
     pr = _selected_pr()
     worker, app, data, _, _ = _publish_harness(
@@ -329,7 +332,7 @@ def test_production_publish_presentation_emits_exact_wire_receipt(
 def test_publication_verification_failure_never_returns_receipt(
     monkeypatch, tmp_path, failed_verify
 ):
-    from tests.unit.test_r1_04_publish_uncertainty import _publish_harness
+    from tests.unit.workers.test_trusted_git_publish_uncertainty import _publish_harness
 
     worker, app, data, calls, api = _publish_harness(
         tmp_path, monkeypatch, existing_pr=[]
@@ -370,7 +373,10 @@ def test_invalid_phase_rejected_before_wire_or_auth(monkeypatch, phase):
 def test_missing_first_publish_evidence_never_becomes_explicit_null(
     monkeypatch, tmp_path, existing, missing
 ):
-    from tests.unit.test_r1_04_publish_uncertainty import _publish_harness, _selected_pr
+    from tests.unit.workers.test_trusted_git_publish_uncertainty import (
+        _publish_harness,
+        _selected_pr,
+    )
 
     pr = _selected_pr()
     worker, app, data, calls, _ = _publish_harness(

@@ -27,7 +27,7 @@ from agent_workflow.interfaces.webhook import server as webhook_server
 from agent_workflow.interfaces.webhook.github_receiver import GitHubWebhookReceiver
 from agent_workflow.interfaces.webhook.http_server import WebhookHTTPServer
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 
 
 @contextmanager

@@ -226,7 +226,7 @@ def test_auto_merge_blocks_protected_gate_tests_and_conftest(tmp_path: Path) -> 
 def test_no_scope_explosion_on_real_repo_and_fast_runtime() -> None:
     import time
 
-    repo_root = Path(__file__).resolve().parents[2]
+    repo_root = Path(__file__).resolve().parents[3]
     started = time.monotonic()
     merged, auto_added, _, _, protected = MODULE.auto_merge_non_protected_tests(
         repo_root,

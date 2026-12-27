@@ -31,7 +31,7 @@ from agent_workflow.infrastructure.runtime.sandbox import (
     SandboxPolicy,
     SandboxRunResult,
 )
-from tests.unit.test_worker_config import worker_settings
+from tests.unit.infrastructure.test_worker_config import worker_settings
 
 _FIXTURE_PIN = "sha256:" + "b" * 64
 _ENGINE_INFO = (

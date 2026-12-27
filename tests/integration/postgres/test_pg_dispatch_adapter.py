@@ -52,8 +52,8 @@ from agent_workflow.infrastructure.postgres_leadership import (
     PostgresLeadershipLock,
 )
 from tests.fixtures.pg_task_fixtures import authorize_task
-from tests.unit.test_agent_workflow import HEAD, NEXT, spec
-from tests.unit.test_worker_config import controller_settings
+from tests.unit.infrastructure.test_agent_workflow import HEAD, NEXT, spec
+from tests.unit.infrastructure.test_worker_config import controller_settings
 
 
 @pytest.fixture
@@ -776,7 +776,7 @@ def test_controller_entrypoint_fake_worker_pg_lifecycle(
     from agent_workflow.composition import dispatch_deps
     from agent_workflow.infrastructure.runtime import sandbox
     from agent_workflow.interfaces.cli import dispatch_controller as dispatch_cli
-    from tests.unit.test_agent_runtime import FakeRuntime
+    from tests.unit.application.test_agent_runtime import FakeRuntime
 
     _, observer, task_id = setup
     monkeypatch.setenv("WFC_SANDBOX_STATE_DIR", str(tmp_path / "fences"))

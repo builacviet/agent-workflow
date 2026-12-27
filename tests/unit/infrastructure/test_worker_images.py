@@ -35,9 +35,9 @@ from agent_workflow.infrastructure.runtime import docker_runtime, sandbox
 from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
 from agent_workflow.infrastructure.runtime.registry import RuntimeRegistry
 from agent_workflow.infrastructure.runtime.worker_config import validate_image_ids
-from tests.unit.test_worker_config import worker_settings
+from tests.unit.infrastructure.test_worker_config import worker_settings
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 TRUSTED = "sha256:" + "1" * 64
 RUNTIME = "sha256:" + "2" * 64
 PINS = {"trusted_git_image_id": TRUSTED, "agent_runtime_image_id": RUNTIME}

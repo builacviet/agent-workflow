@@ -97,8 +97,8 @@ from agent_workflow.interfaces.cli.ci_controller import (
     run_ci_watch,
 )
 from tests.fixtures.pg_task_fixtures import authorize_task, record_handoff
-from tests.unit.test_agent_workflow import BASE, HEAD, NEXT, REPO, spec
-from tests.unit.test_worker_config import ci_settings
+from tests.unit.infrastructure.test_agent_workflow import BASE, HEAD, NEXT, REPO, spec
+from tests.unit.infrastructure.test_worker_config import ci_settings
 
 PR = 21
 INSTALLATION = 17

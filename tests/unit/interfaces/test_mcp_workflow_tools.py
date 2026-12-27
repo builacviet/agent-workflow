@@ -31,7 +31,14 @@ from agent_workflow.application.review.use_cases.list_review_queue import (
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.infrastructure.database.session_factory import PostgresFactory
 from agent_workflow.interfaces.mcp.server import build_mcp_server
-from tests.unit.test_agent_workflow import BASE, HEAD, REPO, finding, payload, spec
+from tests.unit.infrastructure.test_agent_workflow import (
+    BASE,
+    HEAD,
+    REPO,
+    finding,
+    payload,
+    spec,
+)
 
 mcp = build_mcp_server()
 
@@ -54,7 +61,7 @@ assert {"ping", "get_server_info", "list_review_queue"} <= {tool.name for tool i
 """
     subprocess.run(
         [sys.executable, "-c", script],
-        cwd=Path(__file__).resolve().parents[2] / "src",
+        cwd=Path(__file__).resolve().parents[3] / "src",
         check=True,
     )
 
@@ -475,7 +482,7 @@ def test_review_writes_use_cases_authorize_and_close(
 
 def test_submit_review_fastmcp_schema_matches_baseline():
     expected = (
-        Path(__file__).resolve().parents[1]
+        Path(__file__).resolve().parents[2]
         / "fixtures"
         / "submit_review_input_schema.json"
     )

@@ -36,7 +36,7 @@ from agent_workflow.infrastructure.postgres_leadership import (
     PostgresLeadershipLock,
 )
 from agent_workflow.infrastructure.runtime.registry import RuntimeRegistry
-from tests.unit.test_worker_config import worker_settings
+from tests.unit.infrastructure.test_worker_config import worker_settings
 
 
 def _compose(factory, *, identity):

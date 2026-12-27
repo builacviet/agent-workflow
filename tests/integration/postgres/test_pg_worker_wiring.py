@@ -34,9 +34,9 @@ from agent_workflow.infrastructure.runtime import docker_runtime, sandbox
 from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
 from agent_workflow.infrastructure.runtime.registry import RuntimeRegistry
 from tests.integration.postgres.test_pg_controller_composition import _compose
-from tests.unit.test_agent_runtime import assignment_for
-from tests.unit.test_runtime_plugins import FakePlugin
-from tests.unit.test_worker_config import worker_settings
+from tests.unit.application.test_agent_runtime import assignment_for
+from tests.unit.infrastructure.test_runtime_plugins import FakePlugin
+from tests.unit.infrastructure.test_worker_config import worker_settings
 
 DISPATCH = "a" * 32
 INPUT = "b" * 40
