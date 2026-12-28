@@ -616,7 +616,7 @@ def test_claim_failure_rolls_back_and_allows_retry(setup, monkeypatch):
     ledger, factory, task_id = setup
     project = dispatch_ledger._project_claim
 
-    def fail_validation(row):
+    def fail_validation(row, **_kwargs):
         return project(
             SimpleNamespace(
                 dispatch_id=row.dispatch_id,
