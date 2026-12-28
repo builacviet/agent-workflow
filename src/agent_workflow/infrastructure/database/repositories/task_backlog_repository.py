@@ -326,6 +326,7 @@ class PostgresTaskBacklogRepository:
         resume_mode: str,
         reason: str,
         now: float,
+        added_allowed_write_paths: tuple[str, ...] = (),
         completed_review_rounds: int | None = None,
     ) -> None:
         row = self._session.get(Task, record.task_id)
@@ -340,6 +341,10 @@ class PostgresTaskBacklogRepository:
         if not isinstance(metadata, dict):
             raise CorruptedPersistenceDataError("invalid persisted backlog task")
         metadata.update(json.loads(_encode_metadata(record)))
+        if resume_mode == "retry_publish":
+            metadata["resume_mode"] = "retry_publish"
+        else:
+            metadata.pop("resume_mode", None)
         # Release stale blocked dispatch slots in the same transaction as the task update.
         self._session.execute(
             update(AgentDispatch)
@@ -373,7 +378,7 @@ class PostgresTaskBacklogRepository:
                     {
                         "resume_mode": resume_mode,
                         "reason": reason,
-                        "added_allowed_write_paths": list(record.allowed_write_paths),
+                        "added_allowed_write_paths": list(added_allowed_write_paths),
                         "completed_review_rounds": completed_review_rounds,
                     },
                     sort_keys=True,

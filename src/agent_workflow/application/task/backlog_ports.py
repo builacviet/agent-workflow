@@ -91,6 +91,7 @@ class ITaskResumeRepository(Protocol):
         resume_mode: str,
         reason: str,
         now: float,
+        added_allowed_write_paths: tuple[str, ...] = (),
         completed_review_rounds: int | None = None,
     ) -> None: ...
 

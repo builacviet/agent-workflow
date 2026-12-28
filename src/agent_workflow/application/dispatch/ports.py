@@ -32,6 +32,7 @@ class DispatchClaim:
     deadline: float
     round_number: int
     identity: DispatchIdentity
+    resume_mode: str | None = None
 
 
 class CoderAssignment(TypedDict):

@@ -74,6 +74,18 @@ def test_resume_code_preserves_and_extends_scope_and_records_audit():
     assert (
         "Resume instruction: fix the failing edge" in repo.saved["record"].description
     )
+    assert repo.saved["added_allowed_write_paths"] == ("tests/unit",)
+
+
+def test_resume_audit_paths_contains_only_new_scope_entries():
+    repo = _Repository()
+    repo.record = TaskBacklogRecord(
+        **{**repo.record.__dict__, "allowed_write_paths": ("src", "tests/unit")}
+    )
+    ResumeTaskUseCase(_Uow(), repo).execute(
+        ResumeTaskInput("T-1", "resume_code", "fix", ("tests/unit", "docs/new"))
+    )
+    assert repo.saved["added_allowed_write_paths"] == ("docs/new",)
 
 
 def test_resume_rejects_protected_scope_without_owner_confirmation():

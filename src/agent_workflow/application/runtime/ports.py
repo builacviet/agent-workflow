@@ -49,6 +49,10 @@ class IDispatchEvidence(Protocol):
         published_head_sha: str,
     ) -> None: ...
 
+    def record_publish_retry_evidence(
+        self, dispatch_id: str, task_id: str, input_sha: str, published_head_sha: str
+    ) -> None: ...
+
 
 class ICiTracking(Protocol):
     def execute(self, task_id: str, pr_number: int, head_sha: str) -> None: ...

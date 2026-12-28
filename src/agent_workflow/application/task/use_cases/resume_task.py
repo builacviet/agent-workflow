@@ -120,6 +120,9 @@ class ResumeTaskUseCase:
             allowed_paths = tuple(
                 dict.fromkeys((*existing.allowed_write_paths, *added_paths))
             )
+            newly_added_paths = tuple(
+                path for path in added_paths if path not in existing.allowed_write_paths
+            )
             assignments = (
                 existing.phase_assignments
                 if phase_assignments is None
@@ -142,6 +145,7 @@ class ResumeTaskUseCase:
                 resume_mode=request.resume_mode,
                 reason=reason,
                 now=now,
+                added_allowed_write_paths=newly_added_paths,
                 completed_review_rounds=completed_rounds,
             )
             statuses = (

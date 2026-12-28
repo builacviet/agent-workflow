@@ -642,6 +642,24 @@ class AgentExecutionService:
             engine.require_leadership()
             stage, envelope = workspace.prepare_stage(claim, context)
             prepare_input = json.dumps(envelope)
+            if claim.resume_mode == "retry_publish":
+                phase_name = "publish"
+                with _track_phase_telemetry(
+                    claim=claim,
+                    phase="publish",
+                    round_num=review_round,
+                    request=request,
+                ):
+                    with _phase(engine, dispatch_id):
+                        engine.run_stage(claim, stage, "publish", prepare_input)
+                result = workspace.validated_result(stage, claim, context)
+                self._dispatch.record_publish_retry_evidence(
+                    dispatch_id,
+                    claim.task_id,
+                    claim.input_sha,
+                    result.head_sha,
+                )
+                return result.head_sha
             with _track_phase_telemetry(
                 claim=claim,
                 phase="prepare",
