@@ -15,7 +15,7 @@ from agent_workflow.application.runtime.isolated_test import (
 )
 from agent_workflow.observability.redaction import redact_secrets
 
-MAX_LOCAL_TEST_RETRIES = 2
+MAX_LOCAL_TEST_RETRIES = 4
 DEFAULT_MAX_FAILURE_SUMMARY_CHARS = 6000
 
 _CONTROL_CHARS_KEEP_NEWLINES_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
