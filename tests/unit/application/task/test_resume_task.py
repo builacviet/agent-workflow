@@ -25,7 +25,7 @@ class _Uow:
 
 
 class _Repository:
-    def __init__(self, status=WorkflowStatus.BLOCKED):
+    def __init__(self, status=WorkflowStatus.BLOCKED, current_head_sha="b" * 40):
         self.record = TaskBacklogRecord(
             task_id="T-1",
             title="Task",
@@ -46,6 +46,7 @@ class _Repository:
             status=status,
             created_at=1.0,
             updated_at=2.0,
+            current_head_sha=current_head_sha,
         )
         self.saved = None
 
@@ -75,6 +76,32 @@ def test_resume_code_preserves_and_extends_scope_and_records_audit():
         "Resume instruction: fix the failing edge" in repo.saved["record"].description
     )
     assert repo.saved["added_allowed_write_paths"] == ("tests/unit",)
+
+
+def test_resume_code_without_prior_head_requires_reopening_task():
+    uow = _Uow()
+    repo = _Repository(current_head_sha=None)
+
+    with pytest.raises(BusinessRuleError, match="reopen_blocked_task"):
+        ResumeTaskUseCase(uow, repo).execute(
+            ResumeTaskInput("T-1", "resume_code", "fix the failure")
+        )
+
+    assert not uow.committed
+    assert repo.saved is None
+
+
+def test_resume_code_with_prior_head_succeeds():
+    uow = _Uow()
+    repo = _Repository(current_head_sha="b" * 40)
+
+    result = ResumeTaskUseCase(uow, repo).execute(
+        ResumeTaskInput("T-1", "resume_code", "fix the failure")
+    )
+
+    assert uow.committed
+    assert result.status is WorkflowStatus.DRAFT
+    assert repo.saved["resume_mode"] == "resume_code"
 
 
 def test_resume_audit_paths_contains_only_new_scope_entries():

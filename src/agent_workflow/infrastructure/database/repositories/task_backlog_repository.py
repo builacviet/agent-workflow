@@ -113,6 +113,7 @@ def _decode_record(row: Task, depends_on: tuple[str, ...]) -> TaskBacklogRecord:
         updated_at=row.updated_at,
         synthetic=synthetic,
         phase_assignments=phase_assignments,
+        current_head_sha=row.current_head_sha,
     )
 
 

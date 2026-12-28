@@ -121,6 +121,7 @@ class TaskBacklogRecord:
     phase_assignments: Mapping[str, PhaseAssignment] = field(
         default_factory=lambda: _EMPTY_PHASE_ASSIGNMENTS
     )
+    current_head_sha: str | None = None
 
 
 @dataclass(frozen=True)

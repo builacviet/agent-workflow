@@ -239,7 +239,7 @@ def test_fail_once_then_coder_fixes_and_passes_continues_to_publish(caplog):
     assert stages_run == ["prepare", "code", "test", "code", "test", "publish"]
     assert len(code_prompts) == 2
     retry_prompt = code_prompts[1]
-    assert "[LOCAL TEST FAILURE - RETRY ROUND 1/2]" in retry_prompt
+    assert "[LOCAL TEST FAILURE - RETRY ROUND 1/4]" in retry_prompt
     assert "exit code 2" in retry_prompt
     assert "FAILED tests/unit/application/runtime/test_x.py::test_a" in retry_prompt
     assert "allowed_write_paths" in retry_prompt
@@ -270,7 +270,7 @@ def test_fail_once_then_coder_fixes_and_passes_continues_to_publish(caplog):
     assert passed_records[0].returncode == 0
 
 
-def test_fail_three_times_exhausts_retries_and_blocks_pre_publish_releasing_slot(
+def test_fail_five_times_exhausts_retries_and_blocks_pre_publish_releasing_slot(
     caplog,
 ):
     caplog.set_level(logging.INFO)
@@ -280,6 +280,8 @@ def test_fail_three_times_exhausts_retries_and_blocks_pre_publish_releasing_slot
         _make_test_failure(
             returncode=1, excerpt="FAILED test_three", duration_ms=103.0
         ),
+        _make_test_failure(returncode=1, excerpt="FAILED test_four", duration_ms=104.0),
+        _make_test_failure(returncode=1, excerpt="FAILED test_five", duration_ms=105.0),
     ]
     service, stages_run, code_prompts, _dispatch, handoff, ci = _build_harness(failures)
 
@@ -309,8 +311,12 @@ def test_fail_three_times_exhausts_retries_and_blocks_pre_publish_releasing_slot
         "test",
         "code",
         "test",
+        "code",
+        "test",
+        "code",
+        "test",
     ]
-    assert len(code_prompts) == 3
+    assert len(code_prompts) == 5
     handoff.execute.assert_not_called()
     ci.execute.assert_not_called()
     assert getattr(exc_info.value, "dispatch_stage", None) == "test"
@@ -329,7 +335,9 @@ def test_fail_three_times_exhausts_retries_and_blocks_pre_publish_releasing_slot
     assert retry_events == [
         ("local_test_retry", 1),
         ("local_test_retry", 2),
-        ("local_test_retry_exhausted", 2),
+        ("local_test_retry", 3),
+        ("local_test_retry", 4),
+        ("local_test_retry_exhausted", 4),
     ]
 
 

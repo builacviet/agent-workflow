@@ -46,7 +46,10 @@ type RecommendedAction =
   | { kind: 'reopen'; label: string }
   | { kind: 'agents'; label: string };
 
-function getRecommendedAction(code: string): RecommendedAction {
+function getRecommendedAction(
+  code: string,
+  hasPriorHead: boolean,
+): RecommendedAction {
   switch (code) {
     case 'PUBLISH_TRANSIENT_FAILED':
       return { kind: 'resume', mode: 'retry_publish', label: 'Retry Publish' };
@@ -61,8 +64,14 @@ function getRecommendedAction(code: string): RecommendedAction {
       return { kind: 'agents', label: 'Agents & Routing' };
     case 'ORPHAN_DISPATCH_EXPIRED':
       return { kind: 'reopen', label: 'Reopen Task' };
+    case 'LOCAL_TEST_RETRY_EXHAUSTED':
+      return hasPriorHead
+        ? { kind: 'resume', mode: 'resume_code', label: 'Resume Code' }
+        : { kind: 'reopen', label: 'Reopen Task' };
     default:
-      return { kind: 'resume', mode: 'resume_code', label: 'Resume Code' };
+      return hasPriorHead
+        ? { kind: 'resume', mode: 'resume_code', label: 'Resume Code' }
+        : { kind: 'reopen', label: 'Reopen Task' };
   }
 }
 
@@ -252,8 +261,9 @@ export function TaskDetailView({
     task.max_review_rounds,
   );
   const errorInfo = task.error_info ?? null;
+  const hasPriorHead = Boolean(task.current_head_sha);
   const recommendedAction = errorInfo
-    ? getRecommendedAction(errorInfo.code)
+    ? getRecommendedAction(errorInfo.code, hasPriorHead)
     : null;
   const rawDetailText =
     errorInfo?.raw_detail ||
@@ -264,7 +274,9 @@ export function TaskDetailView({
     task.status === 'ESCALATED' && !canReopen;
 
   const openSmartResumeMode = (mode: ResumeMode) => {
-    setResumeMode(mode);
+    setResumeMode(
+      mode === 'resume_code' && !hasPriorHead ? 'retry_publish' : mode,
+    );
     setShowReopenForm(false);
     setShowSmartResume(true);
     if (mode === 'extra_review_round') {
@@ -500,7 +512,11 @@ export function TaskDetailView({
                   recommendedAction?.kind !== 'resume' && (
                     <button
                       type="button"
-                      onClick={() => openSmartResumeMode('resume_code')}
+                      onClick={() =>
+                        openSmartResumeMode(
+                          hasPriorHead ? 'resume_code' : 'retry_publish',
+                        )
+                      }
                       className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50"
                     >
                       <RefreshCw className="h-3.5 w-3.5" /> Smart Resume
@@ -548,7 +564,9 @@ export function TaskDetailView({
               <form onSubmit={handleSmartResume} className="mt-3 grid gap-2 border-t border-red-200 pt-3 sm:grid-cols-2">
                 <label className="text-xs text-[#374151]">Resume mode
                   <select value={resumeMode} onChange={(e) => setResumeMode(e.target.value as typeof resumeMode)} className="mt-1 w-full rounded border border-gray-300 bg-white p-2">
-                    <option value="resume_code">Resume code</option>
+                    {hasPriorHead && (
+                      <option value="resume_code">Resume code</option>
+                    )}
                     <option value="retry_publish">Retry publish</option>
                     <option value="extra_review_round">Extra review round (Owner)</option>
                   </select>

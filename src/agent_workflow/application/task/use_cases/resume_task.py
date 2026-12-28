@@ -86,6 +86,15 @@ class ResumeTaskUseCase:
             if DispatchStatus.ACTIVE.value in open_statuses:
                 raise BusinessRuleError("cannot resume task with an ACTIVE dispatch")
 
+            if (
+                request.resume_mode == "resume_code"
+                and existing.current_head_sha is None
+            ):
+                raise BusinessRuleError(
+                    "resume_code requires a prior published commit; use "
+                    "reopen_blocked_task to return the task to a clean DRAFT"
+                )
+
             now = self._clock()
             next_status = {
                 "resume_code": WorkflowStatus.DRAFT,
