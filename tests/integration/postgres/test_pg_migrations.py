@@ -99,7 +99,7 @@ def test_postgres_baseline_tables_and_version():
                 conn.execute(
                     sa.text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "pg02n_ready_null_base_sha"
+                == "pg02o_dispatch_error_code"
             )
     finally:
         engine.dispose()
@@ -784,10 +784,10 @@ def test_queued_dependency_promotion_migration_matches_model_and_factory():
     )
     graph = ScriptDirectory.from_config(config)
     assert all(len(rev.revision) <= 32 for rev in graph.walk_revisions())
-    assert graph.get_current_head() == EXPECTED_REVISION == "pg02n_ready_null_base_sha"
+    assert graph.get_current_head() == EXPECTED_REVISION == "pg02o_dispatch_error_code"
     revision = graph.get_revision("pg02j_queued_promotion")
     status_revision = graph.get_revision("pg02m_ready_status")
-    current_revision = graph.get_revision(EXPECTED_REVISION)
+    current_revision = graph.get_revision("pg02n_ready_null_base_sha")
     assert revision is not None
     assert status_revision is not None
     assert current_revision is not None
@@ -821,7 +821,7 @@ def test_dynamic_agent_config_migration_matches_model_and_factory():
         "script_location", str(Path(__file__).resolve().parents[3] / "alembic")
     )
     graph = ScriptDirectory.from_config(config)
-    assert graph.get_current_head() == EXPECTED_REVISION == "pg02n_ready_null_base_sha"
+    assert graph.get_current_head() == EXPECTED_REVISION == "pg02o_dispatch_error_code"
     revision = graph.get_revision("pg02k_dynamic_agent_config")
     assert revision is not None
     assert revision.down_revision == "pg02j_queued_promotion"
@@ -948,6 +948,90 @@ def test_queued_dependency_promotion_upgrade_and_downgrade():
                         "'codex/q2', NULL, 'medium', 1, 'QUEUED', 4.0, 4.0)"
                     )
                 )
+            transaction.rollback()
+    finally:
+        engine.dispose()
+
+
+def test_dispatch_error_code_migration_and_check_constraint():
+    import uuid
+
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+
+    root = Path(__file__).resolve().parents[3]
+    config = Config()
+    config.set_main_option("script_location", str(root / "alembic"))
+    revision = ScriptDirectory.from_config(config).get_revision(
+        "pg02o_dispatch_error_code"
+    )
+    assert revision.down_revision == "pg02n_ready_null_base_sha"
+
+    schema = "pg02o_" + uuid.uuid4().hex
+    engine = _test_engine()
+    assert engine.url.database in {"workflow_test", "workflow_ci"}
+    try:
+        with engine.connect() as conn, conn.begin() as transaction:
+            conn.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
+            conn.execute(sa.text(f'SET LOCAL search_path TO "{schema}"'))
+            conn.execute(
+                sa.text(
+                    "CREATE TABLE agent_dispatches ("
+                    "dispatch_id TEXT PRIMARY KEY, "
+                    "status TEXT NOT NULL, "
+                    "detail TEXT NOT NULL DEFAULT ''"
+                    ")"
+                )
+            )
+            conn.execute(
+                sa.text(
+                    "INSERT INTO agent_dispatches (dispatch_id, status) "
+                    "VALUES ('hist-1', 'DONE')"
+                )
+            )
+
+            # Idempotent upgrade.
+            with Operations.context(MigrationContext.configure(conn)):
+                revision.module.upgrade()
+                revision.module.upgrade()
+
+            assert (
+                conn.execute(
+                    sa.text(
+                        "SELECT error_code FROM agent_dispatches WHERE dispatch_id = 'hist-1'"
+                    )
+                ).scalar_one()
+                is None
+            )
+
+            conn.execute(
+                sa.text(
+                    "INSERT INTO agent_dispatches (dispatch_id, status, error_code) "
+                    "VALUES ('valid-1', 'BLOCKED', 'WORKER_TIMEOUT')"
+                )
+            )
+            with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+                conn.execute(
+                    sa.text(
+                        "INSERT INTO agent_dispatches (dispatch_id, status, error_code) "
+                        "VALUES ('bad-1', 'BLOCKED', 'NOT_A_VALID_CODE')"
+                    )
+                )
+
+            # Idempotent downgrade.
+            with Operations.context(MigrationContext.configure(conn)):
+                revision.module.downgrade()
+                revision.module.downgrade()
+
+            cols = {
+                col["name"]
+                for col in sa.inspect(conn).get_columns(
+                    "agent_dispatches", schema=schema
+                )
+            }
+            assert "error_code" not in cols
             transaction.rollback()
     finally:
         engine.dispose()

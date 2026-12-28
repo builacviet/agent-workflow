@@ -977,9 +977,11 @@ def test_pg_once_runs_native_dev_stages(
             "release",
         ]
         if fault == "mutated_test":
-            events.block.assert_called_once_with(dispatch_id, ANY, pre_publish=True)
+            events.block.assert_called_once_with(
+                dispatch_id, ANY, pre_publish=True, error_code=ANY
+            )
         else:
-            events.block.assert_called_once_with(dispatch_id, ANY)
+            events.block.assert_called_once_with(dispatch_id, ANY, error_code=ANY)
         connection.begin.assert_not_called()
         session.commit.assert_not_called()
         transaction.commit.assert_not_called()

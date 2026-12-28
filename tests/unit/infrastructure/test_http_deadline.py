@@ -184,9 +184,11 @@ def test_trickle_timeout_runs_cleanup_and_blocks_dispatch(loopback):
     assert effects == ["cleanup"]
     assert all(process.poll() is not None for process in loopback.processes)
     ports.ledger.finish.assert_not_called()
-    ports.ledger.block.assert_called_once_with("dispatch", ANY)
+    ports.ledger.block.assert_called_once_with(
+        "dispatch", ANY, error_code="WORKER_TIMEOUT"
+    )
     assert ports.mock_calls.index(
-        call.ledger.block("dispatch", ANY)
+        call.ledger.block("dispatch", ANY, error_code="WORKER_TIMEOUT")
     ) < ports.mock_calls.index(call.leadership.release())
 
 

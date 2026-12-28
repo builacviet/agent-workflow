@@ -26,6 +26,10 @@ from agent_workflow.application.exceptions import (
     RuntimeContractError,
 )
 from agent_workflow.budget import check_deadline
+from agent_workflow.contracts.error_codes import (
+    WorkflowErrorCode,
+    classify_error_detail,
+)
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import DispatchStatus, WorkflowStatus
@@ -48,6 +52,20 @@ from agent_workflow.infrastructure.database.unit_of_work import SqlAlchemyUnitOf
 _PRE_LAUNCH = "PRE_LAUNCH"
 _PRE_LAUNCH_PREFIX = f"{_PRE_LAUNCH} | "
 _BLOCKED = "Operator reconciliation required; do not retry automatically"
+_VALID_ERROR_CODES = frozenset(code.value for code in WorkflowErrorCode)
+
+
+def _resolve_error_code(
+    error_code: str | WorkflowErrorCode | None,
+    detail: str | None,
+) -> str:
+    if isinstance(error_code, WorkflowErrorCode):
+        return error_code.value
+    if isinstance(error_code, str):
+        cleaned = error_code.strip()
+        if cleaned in _VALID_ERROR_CODES:
+            return cleaned
+    return classify_error_detail(detail).code.value
 
 
 def _is_pre_launch_detail(detail: object) -> bool:
@@ -563,6 +581,7 @@ class PostgresDispatchLedger:
         detail: str | None = None,
         *,
         pre_publish: bool = False,
+        error_code: str | WorkflowErrorCode | None = None,
     ) -> None:
         with (
             self.factory.get_scoped_session() as session,
@@ -609,12 +628,18 @@ class PostgresDispatchLedger:
                     row.detail = f"{cleaned[:max_detail]} | {_BLOCKED}"
                 else:
                     row.detail = _BLOCKED
+                row.error_code = _resolve_error_code(error_code, detail)
                 if session.is_modified(row):
                     session.flush()
                     unit.commit()
 
     def escalate_local_test_failure(
-        self, dispatch_id: str, task_id: str, detail: str
+        self,
+        dispatch_id: str,
+        task_id: str,
+        detail: str,
+        *,
+        error_code: str | WorkflowErrorCode | None = None,
     ) -> None:
         """Atomically escalate a task and release its exhausted test dispatch slot."""
         cleaned = " ".join(detail.split())[:400]
@@ -651,6 +676,7 @@ class PostgresDispatchLedger:
             row.status = DispatchStatus.PRE_PUBLISH_BLOCKED.value
             row.slot = None
             row.detail = f"{cleaned} | {_BLOCKED}"[:500]
+            row.error_code = _resolve_error_code(error_code, detail)
             session.flush()
             unit.commit()
 
@@ -810,6 +836,7 @@ class PostgresDispatchLedger:
             )
             row.slot = None if pre_publish else 1
             row.detail = f"{row.detail} | {_BLOCKED}"[:500] if pre_publish else _BLOCKED
+            row.error_code = WorkflowErrorCode.ORPHAN_DISPATCH_EXPIRED.value
             if task.status != WorkflowStatus.BLOCKED:
                 previous_status = task.status
                 task.status = WorkflowStatus.BLOCKED

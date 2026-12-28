@@ -136,7 +136,8 @@ def ledger_env(monkeypatch):
                 "slot INTEGER, "
                 "deadline REAL NOT NULL, "
                 "result_sha TEXT, "
-                "detail TEXT NOT NULL DEFAULT ''"
+                "detail TEXT NOT NULL DEFAULT '', "
+                "error_code TEXT"
                 ")"
             )
         )

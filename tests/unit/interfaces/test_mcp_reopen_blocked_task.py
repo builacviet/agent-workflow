@@ -94,6 +94,7 @@ def _sqlite_session():
                 "deadline REAL NOT NULL, "
                 "result_sha TEXT, "
                 "detail TEXT NOT NULL DEFAULT '', "
+                "error_code TEXT, "
                 "CHECK ((status IN ('ACTIVE','BLOCKED') AND slot = 1) OR (status IN ('DONE','ACKNOWLEDGED') AND slot IS NULL))"
                 ")"
             )

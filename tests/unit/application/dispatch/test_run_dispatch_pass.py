@@ -123,6 +123,7 @@ def test_dynamic_db_mode_blocks_mismatched_assignment_task_id(ports):
         "pass",
         "stage=unknown error=RuntimeContractError: dispatch outside exact task allowlist",
         pre_publish=True,
+        error_code="UNKNOWN_ERROR",
     )
 
 
@@ -148,6 +149,7 @@ def test_stale_assignment_blocks_without_worker_or_cleanup(ports, field, value):
         "pass",
         "stage=unknown error=BusinessRuleError",
         pre_publish=True,
+        error_code="UNKNOWN_ERROR",
     )
     ports.leadership.release.assert_called_once()
 
@@ -180,6 +182,7 @@ def test_ineligible_task_blocks_before_worker_callback(
         "pass",
         "stage=unknown error=RuntimeContractError: dispatch outside exact task allowlist",
         pre_publish=True,
+        error_code="UNKNOWN_ERROR",
     )
     ports.leadership.release.assert_called_once()
 
@@ -200,6 +203,7 @@ def test_expired_claim_stops_before_assignment_and_releases_budget(ports):
         "pass",
         "stage=unknown error=TimeoutError",
         pre_publish=True,
+        error_code="WORKER_TIMEOUT",
     )
     ports.leadership.release.assert_called_once()
     assert operation_timeout(10.0) == 10.0
@@ -239,6 +243,7 @@ def test_worker_deadline_allows_cleanup_and_blocks_before_release(ports, monkeyp
         call.dispatch.block(
             "pass",
             "stage=unknown error=TimeoutError",
+            error_code="WORKER_TIMEOUT",
         ),
         call.leadership.is_held(),
         call.leadership.release(),
@@ -260,7 +265,9 @@ def test_failed_worker_fences_block_and_releases(ports, lost_before_block):
         ports.dispatch.block.assert_not_called()
     else:
         ports.dispatch.block.assert_called_once_with(
-            "pass", "stage=unknown error=RuntimeError"
+            "pass",
+            "stage=unknown error=RuntimeError",
+            error_code="UNKNOWN_ERROR",
         )
     ports.dispatch.finish.assert_not_called()
     ports.agent_execution.release_engine.assert_not_called()
@@ -356,7 +363,9 @@ def test_block_omits_summary_for_non_runtime_exceptions(ports):
         use_case(ports).execute({"T"})
 
     ports.dispatch.block.assert_called_once_with(
-        "pass", "stage=unknown error=ValueError"
+        "pass",
+        "stage=unknown error=ValueError",
+        error_code="UNKNOWN_ERROR",
     )
 
 
@@ -373,7 +382,9 @@ def test_block_still_runs_when_diagnostic_formatting_fails(ports, monkeypatch):
     with pytest.raises(RuntimeError, match="worker crashed"):
         use_case(ports).execute({"T"})
 
-    ports.dispatch.block.assert_called_once_with("pass", None)
+    ports.dispatch.block.assert_called_once_with(
+        "pass", None, error_code="UNKNOWN_ERROR"
+    )
     ports.leadership.release.assert_called_once()
 
 
@@ -409,10 +420,12 @@ def test_pre_publish_worker_failure_marks_pre_publish_blocked(ports, stage):
         status="PRE_PUBLISH_BLOCKED",
         slot_released=True,
     )
+    expected_code = "PREPARE_GIT_FAILED" if stage == "prepare" else "UNKNOWN_ERROR"
     ports.dispatch.block.assert_called_once_with(
         "pass",
         f"stage={stage} error=RuntimeExecutionError: worker failed",
         pre_publish=True,
+        error_code=expected_code,
     )
     ports.dispatch.finish.assert_not_called()
     ports.leadership.release.assert_called_once()
@@ -432,7 +445,10 @@ def test_pre_launch_assignment_failure_marks_pre_publish_blocked(ports):
     )
     ports.agent_execution.execute.assert_not_called()
     ports.dispatch.block.assert_called_once_with(
-        "pass", "stage=unknown error=BusinessRuleError", pre_publish=True
+        "pass",
+        "stage=unknown error=BusinessRuleError",
+        pre_publish=True,
+        error_code="UNKNOWN_ERROR",
     )
     ports.leadership.release.assert_called_once()
 
@@ -454,9 +470,11 @@ def test_publish_or_ambiguous_failure_retains_blocked_slot(ports, stage):
         status="BLOCKED",
         slot_released=False,
     )
+    expected_code = "UNKNOWN_ERROR"
     ports.dispatch.block.assert_called_once_with(
         "pass",
         f"stage={expected_stage} error=RuntimeExecutionError: worker failed",
+        error_code=expected_code,
     )
     ports.leadership.release.assert_called_once()
 
@@ -482,7 +500,10 @@ def test_local_test_retry_exhaustion_escalates_releases_slot_and_notifies_owner(
         case.execute({"T"})
 
     ports.dispatch.escalate_local_test_failure.assert_called_once_with(
-        "pass", "T", "local_test_retry_exhausted: 2 tests failed"
+        "pass",
+        "T",
+        "local_test_retry_exhausted: 2 tests failed",
+        error_code="LOCAL_TEST_RETRY_EXHAUSTED",
     )
     ports.dispatch.block.assert_not_called()
     ports.leadership.release.assert_called_once()

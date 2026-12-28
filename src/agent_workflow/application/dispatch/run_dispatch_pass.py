@@ -37,6 +37,10 @@ from agent_workflow.application.task.use_cases.get_coder_assignment import (
     DispatchAssignment,
 )
 from agent_workflow.budget import dispatch_budget
+from agent_workflow.contracts.error_codes import (
+    WorkflowErrorCode,
+    classify_error_detail,
+)
 from agent_workflow.domain.states import DispatchStatus
 from agent_workflow.domain.task.authorization import REPOSITORY
 from agent_workflow.observability.redaction import sanitize_log_text
@@ -123,16 +127,52 @@ def _is_pre_publish_failure(exc: BaseException, *, worker_started: bool) -> bool
     return isinstance(stage, str) and stage in _PRE_PUBLISH_STAGES
 
 
+_VALID_ERROR_CODES = frozenset(code.value for code in WorkflowErrorCode)
+
+
+def _resolve_exception_error_code(
+    exc: BaseException,
+    detail: str | None,
+) -> str:
+    explicit = getattr(exc, "error_code", None)
+    if isinstance(explicit, WorkflowErrorCode):
+        return explicit.value
+    if isinstance(explicit, str):
+        cleaned = explicit.strip()
+        if cleaned in _VALID_ERROR_CODES:
+            return cleaned
+    return classify_error_detail(detail).code.value
+
+
 def _block_dispatch(
     dispatch: IDispatchRepository,
     dispatch_id: str,
     detail: str | None,
     *,
     pre_publish: bool = False,
+    error_code: str | None = None,
 ) -> None:
+    if pre_publish and error_code is not None:
+        try:
+            dispatch.block(dispatch_id, detail, pre_publish=True, error_code=error_code)
+            return
+        except TypeError as exc:
+            if "unexpected keyword argument" not in str(exc) and "takes" not in str(
+                exc
+            ):
+                raise
     if pre_publish:
         try:
             dispatch.block(dispatch_id, detail, pre_publish=True)
+            return
+        except TypeError as exc:
+            if "unexpected keyword argument" not in str(exc) and "takes" not in str(
+                exc
+            ):
+                raise
+    if error_code is not None:
+        try:
+            dispatch.block(dispatch_id, detail, error_code=error_code)
             return
         except TypeError as exc:
             if "unexpected keyword argument" not in str(exc) and "takes" not in str(
@@ -145,6 +185,28 @@ def _block_dispatch(
         if "positional argument" not in str(exc) and "takes" not in str(exc):
             raise
         dispatch.block(dispatch_id)
+
+
+def _escalate_dispatch(
+    dispatch: IDispatchRepository,
+    dispatch_id: str,
+    task_id: str,
+    reason: str,
+    *,
+    error_code: str | None = None,
+) -> None:
+    if error_code is not None:
+        try:
+            dispatch.escalate_local_test_failure(
+                dispatch_id, task_id, reason, error_code=error_code
+            )
+            return
+        except TypeError as exc:
+            if "unexpected keyword argument" not in str(exc) and "takes" not in str(
+                exc
+            ):
+                raise
+    dispatch.escalate_local_test_failure(dispatch_id, task_id, reason)
 
 
 def _fenced(
@@ -288,14 +350,20 @@ class RunDispatchPassUseCase:
                                 if summary
                                 else "local_test_retry_exhausted"
                             )
+                        escalation_error_code = _resolve_exception_error_code(
+                            exc, reason
+                        )
                         _fenced(
                             guard,
-                            self._dispatch.escalate_local_test_failure,
+                            _escalate_dispatch,
+                            self._dispatch,
                             claim.dispatch_id,
                             claim.task_id,
                             reason,
+                            error_code=escalation_error_code,
                         )
                     else:
+                        block_error_code = _resolve_exception_error_code(exc, detail)
                         _fenced(
                             guard,
                             _block_dispatch,
@@ -303,6 +371,7 @@ class RunDispatchPassUseCase:
                             claim.dispatch_id,
                             detail,
                             pre_publish=pre_publish,
+                            error_code=block_error_code,
                         )
                     blocked = True
                     if isinstance(exc, Exception):
