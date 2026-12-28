@@ -25,6 +25,7 @@ from agent_workflow.application.task.backlog_dtos import (
     CreateTaskInput,
     ListTasksInput,
     ReopenBlockedTaskInput,
+    ResumeTaskInput,
     TaskDetails,
     TaskSummary,
     UpdateTaskInput,
@@ -193,6 +194,7 @@ def register_tools(
     task_backlog_writes_provider=None,
     task_backlog_reads_provider=None,
     task_reopen_provider=None,
+    task_resume_provider=None,
 ):
     """Resolve fresh dependencies only for authorized tool calls."""
 
@@ -525,6 +527,38 @@ def register_tools(
         request = ReopenBlockedTaskInput(task_id=task_id, reason=reason)
         with task_reopen_provider() as reopen_uc:
             return _task_summary_response(reopen_uc.execute(request))
+
+    @mcp.tool()
+    def resume_task(
+        task_id: str,
+        resume_mode: str,
+        reason: str,
+        ctx: Context,
+        add_allowed_write_paths: list[str] | None = None,
+        phase_assignments: dict[str, dict[str, str | None]] | None = None,
+        owner_confirmed_protected_paths: bool = False,
+        owner_confirmed_extra_review: bool = False,
+    ) -> dict:
+        """Authenticated Tech Lead mutation: resume a task in code, publish, or review mode."""
+        authorize_context(ctx)
+        authorize_techlead()
+        if resume_mode == "extra_review_round" and not owner_confirmed_extra_review:
+            raise PermissionError(
+                "extra_review_round requires explicit Owner confirmation"
+            )
+        if task_resume_provider is None:
+            raise RuntimeError("task resume provider is not configured")
+        request = ResumeTaskInput(
+            task_id=task_id,
+            resume_mode=resume_mode,
+            reason=reason,
+            add_allowed_write_paths=tuple(add_allowed_write_paths or ()),
+            phase_assignments=phase_assignments,
+            owner_confirmed_protected_paths=owner_confirmed_protected_paths,
+            owner_confirmed_extra_review=owner_confirmed_extra_review,
+        )
+        with task_resume_provider() as resume_uc:
+            return _task_summary_response(resume_uc.execute(request))
 
     if mcp.settings.auth is None:
         return

@@ -31,6 +31,7 @@ from agent_workflow.application.task.use_cases.list_tasks import ListTasksUseCas
 from agent_workflow.application.task.use_cases.reopen_blocked_task import (
     ReopenBlockedTaskUseCase,
 )
+from agent_workflow.application.task.use_cases.resume_task import ResumeTaskUseCase
 from agent_workflow.application.task.use_cases.update_task import UpdateTaskUseCase
 from agent_workflow.composition.review_deps import (
     create_get_review_context_use_case,
@@ -190,3 +191,18 @@ def postgres_mcp_task_reopen(
         uow = SqlAlchemyUnitOfWork(session)
         repository = PostgresTaskBacklogRepository(session)
         yield ReopenBlockedTaskUseCase(uow, repository, clock=time)
+
+
+@contextmanager
+def postgres_mcp_task_resume(
+    app_config: AppConfig,
+) -> Iterator[ResumeTaskUseCase]:
+    with (
+        PostgresFactory.open(app_config) as factory,
+        factory.get_scoped_session() as session,
+    ):
+        yield ResumeTaskUseCase(
+            SqlAlchemyUnitOfWork(session),
+            PostgresTaskBacklogRepository(session),
+            clock=time,
+        )

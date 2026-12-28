@@ -30,6 +30,7 @@ from agent_workflow.application.runtime.dynamic_config_dtos import (
 from agent_workflow.application.task.backlog_dtos import (
     CreateTaskInput,
     ReopenBlockedTaskInput,
+    ResumeTaskInput,
     TaskSummary,
     UpdateTaskInput,
 )
@@ -40,6 +41,7 @@ from agent_workflow.interfaces.web_api.phases import aggregate_phase_telemetry
 from agent_workflow.interfaces.web_api.schemas import (
     CreateTaskRequest,
     ReopenTaskRequest,
+    ResumeTaskRequest,
     UpdateTaskRequest,
     UpdateTelegramSettingsRequest,
     UpsertAgentRequest,
@@ -81,6 +83,8 @@ class IWebApiBackend(Protocol):
     def update_task(self, request: UpdateTaskInput) -> TaskSummary: ...
 
     def reopen_task(self, request: ReopenBlockedTaskInput) -> TaskSummary: ...
+
+    def resume_task(self, task_id: str, request: ResumeTaskInput) -> TaskSummary: ...
 
     def get_dynamic_config(self) -> DynamicConfigSnapshot: ...
 
@@ -283,6 +287,27 @@ def create_web_api_app(
         except Exception as exc:
             return _handle_exception(exc)
 
+    async def resume_task(request: Request) -> Response:
+        task_id = request.path_params["task_id"]
+        try:
+            payload = await _parse_json_body(request)
+            model = ResumeTaskRequest.model_validate(payload)
+            result = backend.resume_task(
+                task_id,
+                ResumeTaskInput(
+                    task_id=task_id,
+                    resume_mode=model.resume_mode,
+                    reason=model.reason,
+                    add_allowed_write_paths=tuple(model.add_allowed_write_paths),
+                    phase_assignments=model.phase_assignments,
+                    owner_confirmed_protected_paths=model.owner_confirmed_protected_paths,
+                    owner_confirmed_extra_review=model.owner_confirmed_extra_review,
+                ),
+            )
+            return JSONResponse({"task": serialize_task_summary(result)})
+        except Exception as exc:
+            return _handle_exception(exc)
+
     async def list_agents(_request: Request) -> Response:
         try:
             snapshot = backend.get_dynamic_config()
@@ -426,6 +451,7 @@ def create_web_api_app(
         Route("/api/tasks/{task_id}", update_task, methods=["PATCH"]),
         Route("/api/tasks/{task_id}/authorize", authorize_task, methods=["POST"]),
         Route("/api/tasks/{task_id}/reopen", reopen_task, methods=["POST"]),
+        Route("/api/tasks/{task_id}/resume", resume_task, methods=["POST"]),
         Route("/api/agents", list_agents, methods=["GET"]),
         Route("/api/agents", upsert_agent, methods=["PUT"]),
         Route("/api/role-routing", list_role_routing, methods=["GET"]),

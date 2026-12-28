@@ -84,6 +84,19 @@ class ReopenBlockedTaskInput:
 
 
 @dataclass(frozen=True)
+class ResumeTaskInput:
+    task_id: str
+    resume_mode: str
+    reason: str
+    add_allowed_write_paths: tuple[str, ...] = ()
+    phase_assignments: Mapping[str, PhaseAssignment | Mapping[str, object]] | None = (
+        None
+    )
+    owner_confirmed_protected_paths: bool = False
+    owner_confirmed_extra_review: bool = False
+
+
+@dataclass(frozen=True)
 class TaskBacklogRecord:
     task_id: str
     title: str

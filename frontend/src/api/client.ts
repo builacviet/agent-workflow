@@ -202,6 +202,24 @@ export async function reopenTask(
   return data.task;
 }
 
+export async function resumeTask(
+  taskId: string,
+  payload: {
+    resume_mode: 'resume_code' | 'retry_publish' | 'extra_review_round';
+    reason: string;
+    add_allowed_write_paths?: string[];
+    phase_assignments?: Record<string, Record<string, string | null>>;
+    owner_confirmed_protected_paths?: boolean;
+    owner_confirmed_extra_review?: boolean;
+  },
+): Promise<TaskSummary> {
+  const data = await requestJson<{ task: TaskSummary }>(
+    `/api/tasks/${encodeURIComponent(taskId)}/resume`,
+    { method: 'POST', body: JSON.stringify(payload) },
+  );
+  return data.task;
+}
+
 export async function listAgents(): Promise<AgentConfig[]> {
   const data = await requestJson<{ agents: AgentConfig[] }>('/api/agents');
   return data.agents;

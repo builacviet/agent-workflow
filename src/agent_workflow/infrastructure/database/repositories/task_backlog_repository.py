@@ -316,3 +316,70 @@ class PostgresTaskBacklogRepository:
         )
         self._session.flush()
         return int(dispatch_result.rowcount or 0)
+
+    def resume_task(
+        self,
+        *,
+        record: TaskBacklogRecord,
+        previous_status: WorkflowStatus,
+        next_status: WorkflowStatus,
+        resume_mode: str,
+        reason: str,
+        now: float,
+        completed_review_rounds: int | None = None,
+    ) -> None:
+        row = self._session.get(Task, record.task_id)
+        if row is None:
+            raise BusinessRuleError("unknown task")
+        try:
+            metadata = json.loads(row.metadata_text)
+        except (json.JSONDecodeError, TypeError, RecursionError):
+            raise CorruptedPersistenceDataError(
+                "invalid persisted backlog task"
+            ) from None
+        if not isinstance(metadata, dict):
+            raise CorruptedPersistenceDataError("invalid persisted backlog task")
+        metadata.update(json.loads(_encode_metadata(record)))
+        # Release stale blocked dispatch slots in the same transaction as the task update.
+        self._session.execute(
+            update(AgentDispatch)
+            .where(
+                AgentDispatch.task_id == record.task_id,
+                AgentDispatch.status.in_(
+                    (
+                        DispatchStatus.BLOCKED.value,
+                        DispatchStatus.PRE_PUBLISH_BLOCKED.value,
+                    )
+                ),
+            )
+            .values(status=DispatchStatus.ACKNOWLEDGED.value, slot=None)
+        )
+        row.status = next_status.value
+        row.updated_at = now
+        row.metadata_text = json.dumps(
+            metadata, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+        if completed_review_rounds is not None:
+            row.completed_review_rounds = completed_review_rounds
+        self._session.add(
+            TaskEvent(
+                task_id=record.task_id,
+                previous_status=previous_status.value,
+                next_status=next_status.value,
+                action="TASK_RESUMED",
+                sha=row.current_head_sha,
+                timestamp=now,
+                metadata_text=json.dumps(
+                    {
+                        "resume_mode": resume_mode,
+                        "reason": reason,
+                        "added_allowed_write_paths": list(record.allowed_write_paths),
+                        "completed_review_rounds": completed_review_rounds,
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                ),
+            )
+        )
+        self._session.flush()

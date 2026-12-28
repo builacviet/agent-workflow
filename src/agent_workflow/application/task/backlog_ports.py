@@ -75,3 +75,25 @@ class ITaskReopenRepository(Protocol):
     def get_task_statuses(
         self, task_ids: Sequence[str]
     ) -> dict[str, WorkflowStatus]: ...
+
+
+class ITaskResumeRepository(Protocol):
+    def get_for_update(self, task_id: str) -> TaskBacklogRecord | None: ...
+
+    def lock_open_dispatch_statuses(self, task_id: str) -> tuple[str, ...]: ...
+
+    def resume_task(
+        self,
+        *,
+        record: TaskBacklogRecord,
+        previous_status: WorkflowStatus,
+        next_status: WorkflowStatus,
+        resume_mode: str,
+        reason: str,
+        now: float,
+        completed_review_rounds: int | None = None,
+    ) -> None: ...
+
+    def get_task_statuses(
+        self, task_ids: Sequence[str]
+    ) -> dict[str, WorkflowStatus]: ...

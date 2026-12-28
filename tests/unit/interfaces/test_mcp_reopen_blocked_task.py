@@ -20,6 +20,7 @@ from agent_workflow.application.exceptions import InvalidApplicationRequestError
 from agent_workflow.application.task.backlog_dtos import (
     CreateTaskInput,
     ReopenBlockedTaskInput,
+    ResumeTaskInput,
     TaskSummary,
 )
 from agent_workflow.application.task.use_cases.create_task import CreateTaskUseCase
@@ -410,6 +411,8 @@ def test_mcp_reopen_blocked_task_requires_auth_and_works_in_auth0_and_bearer(
     monkeypatch.setenv("WFC_AUTH_MODE", "bearer")
     monkeypatch.setenv("WFC_AUTH_TOKEN", "x" * 32)
     monkeypatch.setenv("WFC_REVIEWER_ID", "tl-local")
+    monkeypatch.setenv("PG_RUNTIME_DSN", DSN)
+    monkeypatch.setenv("WFC_REVIEWER_ID", "tl-local")
     tool = mcp._tool_manager.get_tool("reopen_blocked_task")
     fake_ctx = SimpleNamespace(
         request_context=SimpleNamespace(
@@ -419,3 +422,51 @@ def test_mcp_reopen_blocked_task_requires_auth_and_works_in_auth0_and_bearer(
     result = tool.fn(task_id="SH-02B-6", reason="bearer recovery", ctx=fake_ctx)
     assert result["task_id"] == "SH-02B-6"
     assert result["status"] == "DRAFT"
+
+
+def test_mcp_resume_task_routes_authenticated_request(monkeypatch):
+    from agent_workflow.interfaces.mcp import tools as mcp_tools
+
+    monkeypatch.setenv("WFC_AUTH_MODE", "bearer")
+    monkeypatch.setenv("WFC_AUTH_TOKEN", "x" * 32)
+    monkeypatch.setenv("WFC_REVIEWER_ID", "tl-local")
+    monkeypatch.setenv("PG_RUNTIME_DSN", DSN)
+    monkeypatch.setattr(mcp_tools, "authorize_techlead", lambda: None)
+    summary = TaskSummary(
+        task_id="T-RESUME",
+        title="Task",
+        status=WorkflowStatus.DRAFT,
+        repository=REPO,
+        branch="feature/resume",
+        base_sha=BASE_SHA,
+        requested_effort="medium",
+        risk_level="low",
+        priority=1,
+        parent_task_id=None,
+        depends_on=(),
+        dependencies_met=True,
+        allowed_write_paths=("src",),
+        created_at=1.0,
+        updated_at=2.0,
+    )
+    use_case = Mock()
+    use_case.execute.return_value = summary
+    from agent_workflow.composition import postgres_mcp
+
+    monkeypatch.setattr(
+        postgres_mcp, "postgres_mcp_task_resume", lambda _cfg: nullcontext(use_case)
+    )
+    mcp = build_mcp_server()
+    tool = mcp._tool_manager.get_tool("resume_task")
+    fake_ctx = SimpleNamespace(
+        request_context=SimpleNamespace(
+            request=SimpleNamespace(headers={"authorization": "Bearer " + "x" * 32})
+        )
+    )
+    result = tool.fn(
+        task_id="T-RESUME", resume_mode="resume_code", reason="fix issue", ctx=fake_ctx
+    )
+    assert result["status"] == "DRAFT"
+    use_case.execute.assert_called_once_with(
+        ResumeTaskInput("T-RESUME", "resume_code", "fix issue")
+    )

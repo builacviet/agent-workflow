@@ -90,6 +90,12 @@ def task_reopen_provider():
     return postgres_mcp.postgres_mcp_task_reopen(config)
 
 
+def task_resume_provider():
+    """Load settings for one authenticated Smart Resume command."""
+    config = _workflow_config()
+    return postgres_mcp.postgres_mcp_task_resume(config)
+
+
 def techlead_github_provider(
     repository: GitHubRepository,
 ) -> tuple[VerifyGitHubIdentityUseCase, GetGitHubPRUseCase, SubmitGitHubReviewUseCase]:
