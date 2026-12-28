@@ -95,6 +95,7 @@ class DispatchBannerDetail:
     result_sha: str | None
     deadline: float
     detail: str
+    error_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -202,6 +203,7 @@ def _read_task_detail(session: Session, task_id: str) -> TaskDetail | None:
             result_sha=dispatch_row.result_sha,
             deadline=float(dispatch_row.deadline),
             detail=sanitize_log_text(dispatch_row.detail or "", max_length=1000),
+            error_code=dispatch_row.error_code,
         )
 
     ci_row = session.get(CITask, task_id)

@@ -847,21 +847,6 @@ def test_web_api_authorize_and_allow_protected_paths_without_scope_digest(
 
 
 def test_task_detail_error_info_resolution(tmp_path: Path) -> None:
-    from dataclasses import dataclass
-
-    @dataclass(frozen=True)
-    class _DispatchWithCode:
-        dispatch_id: str
-        role: str
-        phase: str
-        status: str
-        round_number: int | None
-        input_sha: str | None
-        result_sha: str | None
-        deadline: float
-        detail: str
-        error_code: str | None = None
-
     client, backend = _make_client(tmp_path)
     headers = _basic_auth_header("admin", "super-secret-password")
 
@@ -928,7 +913,7 @@ def test_task_detail_error_info_resolution(tmp_path: Path) -> None:
                 created_at=1000.0,
                 updated_at=1000.0,
                 synthetic=False,
-                latest_dispatch=_DispatchWithCode(
+                latest_dispatch=DispatchBannerDetail(
                     dispatch_id="disp-err",
                     role="dev",
                     phase="code",
@@ -939,7 +924,7 @@ def test_task_detail_error_info_resolution(tmp_path: Path) -> None:
                     deadline=2000.0,
                     detail=detail_text,
                     error_code=error_code,
-                ),  # type: ignore[arg-type]
+                ),
                 ci_summary=None,
             )
 

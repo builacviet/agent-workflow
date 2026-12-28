@@ -12,6 +12,9 @@ Exposed structured `error_info` on Web Admin API task detail responses for `BLOC
 
 ## Changes
 
+- `src/agent_workflow/composition/web_api_deps.py`
+  - Added `error_code: str | None = None` to `DispatchBannerDetail`.
+  - Mapped `error_code=dispatch_row.error_code` in `_read_task_detail`.
 - `src/agent_workflow/interfaces/web_api/schemas.py`
   - Imported `ERROR_CATALOG`, `ErrorSpec`, `WorkflowErrorCode`, and `classify_error_detail` directly from `agent_workflow.contracts.error_codes` (without modifying `src/agent_workflow/contracts/__init__.py` or duplicating catalogs).
   - Added `_resolve_error_spec(...)` and `build_error_info(...)` returning `{ code, category, title, description, recommended_action, raw_detail } | null` for `BLOCKED` / `PRE_PUBLISH_BLOCKED` / `ESCALATED` tasks, prioritizing:
@@ -41,7 +44,7 @@ Exposed structured `error_info` on Web Admin API task detail responses for `BLOC
 
 ## AC Coverage
 
-- **AC-01 (Web Admin API):** Implemented in `schemas.py` and `app.py`. Note: `src/agent_workflow/composition/web_api_deps.py` is outside `allowed_write_paths` for `SH-ARCH-4B`, so `DispatchBannerDetail` there was not edited to select `agent_dispatches.error_code` directly from PostgreSQL; `schemas.py` reads `getattr(latest_dispatch, "error_code", None)` and falls back to `task_events` / `classify_error_detail(detail)` cleanly.
+- **AC-01 (Web Admin API):** Implemented end-to-end in `web_api_deps.py`, `schemas.py`, and `app.py`: `DispatchBannerDetail` hydrates `agent_dispatches.error_code` from PostgreSQL, and `schemas.py` prioritizes it before falling back to `task_events` / `ESCALATED` exhausted rounds / `classify_error_detail(detail)`.
 - **AC-02 (Web Admin UI):** Implemented in `frontend/src/types/api.ts`, `frontend/src/App.tsx`, and `frontend/src/components/TaskDetailView.tsx`.
 - **AC-03 (Tests & Build):** Unit tests, policy tests, Ruff check/format, and frontend TypeScript/Vite build all passed locally.
 
@@ -57,4 +60,4 @@ Exposed structured `error_info` on Web Admin API task detail responses for `BLOC
 
 ## Open Follow-up Note
 
-- A narrow follow-up touching `src/agent_workflow/composition/web_api_deps.py` (outside `SH-ARCH-4B` `allowed_write_paths`) can add `error_code: str | None = None` to `DispatchBannerDetail` and map `dispatch_row.error_code` in `_read_task_detail` so PostgreSQL-persisted `error_code` flows through end-to-end without relying on `task_events` or `classify_error_detail`.
+- None. `src/agent_workflow/composition/web_api_deps.py` was approved and updated in this PR.
