@@ -141,7 +141,13 @@ def _is_covered_by(path: str, prefixes: Iterable[str]) -> bool:
     return False
 
 
-def suggest(root: Path, raw_targets: Iterable[str]) -> dict[str, object]:
+def _suggest(
+    root: Path,
+    raw_targets: Iterable[str],
+    *,
+    scan_source: bool = True,
+    scan_tests: bool = True,
+) -> dict[str, object]:
     target_paths, target_modules = _targets(raw_targets, root=root)
     target_names = {
         Path(target).name
@@ -151,7 +157,10 @@ def suggest(root: Path, raw_targets: Iterable[str]) -> dict[str, object]:
         and Path(target).suffix != ""
     }
     groups: dict[str, list[dict[str, object]]] = {"source": [], "tests": []}
-    for subdir, group in (("src", "source"), ("tests", "tests")):
+    scan_groups = (("src", "source", scan_source), ("tests", "tests", scan_tests))
+    for subdir, group, enabled in scan_groups:
+        if not enabled:
+            continue
         base = root / subdir
         if not base.is_dir():
             continue
@@ -201,6 +210,10 @@ def suggest(root: Path, raw_targets: Iterable[str]) -> dict[str, object]:
             }
         ),
     }
+
+
+def suggest(root: Path, raw_targets: Iterable[str]) -> dict[str, object]:
+    return _suggest(root, raw_targets)
 
 
 def task_warnings(
@@ -277,7 +290,10 @@ def auto_merge_non_protected_tests(
             protected,
         )
     write_targets = set(allowed_write_paths) | set(reference_paths)
-    write_suggestions = suggest(root, write_targets)
+    # Source suggestions are already available from task_warnings. The second
+    # pass only needs writable-path test references to distinguish them from
+    # context-only tests.
+    write_suggestions = _suggest(root, write_targets, scan_source=False)
     write_referenced_tests = set(write_suggestions["suggested_context_paths"]["tests"])
     has_e2e_scope = any(
         p == "tests/e2e" or p.startswith("tests/e2e/") for p in allowed_write_paths

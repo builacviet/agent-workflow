@@ -37,6 +37,7 @@ from agent_workflow.application.task.backlog_dtos import (
     CreateTaskInput,
     ListTasksInput,
     ReopenBlockedTaskInput,
+    ResumeTaskInput,
     TaskSummary,
     UpdateTaskInput,
 )
@@ -45,6 +46,7 @@ from agent_workflow.application.task.use_cases.list_tasks import ListTasksUseCas
 from agent_workflow.application.task.use_cases.reopen_blocked_task import (
     ReopenBlockedTaskUseCase,
 )
+from agent_workflow.application.task.use_cases.resume_task import ResumeTaskUseCase
 from agent_workflow.application.task.use_cases.update_task import UpdateTaskUseCase
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import AgentConfig, RoleRoutingConfig
@@ -604,6 +606,25 @@ class PostgresWebApiBackend:
                 clock=time,
             )
             return use_case.execute(request)
+
+    def resume_task(self, task_id: str, request: ResumeTaskInput) -> TaskSummary:
+        with self._factory.get_scoped_session() as session:
+            use_case = ResumeTaskUseCase(
+                SqlAlchemyUnitOfWork(session),
+                PostgresTaskBacklogRepository(session),
+                clock=time,
+            )
+            return use_case.execute(
+                ResumeTaskInput(
+                    task_id=task_id,
+                    resume_mode=request.resume_mode,
+                    reason=request.reason,
+                    add_allowed_write_paths=request.add_allowed_write_paths,
+                    phase_assignments=request.phase_assignments,
+                    owner_confirmed_protected_paths=request.owner_confirmed_protected_paths,
+                    owner_confirmed_extra_review=request.owner_confirmed_extra_review,
+                )
+            )
 
     def get_dynamic_config(self) -> DynamicConfigSnapshot:
         with self._factory.get_scoped_session() as session:

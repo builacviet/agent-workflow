@@ -85,6 +85,7 @@ from agent_workflow.budget import check_deadline
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.handoff import HandoffRequest
+from agent_workflow.observability.redaction import sanitize_log_text
 
 logger = logging.getLogger(__name__)
 _CURRENT_ASSIGNMENT_DETAILS: ContextVar[CoderAssignmentOutput | None] = ContextVar(
@@ -273,6 +274,28 @@ def _is_handoff_only_path(raw_path: str, task_id: str) -> bool:
     if normalized == f".handoff/{task_id}.md":
         return True
     return normalized.startswith(".handoff/") and normalized.endswith(".md")
+
+
+def _handoff_excerpt(source: object, task_id: str) -> str:
+    if not isinstance(source, Path) or not source.is_dir():
+        return ""
+    path = source / ".handoff" / f"{task_id}.md"
+    try:
+        if path.is_symlink() or not path.resolve().is_relative_to(source.resolve()):
+            return ""
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    cleaned = sanitize_log_text(" ".join(raw.split()), max_length=200)
+    return cleaned[:200]
+
+
+def _handoff_only_diagnosis(current_head_sha: str | None) -> str:
+    return (
+        "no_code_changes_in_corrective_round"
+        if current_head_sha is not None
+        else "handoff_only_output"
+    )
 
 
 def _compute_changed_paths(
@@ -619,6 +642,24 @@ class AgentExecutionService:
             engine.require_leadership()
             stage, envelope = workspace.prepare_stage(claim, context)
             prepare_input = json.dumps(envelope)
+            if claim.resume_mode == "retry_publish":
+                phase_name = "publish"
+                with _track_phase_telemetry(
+                    claim=claim,
+                    phase="publish",
+                    round_num=review_round,
+                    request=request,
+                ):
+                    with _phase(engine, dispatch_id):
+                        engine.run_stage(claim, stage, "publish", prepare_input)
+                result = workspace.validated_result(stage, claim, context)
+                self._dispatch.record_publish_retry_evidence(
+                    dispatch_id,
+                    claim.task_id,
+                    claim.input_sha,
+                    result.head_sha,
+                )
+                return result.head_sha
             with _track_phase_telemetry(
                 claim=claim,
                 phase="prepare",
@@ -789,6 +830,20 @@ class AgentExecutionService:
                 if changed_paths and all(
                     _is_handoff_only_path(path, claim.task_id) for path in changed_paths
                 ):
+                    details = _CURRENT_ASSIGNMENT_DETAILS.get()
+                    has_prior_head = (
+                        details is not None
+                        and details.context.task.current_head_sha is not None
+                    )
+                    excerpt = _handoff_excerpt(source, claim.task_id)
+                    diagnosis = _handoff_only_diagnosis(
+                        "present" if has_prior_head else None
+                    )
+                    detail = diagnosis + ": coder modified only ".join(
+                        ("", ", ".join(changed_paths[:3]))
+                    )
+                    if excerpt:
+                        detail += "; handoff: " + excerpt
                     exc = RuntimeContractError(
                         "handoff-only coder output; refusing to publish empty PR "
                         "(possible missing allowed_write_paths)"
@@ -797,8 +852,7 @@ class AgentExecutionService:
                     setattr(
                         exc,
                         "handoff_only_reason",
-                        "handoff_only_output: coder modified only "
-                        + ", ".join(changed_paths[:3]),
+                        detail,
                     )
                     raise exc
                 test_targets = _select_scoped_test_targets(

@@ -20,6 +20,7 @@ from agent_workflow.application.task.backlog_dtos import (
     UNSET,
     CreateTaskInput,
     ReopenBlockedTaskInput,
+    ResumeTaskInput,
     TaskSummary,
     UpdateTaskInput,
 )
@@ -300,6 +301,35 @@ class _FakeWebApiBackend:
         self.tasks[existing.task_id] = reopened
         return reopened
 
+    def resume_task(self, task_id: str, request: ResumeTaskInput) -> TaskSummary:
+        existing = self.tasks.get(task_id)
+        if existing is None:
+            raise BusinessRuleError("unknown task")
+        status = {
+            "resume_code": WorkflowStatus.DRAFT,
+            "retry_publish": WorkflowStatus.READY,
+            "extra_review_round": WorkflowStatus.CHANGES_REQUESTED,
+        }[request.resume_mode]
+        resumed = TaskSummary(
+            task_id=existing.task_id,
+            title=existing.title,
+            status=status,
+            repository=existing.repository,
+            branch=existing.branch,
+            base_sha=existing.base_sha,
+            requested_effort=existing.requested_effort,
+            risk_level=existing.risk_level,
+            priority=existing.priority,
+            parent_task_id=existing.parent_task_id,
+            depends_on=existing.depends_on,
+            dependencies_met=existing.dependencies_met,
+            allowed_write_paths=existing.allowed_write_paths,
+            created_at=existing.created_at,
+            updated_at=1005.0,
+        )
+        self.tasks[task_id] = resumed
+        return resumed
+
     def get_dynamic_config(self) -> DynamicConfigSnapshot:
         return DynamicConfigSnapshot(
             agents=tuple(self.agents.values()),
@@ -536,6 +566,14 @@ def test_task_crud_and_lifecycle_endpoints(tmp_path: Path) -> None:
     )
     assert reopened.status_code == 200
     assert reopened.json()["task"]["status"] == "DRAFT"
+
+    resumed = client.post(
+        "/api/tasks/TASK-2/resume",
+        headers=headers,
+        json={"resume_mode": "resume_code", "reason": "continue from current branch"},
+    )
+    assert resumed.status_code == 200
+    assert resumed.json()["task"]["status"] == "DRAFT"
 
 
 def test_dynamic_config_endpoints(tmp_path: Path) -> None:

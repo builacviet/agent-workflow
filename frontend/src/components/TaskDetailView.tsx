@@ -15,6 +15,7 @@ import {
   getTaskDetail,
   getTaskPhases,
   reopenTask,
+  resumeTask,
   subscribeTaskLogs,
 } from '../api/client';
 import type { TaskDetail, TaskPhasesResponse } from '../types/api';
@@ -52,6 +53,14 @@ export function TaskDetailView({
   const [reopenReason, setReopenReason] = useState('');
   const [reopening, setReopening] = useState(false);
   const [authorizing, setAuthorizing] = useState(false);
+  const [showSmartResume, setShowSmartResume] = useState(false);
+  const [resumeMode, setResumeMode] = useState<'resume_code' | 'retry_publish' | 'extra_review_round'>('resume_code');
+  const [resumeReason, setResumeReason] = useState('');
+  const [resumePaths, setResumePaths] = useState('');
+  const [resumePhases, setResumePhases] = useState('');
+  const [ownerConfirmedProtected, setOwnerConfirmedProtected] = useState(false);
+  const [ownerConfirmedExtraReview, setOwnerConfirmedExtraReview] = useState(false);
+  const [resuming, setResuming] = useState(false);
 
   // Live logs SSE state
   const [logs, setLogs] = useState<string[]>([]);
@@ -139,6 +148,38 @@ export function TaskDetailView({
       setActionError((err as Error).message || 'Failed to authorize task.');
     } finally {
       setAuthorizing(false);
+    }
+  };
+
+  const handleSmartResume = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!resumeReason.trim()) {
+      setActionError('A resume reason is required.');
+      return;
+    }
+    setResuming(true);
+    setActionError('');
+    try {
+      let phaseAssignments: Record<string, Record<string, string | null>> | undefined;
+      if (resumePhases.trim()) {
+        phaseAssignments = JSON.parse(resumePhases) as Record<string, Record<string, string | null>>;
+      }
+      const resumed = await resumeTask(taskId, {
+        resume_mode: resumeMode,
+        reason: resumeReason.trim(),
+        add_allowed_write_paths: resumePaths.split(',').map((path) => path.trim()).filter(Boolean),
+        owner_confirmed_protected_paths: ownerConfirmedProtected,
+        owner_confirmed_extra_review: ownerConfirmedExtraReview,
+        phase_assignments: phaseAssignments,
+      });
+      setShowSmartResume(false);
+      setActionSuccess(`Task ${taskId} resumed to ${resumed.status}.`);
+      await loadDetail();
+      onTaskMutated();
+    } catch (err) {
+      setActionError((err as Error).message || 'Failed to resume task.');
+    } finally {
+      setResuming(false);
     }
   };
 
@@ -308,6 +349,11 @@ export function TaskDetailView({
                   <span>Reopen Task</span>
                 </button>
               )}
+              {canReopen && !showSmartResume && (
+                <button type="button" onClick={() => setShowSmartResume(true)} className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50">
+                  <RefreshCw className="h-3.5 w-3.5" /> Smart Resume
+                </button>
+              )}
               {!canReopen && (
                 <span className="rounded border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700">
                   Reopen unavailable ({task.completed_review_rounds}/
@@ -342,6 +388,38 @@ export function TaskDetailView({
                 >
                   Cancel
                 </button>
+              </form>
+            )}
+            {canReopen && showSmartResume && (
+              <form onSubmit={handleSmartResume} className="mt-3 grid gap-2 border-t border-red-200 pt-3 sm:grid-cols-2">
+                <label className="text-xs text-[#374151]">Resume mode
+                  <select value={resumeMode} onChange={(e) => setResumeMode(e.target.value as typeof resumeMode)} className="mt-1 w-full rounded border border-gray-300 bg-white p-2">
+                    <option value="resume_code">Resume code</option>
+                    <option value="retry_publish">Retry publish</option>
+                    <option value="extra_review_round">Extra review round (Owner)</option>
+                  </select>
+                </label>
+                {resumeMode === 'extra_review_round' && <label className="flex items-center gap-2 text-xs text-[#374151] sm:col-span-2">
+                  <input type="checkbox" checked={ownerConfirmedExtraReview} onChange={(e) => setOwnerConfirmedExtraReview(e.target.checked)} />
+                  I am the Owner and authorize one additional review round.
+                </label>}
+                <label className="text-xs text-[#374151]">Additional allowed paths, comma separated
+                  <input value={resumePaths} onChange={(e) => setResumePaths(e.target.value)} className="mt-1 w-full rounded border border-gray-300 p-2" placeholder="src/feature, tests/unit/feature" />
+                </label>
+                <label className="text-xs text-[#374151] sm:col-span-2">Phase assignments (JSON, optional)
+                  <textarea value={resumePhases} onChange={(e) => setResumePhases(e.target.value)} className="mt-1 w-full rounded border border-gray-300 p-2 font-mono" rows={3} placeholder='{"dev.code":{"agent":"codex"}}' />
+                </label>
+                <label className="text-xs text-[#374151] sm:col-span-2">Reason
+                  <input value={resumeReason} onChange={(e) => setResumeReason(e.target.value)} className="mt-1 w-full rounded border border-gray-300 p-2" required maxLength={500} />
+                </label>
+                <label className="flex items-center gap-2 text-xs text-[#374151] sm:col-span-2">
+                  <input type="checkbox" checked={ownerConfirmedProtected} onChange={(e) => setOwnerConfirmedProtected(e.target.checked)} />
+                  I am the Owner and confirm any protected paths in this request.
+                </label>
+                <div className="flex gap-2 sm:col-span-2">
+                  <button type="submit" disabled={resuming} className="rounded bg-blue-700 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50">{resuming ? 'Resuming...' : 'Confirm Smart Resume'}</button>
+                  <button type="button" onClick={() => setShowSmartResume(false)} className="rounded border px-3 py-1.5 text-xs">Cancel</button>
+                </div>
               </form>
             )}
           </div>

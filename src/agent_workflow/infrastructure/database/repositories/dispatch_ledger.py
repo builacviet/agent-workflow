@@ -3,6 +3,7 @@ Responsibility: Persist Dev/Code dispatch claims and runtime evidence in Postgre
 Dependencies: Application ports, Domain rules, execution budget, and database adapters.
 """
 
+import json
 import math
 import re
 import time
@@ -55,7 +56,9 @@ def _is_pre_launch_detail(detail: object) -> bool:
     )
 
 
-def _project_claim(row: AgentDispatch) -> DispatchClaim:
+def _project_claim(
+    row: AgentDispatch, *, resume_mode: str | None = None
+) -> DispatchClaim:
     task_id = row.task_id
     input_sha = row.input_sha
     round_number = row.round_number
@@ -86,6 +89,7 @@ def _project_claim(row: AgentDispatch) -> DispatchClaim:
         deadline=float(row.deadline),
         round_number=round_number,
         identity=identity,
+        resume_mode=resume_mode,
     )
 
 
@@ -327,7 +331,27 @@ class PostgresDispatchLedger:
                 task.status = WorkflowStatus.IN_PROGRESS
                 task.updated_at = now
                 session.flush()
-                claim = _project_claim(dispatch)
+                resume_mode = None
+                try:
+                    task_metadata = json.loads(task.metadata_text)
+                except (json.JSONDecodeError, TypeError, RecursionError):
+                    raise CorruptedPersistenceDataError(
+                        "invalid persisted task metadata"
+                    ) from None
+                if not isinstance(task_metadata, dict):
+                    raise CorruptedPersistenceDataError(
+                        "invalid persisted task metadata"
+                    )
+                if task_metadata.get("resume_mode") == "retry_publish":
+                    resume_mode = "retry_publish"
+                    task_metadata.pop("resume_mode")
+                    task.metadata_text = json.dumps(
+                        task_metadata,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        allow_nan=False,
+                    )
+                claim = _project_claim(dispatch, resume_mode=resume_mode)
                 unit.commit()
                 return claim
         return None
@@ -437,6 +461,62 @@ class PostgresDispatchLedger:
                     observed_image_id=image_id,
                     inference_telemetry=telemetry,
                     tested_digest=tested_digest,
+                    published_head_sha=published_head_sha,
+                    recorded_at=self.clock(),
+                )
+            )
+            session.flush()
+            unit.commit()
+
+    def record_publish_retry_evidence(
+        self, dispatch_id: str, task_id: str, input_sha: str, published_head_sha: str
+    ) -> None:
+        validate_sha(input_sha)
+        validate_sha(published_head_sha)
+        if published_head_sha != input_sha:
+            raise RuntimeContractError("publish retry changed the tested HEAD")
+        with (
+            self.factory.get_scoped_session() as session,
+            SqlAlchemyUnitOfWork(session) as unit,
+        ):
+            row = self._locked(session, dispatch_id)
+            if (
+                row is None
+                or row.slot != 1
+                or row.status != DispatchStatus.ACTIVE.value
+                or row.task_id != task_id
+                or row.input_sha != input_sha
+            ):
+                raise RuntimeContractError(
+                    "publish retry evidence has no active matching dispatch"
+                )
+            prior = session.execute(
+                select(AgentExecutionEvidence)
+                .where(
+                    AgentExecutionEvidence.task_id == task_id,
+                    AgentExecutionEvidence.evidence_kind == "dev_runtime",
+                    AgentExecutionEvidence.trusted_writer == "host",
+                    AgentExecutionEvidence.published_head_sha == input_sha,
+                )
+                .order_by(AgentExecutionEvidence.recorded_at.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            if prior is None or not prior.tested_digest:
+                raise RuntimeContractError(
+                    "publish retry requires prior host test evidence for exact HEAD"
+                )
+            session.add(
+                AgentExecutionEvidence(
+                    dispatch_id=dispatch_id,
+                    evidence_kind="dev_runtime",
+                    trusted_writer="host",
+                    task_id=task_id,
+                    input_sha=input_sha,
+                    runtime_name=prior.runtime_name,
+                    declared_runtime_version=prior.declared_runtime_version,
+                    observed_image_id=prior.observed_image_id,
+                    inference_telemetry="UNVERIFIED",
+                    tested_digest=prior.tested_digest,
                     published_head_sha=published_head_sha,
                     recorded_at=self.clock(),
                 )

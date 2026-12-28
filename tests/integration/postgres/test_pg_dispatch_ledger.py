@@ -324,6 +324,22 @@ def test_claim_retries_unpublished_acknowledged_dispatch_and_preserves_history(
     ]
 
 
+def test_claim_consumes_retry_publish_intent_once(ledger_env):
+    ledger, engine = ledger_env
+    with Session(engine) as session:
+        task = session.get(Task, "T-REPLAY")
+        task.metadata_text = '{"resume_mode":"retry_publish"}'
+        session.commit()
+
+    claim = ledger.claim({"T-REPLAY"}, 60)
+
+    assert claim is not None
+    assert claim.resume_mode == "retry_publish"
+    with Session(engine) as session:
+        task = session.get(Task, "T-REPLAY")
+        assert task.metadata_text == "{}"
+
+
 @pytest.mark.parametrize(
     ("status", "slot", "result_sha", "with_evidence"),
     [

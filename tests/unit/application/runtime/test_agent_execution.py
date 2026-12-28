@@ -131,6 +131,28 @@ def test_invalid_execution_input_precedes_port_effects(dependencies, changes):
     guard.assert_not_called()
 
 
+def test_retry_publish_runs_publish_stage_without_coder_or_test(dependencies):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    claim = replace(CLAIM, resume_mode="retry_publish")
+    workspace = dependencies["adapter_factory"].return_value.workspace
+    workspace.prepare_stage.return_value = (Path("/stage"), {"context": CONTEXT})
+    workspace.validated_result.return_value = SimpleNamespace(head_sha="c" * 40)
+    service = AgentExecutionService(**dependencies, require_ci_tracking=False)
+
+    result = service.execute(claim, ASSIGNMENT, Mock())
+
+    assert result.head_sha == "c" * 40
+    calls = dependencies["adapter_factory"].return_value.engine.run_stage.call_args_list
+    assert [call.args[2] for call in calls] == ["publish"]
+    dependencies["adapter_factory"].return_value.engine.run_code.assert_not_called()
+    dependencies["registry"].result.assert_not_called()
+    dependencies["dispatch"].record_publish_retry_evidence.assert_called_once_with(
+        claim.dispatch_id, claim.task_id, claim.input_sha, "c" * 40
+    )
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [

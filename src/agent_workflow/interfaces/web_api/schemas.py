@@ -151,6 +151,17 @@ class ReopenTaskRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=500)
 
 
+class ResumeTaskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    resume_mode: str = Field(min_length=1, max_length=32)
+    reason: str = Field(min_length=1, max_length=500)
+    add_allowed_write_paths: list[str] = Field(default_factory=list, max_length=100)
+    phase_assignments: dict[str, dict[str, str | None]] | None = None
+    owner_confirmed_protected_paths: StrictBool = False
+    owner_confirmed_extra_review: StrictBool = False
+
+
 class UpsertAgentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
