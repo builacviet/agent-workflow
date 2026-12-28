@@ -82,6 +82,7 @@ from agent_workflow.application.task.use_cases.register_task_handoff import (
     HandoffUseCaseProvider,
 )
 from agent_workflow.budget import check_deadline
+from agent_workflow.contracts.error_codes import WorkflowErrorCode
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.handoff import HandoffRequest
@@ -854,6 +855,15 @@ class AgentExecutionService:
                         "handoff_only_reason",
                         detail,
                     )
+                    setattr(
+                        exc,
+                        "error_code",
+                        (
+                            WorkflowErrorCode.NO_CODE_CHANGES_IN_CORRECTIVE_ROUND.value
+                            if has_prior_head
+                            else WorkflowErrorCode.HANDOFF_ONLY_OUTPUT.value
+                        ),
+                    )
                     raise exc
                 test_targets = _select_scoped_test_targets(
                     source,
@@ -920,6 +930,11 @@ class AgentExecutionService:
                             exc,
                             "local_test_failure_summary",
                             sanitize_test_failure_summary(exc, returncode=returncode),
+                        )
+                        setattr(
+                            exc,
+                            "error_code",
+                            WorkflowErrorCode.LOCAL_TEST_RETRY_EXHAUSTED.value,
                         )
                         raise
                     previous_fingerprint = fingerprint

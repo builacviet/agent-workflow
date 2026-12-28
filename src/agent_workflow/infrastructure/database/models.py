@@ -251,6 +251,10 @@ class AgentDispatch(Base):
             "role <> 'dev' OR phase <> 'code' OR (task_id IS NOT NULL AND round_number IS NOT NULL AND input_sha IS NOT NULL AND subject_type = 'task' AND subject_id = task_id AND subject_version = round_number::text || ':' || input_sha)",
             name="agent_dev_identity",
         ),
+        CheckConstraint(
+            "error_code IS NULL OR error_code IN ('LOCAL_TEST_RETRY_EXHAUSTED','CI_REPAIR_LIMIT_EXCEEDED','WORKER_RECEIPT_INVALID','WORKER_TIMEOUT','HANDOFF_ONLY_OUTPUT','NO_CODE_CHANGES_IN_CORRECTIVE_ROUND','PUBLISH_TRANSIENT_FAILED','PREPARE_GIT_FAILED','DYNAMIC_AGENT_UNKNOWN','PRE_LAUNCH_CONFIG_ERROR','PROTECTED_PATH_DENIED','ORPHAN_DISPATCH_EXPIRED','REVIEW_ROUNDS_EXHAUSTED','UNKNOWN_ERROR')",
+            name="agent_dispatch_error_code_valid",
+        ),
     )
     github_app_id: Mapped[int | None] = mapped_column(BigInteger)
     github_installation_id: Mapped[int | None] = mapped_column(BigInteger)
@@ -270,6 +274,7 @@ class AgentDispatch(Base):
     deadline: Mapped[float] = mapped_column(Float(precision=53), nullable=False)
     result_sha: Mapped[str | None] = mapped_column(Text)
     detail: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    error_code: Mapped[str | None] = mapped_column(Text)
 
 
 class AgentExecutionEvidence(Base):
