@@ -28,6 +28,7 @@ from agent_workflow.application.runtime.services.agent_execution import (
     AgentExecutionService,
 )
 from agent_workflow.application.runtime.services.test_retry import (
+    DEFAULT_MAX_FAILURE_SUMMARY_CHARS,
     sanitize_test_failure_summary,
 )
 from agent_workflow.application.runtime.services.test_retry import (
@@ -404,6 +405,45 @@ def test_sanitize_test_failure_summary_redacts_secrets_env_and_dsn():
     fp1 = compute_failure_fingerprint(1, "1 failed in 0.11s at 0xabc1")
     fp2 = compute_failure_fingerprint(1, "1 failed in 2.34s at 0xdef9")
     assert fp1 == fp2
+
+
+def test_sanitize_test_failure_summary_preserves_full_short_summary_and_redacts_secrets():
+    assert DEFAULT_MAX_FAILURE_SUMMARY_CHARS == 6000
+    failure_count = 14
+    noise_blocks = "\n".join(
+        f"____ test_case_{idx:02d} ____\n"
+        f"DATABASE_URL=postgresql://admin:topsecret{idx}@db.internal:5432/prod\n"
+        f"OPENAI_API_KEY=sk-secretkeyvalue{idx:04d}abcdef\n"
+        f"detail: {'z' * 500}\n"
+        for idx in range(1, failure_count + 1)
+    )
+    summary_lines = "\n".join(
+        f"FAILED tests/unit/test_suite.py::test_case_{idx:02d} - AssertionError: mismatch"
+        for idx in range(1, failure_count + 1)
+    )
+    raw = (
+        f"{noise_blocks}"
+        "=========================== short test summary info ===========================\n"
+        f"{summary_lines}\n"
+        f"======================== {failure_count} failed in 2.34s ========================\n"
+    )
+    exc = _make_test_failure(returncode=1, excerpt=raw)
+    summary = sanitize_test_failure_summary(exc, returncode=1, max_chars=1800)
+
+    assert len(summary) <= 1800
+    assert summary.startswith("...[truncated]\n")
+    assert "short test summary info" in summary
+    for idx in range(1, failure_count + 1):
+        assert f"FAILED tests/unit/test_suite.py::test_case_{idx:02d}" in summary
+        assert f"topsecret{idx}" not in summary
+        assert f"sk-secretkeyvalue{idx:04d}abcdef" not in summary
+
+    # When the short test summary info block alone exceeds max_chars, keep it intact.
+    tiny = sanitize_test_failure_summary(exc, returncode=1, max_chars=300)
+    assert "short test summary info" in tiny
+    for idx in range(1, failure_count + 1):
+        assert f"FAILED tests/unit/test_suite.py::test_case_{idx:02d}" in tiny
+        assert f"topsecret{idx}" not in tiny
 
 
 def test_invalid_max_test_retries_rejected():

@@ -145,7 +145,7 @@ def test_lint_autofix_and_scoped_pytest_pass_flow(tmp_path: Path) -> None:
         "pytest",
         "-q",
         "--tb=short",
-        "--maxfail=3",
+        "--maxfail=10",
         "tests/policy/test_architecture_policy.py",
         "tests/test_alpha.py",
     ]

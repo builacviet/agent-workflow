@@ -63,7 +63,7 @@ class VerificationProfile:
     architecture_test_path: str | None = "tests/policy/test_architecture_policy.py"
     max_test_files: int = 15
     max_output_chars: int = 3000
-    max_failures: int = 3
+    max_failures: int = 10
     timeout_seconds: int = 120
 
     def __post_init__(self) -> None:
@@ -143,9 +143,9 @@ def compact_traceback(
     raw_output: str,
     *,
     max_chars: int = 3000,
-    max_failures: int = 3,
+    max_failures: int = 10,
 ) -> str:
-    """Extract a concise failure summary bounded strictly to max_chars."""
+    """Extract a concise failure summary while preserving all failing test names."""
     _validate_positive_int(max_chars, "max_chars")
     _validate_positive_int(max_failures, "max_failures")
 
@@ -181,8 +181,7 @@ def compact_traceback(
             continue
 
         if _FAILED_SUMMARY_RE.match(stripped):
-            if len(summary_nodes) < max_failures:
-                summary_nodes.append(stripped)
+            summary_nodes.append(stripped)
             continue
 
         if _PYTEST_FOOTER_RE.match(stripped):
@@ -224,13 +223,11 @@ def compact_traceback(
                 if len(current_block) < 12:
                     current_block.append(stripped)
 
-    parts: list[str] = []
-    if summary_nodes:
-        parts.extend(summary_nodes)
+    detail_lines: list[str] = []
     for block in failure_blocks:
-        parts.extend(block)
+        detail_lines.extend(block)
 
-    if not parts:
+    if not summary_nodes and not detail_lines:
         # Fallback for ruff output, standard Python tracebacks, or generic errors.
         fallback: list[str] = []
         skip_frame_source = False
@@ -255,12 +252,42 @@ def compact_traceback(
             fallback.append(stripped)
             if len(fallback) >= max_failures * 12:
                 break
-        parts = fallback
+        detail_lines = fallback
 
-    if footer_line and footer_line not in parts:
-        parts.append(footer_line)
+    if summary_nodes:
+        summary_text = "\n".join(summary_nodes).strip()
+        detail_text = "\n".join(detail_lines).strip()
+        footer_suffix = (
+            f"\n{footer_line}"
+            if footer_line and footer_line not in summary_nodes
+            else ""
+        )
+        combined_parts = [part for part in (summary_text, detail_text) if part]
+        full_result = "\n".join(combined_parts).strip() + footer_suffix
+        if len(full_result) <= max_chars:
+            return full_result
+        if not detail_text:
+            return (
+                summary_text + footer_suffix
+                if len(summary_text) + len(footer_suffix) <= max_chars
+                else summary_text
+            )
+        remaining = max_chars - len(summary_text) - 1 - len(footer_suffix)
+        if remaining > 0:
+            truncated_detail = _truncate_to_limit(detail_text, remaining)
+            return f"{summary_text}\n{truncated_detail}{footer_suffix}"
+        marker = "\n...[truncated]"
+        if (
+            footer_suffix
+            and len(summary_text) + len(marker) + len(footer_suffix) <= max_chars
+        ):
+            return f"{summary_text}{marker}{footer_suffix}"
+        return f"{summary_text}{footer_suffix}" if footer_suffix else summary_text
 
-    result = "\n".join(parts).strip()
+    if footer_line and footer_line not in detail_lines:
+        detail_lines.append(footer_line)
+
+    result = "\n".join(detail_lines).strip()
     return _truncate_to_limit(result, max_chars)
 
 

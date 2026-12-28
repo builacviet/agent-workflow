@@ -10,8 +10,9 @@
 
 ## Scoped verification
 
-- Do **not** run repository-wide full `pytest` inside the isolated container. Its tmpfs environment and lack of PostgreSQL and Docker cause expected false failures that pollute handoffs.
-- Run only scoped unit tests covering changed behavior and Ruff lint/format checks on changed Python files. Record the actual commands, results and limitations in the handoff. The Host performs its own scoped verification and required remote GitHub `pull_request` CI runs the full gates.
+- Do **not** run repository-wide full `pytest` or PostgreSQL/Docker e2e tests inside the isolated container. Its tmpfs environment and lack of PostgreSQL and Docker cause expected false failures that pollute handoffs.
+- Before exiting `code`, run **all `tests/unit/...` entries listed in `allowed_write_paths`** (not only one or two newly added test files) so contract regressions in existing tests are caught early inside the container.
+- Also run Ruff lint/format checks on changed Python files. Record the actual commands, results and limitations in the handoff. The Host performs its own scoped verification and required remote GitHub `pull_request` CI runs the full gates.
 
 ## Architecture and Design Patterns
 
