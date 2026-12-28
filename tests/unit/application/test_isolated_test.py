@@ -24,7 +24,7 @@ def test_verification_profile_defaults_and_validation() -> None:
     assert profile.architecture_test_path == "tests/policy/test_architecture_policy.py"
     assert profile.max_test_files == 15
     assert profile.max_output_chars == 3000
-    assert profile.max_failures == 3
+    assert profile.max_failures == 10
     assert profile.timeout_seconds == 120
 
     with pytest.raises(ValueError):
@@ -95,12 +95,49 @@ FAILED tests/test_sample.py::test_failure_3 - AssertionError: assert 5 == 6
     assert len(compacted) <= 3000
     assert "FAILED tests/test_sample.py::test_failure_1" in compacted
     assert "FAILED tests/test_sample.py::test_failure_2" in compacted
-    assert "test_failure_3" not in compacted
+    assert "FAILED tests/test_sample.py::test_failure_3" in compacted
+    assert "FAIL test_failure_3" not in compacted
     assert "site-packages" not in compacted
     assert "DeprecationWarning" not in compacted
     assert "warnings summary" not in compacted
     assert "src/agent_workflow/sample.py:22: AssertionError" in compacted
     assert "E   AssertionError: assert 1 == 2" in compacted
+
+
+def test_compact_traceback_preserves_all_failing_names_over_max_failures_and_truncation() -> (
+    None
+):
+    failure_count = 14
+    blocks = "\n".join(
+        f"______________________________ test_fail_{idx:02d} _______________________________\n"
+        f"tests/unit/test_many.py:{idx * 10}: in test_fail_{idx:02d}\n"
+        f"E   AssertionError: {'x' * 220}\n"
+        for idx in range(1, failure_count + 1)
+    )
+    summary_lines = "\n".join(
+        f"FAILED tests/unit/test_many.py::test_fail_{idx:02d} - AssertionError: boom_{idx:02d}"
+        for idx in range(1, failure_count + 1)
+    )
+    raw = (
+        "================================== FAILURES ===================================\n"
+        f"{blocks}"
+        "=========================== short test summary info ===========================\n"
+        f"{summary_lines}\n"
+        f"======================== {failure_count} failed in 1.23s ========================\n"
+    )
+
+    compacted = compact_traceback(raw, max_chars=1800)
+    assert len(compacted) <= 1800
+    assert "...[truncated]" in compacted
+    for idx in range(1, failure_count + 1):
+        assert f"FAILED tests/unit/test_many.py::test_fail_{idx:02d}" in compacted
+    # Detailed traceback blocks are still capped at default max_failures=10.
+    assert "FAIL test_fail_11" not in compacted
+
+    # Even when summary lines alone exceed max_chars, keep every failing test name.
+    tiny_summary = compact_traceback(raw, max_chars=300)
+    for idx in range(1, failure_count + 1):
+        assert f"FAILED tests/unit/test_many.py::test_fail_{idx:02d}" in tiny_summary
 
 
 def test_compact_traceback_enforces_strict_max_chars_bound() -> None:

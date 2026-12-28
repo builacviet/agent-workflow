@@ -16,7 +16,7 @@ from agent_workflow.application.runtime.isolated_test import (
 from agent_workflow.observability.redaction import redact_secrets
 
 MAX_LOCAL_TEST_RETRIES = 2
-DEFAULT_MAX_FAILURE_SUMMARY_CHARS = 4000
+DEFAULT_MAX_FAILURE_SUMMARY_CHARS = 6000
 
 _CONTROL_CHARS_KEEP_NEWLINES_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
 _ORPHAN_PEM_END_RE = re.compile(r"(?is)^.*?-----END [^-]*PRIVATE KEY-----")
@@ -53,13 +53,44 @@ def is_retryable_test_failure(exc: BaseException) -> bool:
     return True
 
 
+_SHORT_SUMMARY_HEADER_RE = re.compile(r"(?im)^=+\s*short test summary info\s*=+\s*$")
+_PYTEST_SECTION_BANNER_RE = re.compile(r"^=+.+=+\s*$")
+_FAILED_SUMMARY_LINE_RE = re.compile(r"^(?:FAILED|ERROR)\s+\S+")
+
+
+def _extract_short_summary_block(text: str) -> str:
+    """Return the full pytest short test summary info block if present."""
+    match = _SHORT_SUMMARY_HEADER_RE.search(text)
+    if not match:
+        summary_lines = [
+            line
+            for line in text.splitlines()
+            if _FAILED_SUMMARY_LINE_RE.match(line.strip())
+        ]
+        return "\n".join(summary_lines).strip()
+
+    lines = text[match.start() :].splitlines()
+    block: list[str] = [lines[0]]
+    for line in lines[1:]:
+        stripped = line.strip()
+        if _PYTEST_SECTION_BANNER_RE.match(stripped):
+            block.append(line)
+            break
+        block.append(line)
+    return "\n".join(block).strip()
+
+
 def sanitize_test_failure_summary(
     exc: BaseException,
     *,
     returncode: int,
     max_chars: int = DEFAULT_MAX_FAILURE_SUMMARY_CHARS,
 ) -> str:
-    """Extract, redact secrets/env/DSN from, and tail-bound a local test failure summary."""
+    """Extract, redact secrets/env/DSN from, and bound a local test failure summary.
+
+    Always preserves the full pytest ``short test summary info`` block (all failing
+    test names) when truncating, after secret redaction has been applied.
+    """
     raw = getattr(exc, "container_output_excerpt", None)
     if not isinstance(raw, str) or not raw.strip():
         raw = getattr(exc, "container_stderr_tail", None)
@@ -76,7 +107,22 @@ def sanitize_test_failure_summary(
         return f"Test runner exited with returncode {returncode}."
     if max_chars <= 0 or len(redacted) <= max_chars:
         return redacted
+
     marker = "...[truncated]\n"
+    summary_block = _extract_short_summary_block(redacted)
+    if summary_block:
+        if len(summary_block) >= max_chars:
+            return summary_block
+        summary_idx = redacted.rfind(summary_block)
+        prefix = redacted[:summary_idx].rstrip() if summary_idx != -1 else ""
+        separator = "\n" if prefix else ""
+        budget = max_chars - len(summary_block) - len(separator) - len(marker)
+        if prefix and budget > 0:
+            return f"{marker}{prefix[-budget:]}{separator}{summary_block}"
+        if len(marker) + len(summary_block) <= max_chars:
+            return f"{marker}{summary_block}"
+        return summary_block
+
     if max_chars <= len(marker):
         return redacted[-max_chars:]
     return marker + redacted[-(max_chars - len(marker)) :]
