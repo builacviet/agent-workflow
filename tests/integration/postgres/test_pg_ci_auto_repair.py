@@ -397,7 +397,7 @@ def test_ci_failure_auto_repair_then_pass_and_limit_through_ci_controller():
     with session.begin():
         task = session.get(Task, "AUTO-02")
         assert task is not None
-        assert task.status == WorkflowStatus.READY_IN_REVIEW
+        assert task.status == WorkflowStatus.BLOCKED
     notifier.notify.assert_called_once()
     assert notifier.notify.call_args.args[0].event_type == "BLOCKED"
 
