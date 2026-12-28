@@ -64,6 +64,18 @@ class ICiRepairRepository(Protocol):
         """Transition READY_IN_REVIEW -> CHANGES_REQUESTED if repair_heads < 2."""
         ...
 
+    def block_repair_exhausted(
+        self,
+        *,
+        task_id: str,
+        pr_number: int,
+        head_sha: str,
+        repair_heads: int,
+        now: float,
+    ) -> bool:
+        """Transition READY_IN_REVIEW -> BLOCKED when repair_heads >= 2."""
+        ...
+
 
 CiRepairScope = Callable[
     [], AbstractContextManager[tuple[IUnitOfWork, ICiRepairRepository]]
