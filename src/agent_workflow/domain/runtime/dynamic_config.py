@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.domain.protected_paths import find_protected_paths
 from agent_workflow.domain.task.backlog import PhaseAssignment, validate_storage_text
 
 _NAME_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
@@ -17,6 +18,129 @@ _TEXT_RE = re.compile(r"^\S(?:.*\S)?$")
 _MAX_NAME_LENGTH = 100
 _MAX_TEXT_LENGTH = 200
 _MAX_ALLOWED_MODELS = 64
+
+_FAST_MODELS = ("gemini-4-hydrogen", "gemini-4-helium")
+_STANDARD_MODELS = ("gpt-6-luna", "gemini-4-hydrogen")
+_STRICT_MODELS = ("gemini-4-neon", "claude-opus-5.5", "gpt-6-luna")
+
+
+def routing_tier(risk_level: str, allowed_write_paths: tuple[str, ...]) -> str:
+    """Return the deterministic routing tier for an authorized task."""
+    if risk_level == "high" or find_protected_paths(allowed_write_paths):
+        return "strict"
+    if risk_level == "medium":
+        return "standard"
+    if risk_level == "low":
+        return "fast"
+    raise BusinessRuleError("risk_level must be low, medium, or high")
+
+
+def _model_match(agent: AgentConfig, model_prefix: str) -> str | None:
+    return next(
+        (
+            model
+            for model in agent.allowed_models
+            if model == model_prefix or model.startswith(model_prefix + "-")
+        ),
+        None,
+    )
+
+
+def snapshot_phase_assignments(
+    *,
+    risk_level: str,
+    allowed_write_paths: tuple[str, ...],
+    agents: tuple[AgentConfig, ...],
+    role_routing: tuple[RoleRoutingConfig, ...],
+) -> dict[str, PhaseAssignment]:
+    """Choose enabled coder/reviewer agents and snapshot their effective runtime settings."""
+    tier = routing_tier(risk_level, allowed_write_paths)
+    model_preferences = {
+        "fast": _FAST_MODELS,
+        "standard": _STANDARD_MODELS,
+        "strict": _STRICT_MODELS,
+    }[tier]
+    enabled = tuple(agent for agent in agents if agent.enabled)
+    coder: AgentConfig | None = None
+    selected_model: str | None = None
+    for model_prefix in model_preferences:
+        coder = next(
+            (agent for agent in enabled if _model_match(agent, model_prefix)), None
+        )
+        if coder is not None:
+            selected_model = _model_match(coder, model_prefix)
+            break
+
+    routing = {(item.role, item.phase): item.default_agent for item in role_routing}
+    configured_coder = next(
+        (agent for agent in enabled if agent.agent_id == routing.get(("dev", "code"))),
+        None,
+    )
+    if configured_coder is not None:
+        configured_model = next(
+            (
+                model
+                for model_prefix in model_preferences
+                if (model := _model_match(configured_coder, model_prefix)) is not None
+            ),
+            None,
+        )
+        if configured_model is not None:
+            coder = configured_coder
+            selected_model = configured_model
+    if coder is None:
+        for model_prefix in model_preferences:
+            coder = next(
+                (agent for agent in enabled if _model_match(agent, model_prefix)), None
+            )
+            if coder is not None:
+                selected_model = _model_match(coder, model_prefix)
+                break
+        if coder is None:
+            default_id = routing.get(("dev", "code"))
+            coder = next(
+                (agent for agent in enabled if agent.agent_id == default_id), None
+            )
+            if coder is None:
+                raise BusinessRuleError("missing enabled default agent for dev.code")
+            selected_model = coder.default_model
+
+    coder_assignment = PhaseAssignment(
+        agent=coder.agent_id,
+        provider=coder.provider,
+        model=selected_model or coder.default_model,
+        effort="high"
+        if tier in ("standard", "strict") and coder.provider == "openai"
+        else ("medium" if tier == "standard" else coder.default_effort),
+    )
+    reviewer_default = routing.get(("reviewer", "review"))
+    reviewer_candidates = tuple(
+        agent for agent in enabled if agent.provider != coder.provider
+    )
+    reviewer = next(
+        (agent for agent in reviewer_candidates if agent.agent_id == reviewer_default),
+        None,
+    )
+    if reviewer is None and tier in ("standard", "strict"):
+        reviewer = next(iter(reviewer_candidates), None)
+    if reviewer is None:
+        reviewer = next(
+            (agent for agent in enabled if agent.agent_id == reviewer_default), None
+        )
+    if reviewer is None:
+        raise BusinessRuleError("missing enabled default agent for reviewer.review")
+    if tier == "strict" and reviewer.provider == coder.provider:
+        raise BusinessRuleError("strict tier requires a cross-provider reviewer")
+
+    return {
+        "dev.code": coder_assignment,
+        "reviewer.review": PhaseAssignment(
+            agent=reviewer.agent_id,
+            provider=reviewer.provider,
+            model=reviewer.default_model,
+            effort=reviewer.default_effort,
+        ),
+    }
 
 
 @dataclass(frozen=True)

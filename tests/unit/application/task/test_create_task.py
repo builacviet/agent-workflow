@@ -12,7 +12,13 @@ from agent_workflow.application.task.backlog_dtos import (
 )
 from agent_workflow.application.task.use_cases.create_task import CreateTaskUseCase
 from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.domain.runtime.dynamic_config import (
+    AgentConfig,
+    RoleRoutingConfig,
+    validate_agent_config,
+)
 from agent_workflow.domain.states import WorkflowStatus
+from agent_workflow.domain.task.backlog import PhaseAssignment
 
 REPO = "builacviet/agent-workflow"
 BASE_SHA = "19acc287ffd3b98f3f8f040870750ddc30ae0ffa"
@@ -84,6 +90,42 @@ class InMemoryBacklogRepo:
                 event_action,
             )
         )
+
+
+class FakeDynamicConfigReader:
+    def __init__(self, agents: tuple[AgentConfig, ...]) -> None:
+        self.agents = {agent.agent_id: agent for agent in agents}
+        self.routing = (
+            RoleRoutingConfig("dev", "code", "agy-dev"),
+            RoleRoutingConfig("reviewer", "review", "codex-review"),
+        )
+
+    def list_agents(self) -> tuple[AgentConfig, ...]:
+        return tuple(self.agents.values())
+
+    def get_agents_by_ids(self, ids: Sequence[str]) -> dict[str, AgentConfig]:
+        return {
+            agent_id: self.agents[agent_id]
+            for agent_id in ids
+            if agent_id in self.agents
+        }
+
+    def list_role_routing(self) -> tuple[RoleRoutingConfig, ...]:
+        return self.routing
+
+
+def _agent(
+    agent_id: str, provider: str, model: str, *, enabled: bool = True
+) -> AgentConfig:
+    return validate_agent_config(
+        agent_id=agent_id,
+        runtime="agy" if provider == "google" else "codex",
+        provider=provider,
+        default_model=model,
+        default_effort="medium",
+        allowed_models=(model,),
+        enabled=enabled,
+    )
 
 
 def _create_input(**overrides: object) -> CreateTaskInput:
@@ -175,6 +217,76 @@ def test_create_task_authorize_immediately_validates_contract():
         _create_input(branch="codex/sh-01", base_sha=BASE_SHA, authorize=True)
     )
     assert created.status == WorkflowStatus.READY
+
+
+def test_authorize_snapshots_tier_assignments_but_draft_stays_empty():
+    reader = FakeDynamicConfigReader(
+        (
+            _agent("agy-dev", "google", "gemini-4-hydrogen"),
+            _agent("codex-review", "openai", "gpt-6-luna"),
+        )
+    )
+    draft_repo = InMemoryBacklogRepo()
+    CreateTaskUseCase(FakeUoW(), draft_repo, agent_config_reader=reader).execute(
+        _create_input()
+    )
+    assert draft_repo.tasks["SH-01"].phase_assignments == {}
+
+    authorized = CreateTaskUseCase(
+        FakeUoW(), InMemoryBacklogRepo(), agent_config_reader=reader
+    ).execute(_create_input(branch="codex/sh-01", base_sha=BASE_SHA, authorize=True))
+    assert authorized.phase_assignments == {
+        "dev.code": PhaseAssignment("agy-dev", "google", "gemini-4-hydrogen", "medium"),
+        "reviewer.review": PhaseAssignment(
+            "codex-review", "openai", "gpt-6-luna", "medium"
+        ),
+    }
+
+
+@pytest.mark.parametrize("path", ("alembic/versions/1.py", "contracts/task.json"))
+def test_authorize_protected_paths_promotes_to_strict_and_requires_cross_provider(path):
+    reader = FakeDynamicConfigReader(
+        (
+            _agent("agy-dev", "google", "gemini-4-neon"),
+            _agent("codex-review", "openai", "gpt-6-luna"),
+        )
+    )
+    result = CreateTaskUseCase(
+        FakeUoW(), InMemoryBacklogRepo(), agent_config_reader=reader
+    ).execute(
+        _create_input(
+            risk_level="low",
+            allowed_write_paths=(path,),
+            allow_protected_paths=True,
+            branch="codex/sh-01",
+            base_sha=BASE_SHA,
+            authorize=True,
+        )
+    )
+    assert result.phase_assignments["dev.code"].model == "gemini-4-neon"
+    assert result.phase_assignments["reviewer.review"].provider == "openai"
+
+
+def test_authorize_preserves_explicit_phase_and_snapshots_remaining_phase():
+    reader = FakeDynamicConfigReader(
+        (
+            _agent("agy-dev", "google", "gemini-4-hydrogen"),
+            _agent("codex-review", "openai", "gpt-6-luna"),
+        )
+    )
+    explicit = PhaseAssignment("agy-dev", "google", "gemini-4-hydrogen", "low")
+    result = CreateTaskUseCase(
+        FakeUoW(), InMemoryBacklogRepo(), agent_config_reader=reader
+    ).execute(
+        _create_input(
+            phase_assignments={"dev.code": explicit},
+            branch="codex/sh-01",
+            base_sha=BASE_SHA,
+            authorize=True,
+        )
+    )
+    assert result.phase_assignments["dev.code"] == explicit
+    assert result.phase_assignments["reviewer.review"].provider == "openai"
 
 
 def test_create_task_rejects_duplicate_and_missing_references():

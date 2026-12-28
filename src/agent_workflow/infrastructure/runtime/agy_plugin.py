@@ -24,8 +24,11 @@ from agent_workflow.infrastructure.runtime.plugin_helpers import (
 AGY_CLI_VERSION = "1.5.28"
 AGY_SUPPORTED_MODELS = (
     "gemini-4-hydrogen",
+    "gemini-4-helium",
     "gemini-4-neon",
     "gemini-4-carbon",
+    "claude-opus-5.5",
+    "claude-sonnet-5.5",
     "gemini-4-argon-high",
     "gemini-4-argon-medium",
     "gemini-4-argon-low",

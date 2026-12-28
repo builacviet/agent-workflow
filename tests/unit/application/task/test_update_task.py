@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 import pytest
-from test_create_task import BASE_SHA, FakeUoW, InMemoryBacklogRepo, _create_input
+from test_create_task import (
+    BASE_SHA,
+    FakeDynamicConfigReader,
+    FakeUoW,
+    InMemoryBacklogRepo,
+    _agent,
+    _create_input,
+)
 
 from agent_workflow.application.task.backlog_dtos import UpdateTaskInput
 from agent_workflow.application.task.use_cases.create_task import CreateTaskUseCase
@@ -44,6 +51,29 @@ def test_update_draft_then_authorize_and_reject_post_authorization_edits():
         update_uc.execute(UpdateTaskInput(task_id="SH-01", priority=5))
     with pytest.raises(BusinessRuleError, match="only DRAFT"):
         update_uc.execute(UpdateTaskInput(task_id="SH-01", authorize=True))
+
+
+def test_update_authorize_snapshots_assignments_and_keeps_snapshot_after_config_change():
+    uow = FakeUoW()
+    repo = InMemoryBacklogRepo()
+    reader = FakeDynamicConfigReader(
+        (
+            _agent("agy-dev", "google", "gemini-4-hydrogen"),
+            _agent("codex-review", "openai", "gpt-6-luna"),
+        )
+    )
+    CreateTaskUseCase(uow, repo).execute(_create_input())
+    updated = UpdateTaskUseCase(uow, repo, agent_config_reader=reader).execute(
+        UpdateTaskInput(
+            task_id="SH-01", branch="codex/sh-01", base_sha=BASE_SHA, authorize=True
+        )
+    )
+    snapshot = dict(updated.phase_assignments)
+    reader.agents.clear()
+
+    assert snapshot["dev.code"].agent == "agy-dev"
+    assert snapshot["reviewer.review"].agent == "codex-review"
+    assert repo.tasks["SH-01"].phase_assignments == snapshot
 
 
 def test_update_returns_write_path_suggestions_and_protected_warning(
