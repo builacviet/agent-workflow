@@ -26,6 +26,8 @@ from agent_workflow.application.task.write_path_suggester import (
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.protected_paths import find_protected_paths
 from agent_workflow.domain.runtime.dynamic_config import (
+    routing_tier,
+    snapshot_phase_assignments,
     validate_phase_assignments_against_agents,
 )
 from agent_workflow.domain.states import WorkflowStatus
@@ -124,6 +126,50 @@ def validate_task_phase_assignments_against_db(
     validate_phase_assignments_against_agents(phase_assignments, agents)
 
 
+def snapshot_authorized_phase_assignments(
+    phase_assignments: dict[str, PhaseAssignment],
+    agent_config_reader: IDynamicConfigReader | None,
+    *,
+    risk_level: str,
+    allowed_write_paths: tuple[str, ...],
+) -> dict[str, PhaseAssignment]:
+    """Fill missing phase assignments at authorization using current dynamic config."""
+    if agent_config_reader is None:
+        return phase_assignments
+    defaults = snapshot_phase_assignments(
+        risk_level=risk_level,
+        allowed_write_paths=allowed_write_paths,
+        agents=agent_config_reader.list_agents(),
+        role_routing=agent_config_reader.list_role_routing(),
+    )
+    assignments = {**defaults, **phase_assignments}
+    if (
+        routing_tier(risk_level, allowed_write_paths) == "strict"
+        and assignments["dev.code"].provider == assignments["reviewer.review"].provider
+    ):
+        if "reviewer.review" in phase_assignments:
+            raise BusinessRuleError("strict tier requires a cross-provider reviewer")
+        coder_provider = assignments["dev.code"].provider
+        reviewer = next(
+            (
+                agent
+                for agent in agent_config_reader.list_agents()
+                if agent.enabled and agent.provider != coder_provider
+            ),
+            None,
+        )
+        if reviewer is None:
+            raise BusinessRuleError("strict tier requires a cross-provider reviewer")
+        assignments["reviewer.review"] = PhaseAssignment(
+            reviewer.agent_id,
+            reviewer.provider,
+            reviewer.default_model,
+            reviewer.default_effort,
+        )
+    validate_task_phase_assignments_against_db(assignments, agent_config_reader)
+    return assignments
+
+
 class CreateTaskUseCase:
     def __init__(
         self,
@@ -208,6 +254,13 @@ class CreateTaskUseCase:
         )
 
         with self._uow:
+            if request.authorize:
+                phase_assignments = snapshot_authorized_phase_assignments(
+                    phase_assignments,
+                    self._agent_config_reader,
+                    risk_level=risk_level,
+                    allowed_write_paths=allowed_write_paths,
+                )
             validate_task_phase_assignments_against_db(
                 phase_assignments, self._agent_config_reader
             )

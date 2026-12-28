@@ -23,6 +23,7 @@ from agent_workflow.application.task.backlog_dtos import (
 from agent_workflow.application.task.backlog_ports import ITaskBacklogRepository
 from agent_workflow.application.task.use_cases.create_task import (
     resolve_authorized_status,
+    snapshot_authorized_phase_assignments,
     validate_task_phase_assignments_against_db,
 )
 from agent_workflow.application.task.write_path_suggester import (
@@ -285,6 +286,14 @@ class UpdateTaskUseCase:
                     allowed_write_paths,
                     context_paths,
                     reference_paths=existing.allowed_write_paths,
+                )
+
+            if request.authorize:
+                phase_assignments = snapshot_authorized_phase_assignments(
+                    dict(phase_assignments),
+                    self._agent_config_reader,
+                    risk_level=risk_level,
+                    allowed_write_paths=allowed_write_paths,
                 )
 
             now = self._clock()
