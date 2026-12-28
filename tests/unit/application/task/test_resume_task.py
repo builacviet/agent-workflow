@@ -88,6 +88,18 @@ def test_resume_audit_paths_contains_only_new_scope_entries():
     assert repo.saved["added_allowed_write_paths"] == ("docs/new",)
 
 
+def test_retry_publish_requests_publish_only_dispatch_without_changing_description():
+    repo = _Repository()
+    result = ResumeTaskUseCase(_Uow(), repo).execute(
+        ResumeTaskInput("T-1", "retry_publish", "retry the failed publication")
+    )
+
+    assert result.status is WorkflowStatus.READY
+    assert repo.saved["resume_mode"] == "retry_publish"
+    assert repo.saved["record"].description == "Description"
+    assert repo.saved["added_allowed_write_paths"] == ()
+
+
 def test_resume_rejects_protected_scope_without_owner_confirmation():
     uow = _Uow()
     repo = _Repository()
