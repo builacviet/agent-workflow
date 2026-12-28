@@ -866,7 +866,11 @@ def test_controller_entrypoint_fake_worker_pg_lifecycle(
                 "app_slug": persisted.pop("github_app_slug"),
                 "bot_id": persisted.pop("github_bot_id"),
             }
-            assert asdict(claim) == {**persisted, "identity": identity}
+            assert asdict(claim) == {
+                **persisted,
+                "identity": identity,
+                "resume_mode": None,
+            }
             dispatch_ids.append(claim.dispatch_id)
             assert claim.task_id == task_id
             assert dispatch.is_pre_launch(claim.dispatch_id)
