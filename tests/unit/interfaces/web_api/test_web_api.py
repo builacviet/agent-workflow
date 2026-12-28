@@ -844,3 +844,172 @@ def test_web_api_authorize_and_allow_protected_paths_without_scope_digest(
     )
     assert authorized.status_code == 200
     assert authorized.json()["task"]["status"] == "READY"
+
+
+def test_task_detail_error_info_resolution(tmp_path: Path) -> None:
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True)
+    class _DispatchWithCode:
+        dispatch_id: str
+        role: str
+        phase: str
+        status: str
+        round_number: int | None
+        input_sha: str | None
+        result_sha: str | None
+        deadline: float
+        detail: str
+        error_code: str | None = None
+
+    client, backend = _make_client(tmp_path)
+    headers = _basic_auth_header("admin", "super-secret-password")
+
+    # Normal DRAFT task -> error_info is None
+    draft_res = client.get("/api/tasks/TASK-1", headers=headers)
+    assert draft_res.status_code == 200
+    assert draft_res.json()["task"]["error_info"] is None
+
+    # Helper to replace get_task_detail cleanly per scenario
+    def _set_detail(
+        *,
+        task_id: str,
+        status: str,
+        detail_text: str = "",
+        error_code: str | None = None,
+        completed_review_rounds: int = 0,
+        max_review_rounds: int = 2,
+    ) -> None:
+        base_summary = backend.tasks["TASK-1"]
+        backend.tasks[task_id] = TaskSummary(
+            task_id=task_id,
+            title=base_summary.title,
+            status=WorkflowStatus(status),
+            repository=base_summary.repository,
+            branch=base_summary.branch,
+            base_sha=base_summary.base_sha,
+            requested_effort=base_summary.requested_effort,
+            risk_level=base_summary.risk_level,
+            priority=base_summary.priority,
+            parent_task_id=None,
+            depends_on=(),
+            dependencies_met=True,
+            allowed_write_paths=base_summary.allowed_write_paths,
+            created_at=1000.0,
+            updated_at=1000.0,
+        )
+        orig_get = backend.get_task_detail
+
+        def _custom_get(tid: str) -> Any:
+            if tid != task_id:
+                return orig_get(tid)
+            return TaskDetail(
+                task_id=task_id,
+                title="Blocked task",
+                description="desc",
+                acceptance_criteria=("AC-1",),
+                definition_of_done="DoD",
+                repository="builacviet/agent-workflow",
+                branch="codex/blocked",
+                base_sha="a" * 40,
+                current_head_sha="b" * 40,
+                requested_effort="medium",
+                risk_level="low",
+                require_verified_effort=True,
+                max_review_rounds=max_review_rounds,
+                completed_review_rounds=completed_review_rounds,
+                status=status,
+                priority=100,
+                parent_task_id=None,
+                depends_on=(),
+                context_paths=(),
+                allowed_write_paths=(),
+                phase_assignments={},
+                created_at=1000.0,
+                updated_at=1000.0,
+                synthetic=False,
+                latest_dispatch=_DispatchWithCode(
+                    dispatch_id="disp-err",
+                    role="dev",
+                    phase="code",
+                    status="BLOCKED",
+                    round_number=1,
+                    input_sha="a" * 40,
+                    result_sha=None,
+                    deadline=2000.0,
+                    detail=detail_text,
+                    error_code=error_code,
+                ),  # type: ignore[arg-type]
+                ci_summary=None,
+            )
+
+        backend.get_task_detail = _custom_get  # type: ignore[method-assign]
+
+    # 1. Persisted error_code takes precedence over detail text
+    _set_detail(
+        task_id="ERR-PERSISTED",
+        status="BLOCKED",
+        detail_text="timeout waiting for something unrelated",
+        error_code="PUBLISH_TRANSIENT_FAILED",
+    )
+    persisted = client.get("/api/tasks/ERR-PERSISTED", headers=headers)
+    assert persisted.status_code == 200
+    info = persisted.json()["task"]["error_info"]
+    assert info["code"] == "PUBLISH_TRANSIENT_FAILED"
+    assert info["category"] == "publish"
+    assert info["title"]
+    assert info["description"]
+    assert info["recommended_action"]
+    assert info["raw_detail"] == "timeout waiting for something unrelated"
+
+    # 2. Legacy NULL error_code falls back to classify_error_detail(detail)
+    _set_detail(
+        task_id="ERR-LEGACY",
+        status="BLOCKED",
+        detail_text="worker timed out after 900s token=ghp_supersecret999",
+        error_code=None,
+    )
+    legacy = client.get("/api/tasks/ERR-LEGACY", headers=headers)
+    assert legacy.status_code == 200
+    legacy_info = legacy.json()["task"]["error_info"]
+    assert legacy_info["code"] == "WORKER_TIMEOUT"
+    assert legacy_info["category"] == "runtime"
+    assert "ghp_supersecret999" not in legacy_info["raw_detail"]
+    assert "[REDACTED]" in legacy_info["raw_detail"]
+
+    # 3. CI_REPAIR_LIMIT_EXCEEDED from task_events
+    backend.events.append(
+        TaskEventItem(
+            event_id=99,
+            task_id="ERR-CI",
+            previous_status="IN_PROGRESS",
+            next_status="BLOCKED",
+            action="CI_REPAIR_LIMIT_EXCEEDED",
+            sha="c" * 40,
+            timestamp=1500.0,
+        )
+    )
+    _set_detail(
+        task_id="ERR-CI",
+        status="BLOCKED",
+        detail_text="unclassified generic failure",
+        error_code=None,
+    )
+    ci_res = client.get("/api/tasks/ERR-CI", headers=headers)
+    assert ci_res.status_code == 200
+    assert ci_res.json()["task"]["error_info"]["code"] == "CI_REPAIR_LIMIT_EXCEEDED"
+
+    # 4. ESCALATED with exhausted review rounds -> REVIEW_ROUNDS_EXHAUSTED
+    _set_detail(
+        task_id="ERR-REVIEW",
+        status="ESCALATED",
+        detail_text="",
+        error_code=None,
+        completed_review_rounds=2,
+        max_review_rounds=2,
+    )
+    rev_res = client.get("/api/tasks/ERR-REVIEW", headers=headers)
+    assert rev_res.status_code == 200
+    rev_info = rev_res.json()["task"]["error_info"]
+    assert rev_info["code"] == "REVIEW_ROUNDS_EXHAUSTED"
+    assert rev_info["category"] == "review"

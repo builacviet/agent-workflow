@@ -212,7 +212,24 @@ def create_web_api_app(
             detail = backend.get_task_detail(task_id)
             if detail is None:
                 return _json_error(404, "unknown task")
-            return JSONResponse({"task": serialize_task_detail(detail)})
+            task_events: tuple[Any, ...] = ()
+            if str(getattr(detail, "status", "") or "").strip().upper() in {
+                "BLOCKED",
+                "PRE_PUBLISH_BLOCKED",
+                "ESCALATED",
+            }:
+                try:
+                    task_events = backend.list_task_events(since_event_id=0, limit=500)
+                except (
+                    CorruptedPersistenceDataError,
+                    PersistenceUnavailableError,
+                    OSError,
+                    ValueError,
+                ):
+                    task_events = ()
+            return JSONResponse(
+                {"task": serialize_task_detail(detail, task_events=task_events)}
+            )
         except Exception as exc:
             return _handle_exception(exc)
 
