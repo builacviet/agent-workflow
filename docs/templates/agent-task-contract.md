@@ -35,7 +35,7 @@ For a proposed amendment, TL sets Owner Gate Pending before changing authorizati
 
 ## Copyable Notion task body
 
-Copy this skeleton into an individual [backlog task](https://app.notion.com/p/ad495e0645a74aebb326d29c1818ede7). Fill task-specific values in Vietnamese, keeping technical identifiers in English. Use flat headings and bullets. See the contract fields above and the governing role/policy references; the skeleton is not a permission grant. Do not copy general procedures or historical evidence into each task.
+Copy this skeleton into an individual [backlog task](https://app.notion.com/p/ad495e0645a74aebb326d29c1818ede7). Fill task-specific values in concise English to minimize worker context tokens. Use flat headings and bullets. See the contract fields above and the governing role/policy references; the skeleton is not a permission grant. Do not copy general procedures or historical evidence into each task.
 
 ```markdown
 ## Current Execution Contract — <revision>

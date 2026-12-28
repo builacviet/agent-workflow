@@ -10,7 +10,7 @@ Choose the instructions for your execution mode before acting.
 
 ## Language Convention
 
-- Task backlog entries (PostgreSQL Task DB via Auth0 CIMD MCP), objective, Scope, AC, and DoD: Vietnamese (retain technical terminology and identifiers).
+- Task backlog entries (PostgreSQL Task DB via Auth0 CIMD MCP), objective, Scope, AC, and DoD: concise English (to minimize worker context tokens).
 - Codex dispatch/resume prompts, code, identifiers, comments, docstrings, repository instructions, skills, and engineering standards: English.
 - Tech Lead communication and reports to Owner: concise Vietnamese.
 
