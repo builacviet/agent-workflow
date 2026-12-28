@@ -784,10 +784,10 @@ def test_queued_dependency_promotion_migration_matches_model_and_factory():
     )
     graph = ScriptDirectory.from_config(config)
     assert all(len(rev.revision) <= 32 for rev in graph.walk_revisions())
-    assert graph.get_current_head() == EXPECTED_REVISION == "pg02n_ready_null_base_sha"
+    assert graph.get_current_head() == EXPECTED_REVISION == "pg02o_dispatch_error_code"
     revision = graph.get_revision("pg02j_queued_promotion")
     status_revision = graph.get_revision("pg02m_ready_status")
-    current_revision = graph.get_revision(EXPECTED_REVISION)
+    current_revision = graph.get_revision("pg02n_ready_null_base_sha")
     assert revision is not None
     assert status_revision is not None
     assert current_revision is not None
@@ -821,7 +821,7 @@ def test_dynamic_agent_config_migration_matches_model_and_factory():
         "script_location", str(Path(__file__).resolve().parents[3] / "alembic")
     )
     graph = ScriptDirectory.from_config(config)
-    assert graph.get_current_head() == EXPECTED_REVISION == "pg02n_ready_null_base_sha"
+    assert graph.get_current_head() == EXPECTED_REVISION == "pg02o_dispatch_error_code"
     revision = graph.get_revision("pg02k_dynamic_agent_config")
     assert revision is not None
     assert revision.down_revision == "pg02j_queued_promotion"

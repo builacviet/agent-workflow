@@ -206,6 +206,7 @@ _CLASSIFICATION_RULES: tuple[tuple[WorkflowErrorCode, tuple[str, ...]], ...] = (
             "protected_path_denied",
             "protected path",
             "outside allowed_write_paths",
+            "outside the allowlist",
             "allowed_write_paths denied",
             "disallowed write path",
         ),
@@ -236,7 +237,6 @@ _CLASSIFICATION_RULES: tuple[tuple[WorkflowErrorCode, tuple[str, ...]], ...] = (
         WorkflowErrorCode.PUBLISH_TRANSIENT_FAILED,
         (
             "publish_transient_failed",
-            "stage=publish",
             "transient",
             "publish failed",
             "push failed",

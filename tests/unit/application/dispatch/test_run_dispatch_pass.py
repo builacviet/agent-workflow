@@ -470,9 +470,7 @@ def test_publish_or_ambiguous_failure_retains_blocked_slot(ports, stage):
         status="BLOCKED",
         slot_released=False,
     )
-    expected_code = (
-        "PUBLISH_TRANSIENT_FAILED" if stage == "publish" else "UNKNOWN_ERROR"
-    )
+    expected_code = "UNKNOWN_ERROR"
     ports.dispatch.block.assert_called_once_with(
         "pass",
         f"stage={expected_stage} error=RuntimeExecutionError: worker failed",
