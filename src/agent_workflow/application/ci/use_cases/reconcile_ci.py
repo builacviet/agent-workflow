@@ -122,6 +122,16 @@ class ReconcileCiUseCase:
             )
             self.leadership.require_owner()
             return
+        block_exhausted = getattr(self.repair_requester, "block_exhausted", None)
+        if callable(block_exhausted):
+            self.leadership.require_owner()
+            block_exhausted(
+                task_id=tracked.task_id,
+                pr_number=tracked.pr_number,
+                head_sha=tracked.head_sha,
+                repair_heads=tracked.repair_heads,
+            )
+            self.leadership.require_owner()
         _LOGGER.warning(
             "ci_repair_limit_exceeded",
             extra={

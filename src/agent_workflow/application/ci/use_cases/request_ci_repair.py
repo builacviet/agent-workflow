@@ -73,3 +73,34 @@ class RequestCiRepairUseCase:
             if transitioned:
                 uow.commit()
             return transitioned
+
+    def block_exhausted(
+        self,
+        *,
+        task_id: str,
+        pr_number: int,
+        head_sha: str,
+        repair_heads: int,
+    ) -> bool:
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise InvalidApplicationRequestError("CI repair task id required")
+        if type(pr_number) is not int or pr_number < 1:
+            raise InvalidApplicationRequestError("CI repair PR number invalid")
+        try:
+            validate_sha(head_sha)
+        except DomainError:
+            raise InvalidApplicationRequestError("CI repair HEAD SHA invalid") from None
+        if type(repair_heads) is not int or repair_heads < MAX_CI_REPAIR_ROUNDS:
+            return False
+
+        with self._scope() as (uow, repository), uow:
+            transitioned = repository.block_repair_exhausted(
+                task_id=task_id,
+                pr_number=pr_number,
+                head_sha=head_sha,
+                repair_heads=repair_heads,
+                now=self._clock(),
+            )
+            if transitioned:
+                uow.commit()
+            return transitioned
