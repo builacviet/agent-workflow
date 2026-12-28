@@ -3,10 +3,13 @@ import {
   AlertOctagon,
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Edit3,
   Play,
   RefreshCw,
   RotateCcw,
+  Settings,
   Terminal,
   Trash2,
 } from 'lucide-react';
@@ -33,12 +36,41 @@ interface TaskDetailViewProps {
   taskId: string;
   onBack: () => void;
   onTaskMutated: () => void;
+  onNavigateAgents?: () => void;
+}
+
+type ResumeMode = 'resume_code' | 'retry_publish' | 'extra_review_round';
+
+type RecommendedAction =
+  | { kind: 'resume'; mode: ResumeMode; label: string }
+  | { kind: 'reopen'; label: string }
+  | { kind: 'agents'; label: string };
+
+function getRecommendedAction(code: string): RecommendedAction {
+  switch (code) {
+    case 'PUBLISH_TRANSIENT_FAILED':
+      return { kind: 'resume', mode: 'retry_publish', label: 'Retry Publish' };
+    case 'REVIEW_ROUNDS_EXHAUSTED':
+      return {
+        kind: 'resume',
+        mode: 'extra_review_round',
+        label: 'Extra Review Round',
+      };
+    case 'DYNAMIC_AGENT_UNKNOWN':
+    case 'PRE_LAUNCH_CONFIG_ERROR':
+      return { kind: 'agents', label: 'Agents & Routing' };
+    case 'ORPHAN_DISPATCH_EXPIRED':
+      return { kind: 'reopen', label: 'Reopen Task' };
+    default:
+      return { kind: 'resume', mode: 'resume_code', label: 'Resume Code' };
+  }
 }
 
 export function TaskDetailView({
   taskId,
   onBack,
   onTaskMutated,
+  onNavigateAgents,
 }: TaskDetailViewProps) {
   const [task, setTask] = useState<TaskDetail | null>(null);
   const [phasesData, setPhasesData] = useState<TaskPhasesResponse | null>(null);
@@ -54,13 +86,14 @@ export function TaskDetailView({
   const [reopening, setReopening] = useState(false);
   const [authorizing, setAuthorizing] = useState(false);
   const [showSmartResume, setShowSmartResume] = useState(false);
-  const [resumeMode, setResumeMode] = useState<'resume_code' | 'retry_publish' | 'extra_review_round'>('resume_code');
+  const [resumeMode, setResumeMode] = useState<ResumeMode>('resume_code');
   const [resumeReason, setResumeReason] = useState('');
   const [resumePaths, setResumePaths] = useState('');
   const [resumePhases, setResumePhases] = useState('');
   const [ownerConfirmedProtected, setOwnerConfirmedProtected] = useState(false);
   const [ownerConfirmedExtraReview, setOwnerConfirmedExtraReview] = useState(false);
   const [resuming, setResuming] = useState(false);
+  const [showRawDetail, setShowRawDetail] = useState(false);
 
   // Live logs SSE state
   const [logs, setLogs] = useState<string[]>([]);
@@ -90,6 +123,8 @@ export function TaskDetailView({
     setActionSuccess('');
     setShowReopenForm(false);
     setReopenReason('');
+    setShowSmartResume(false);
+    setShowRawDetail(false);
     void loadDetail();
   }, [taskId, loadDetail]);
 
@@ -216,7 +251,40 @@ export function TaskDetailView({
     task.completed_review_rounds,
     task.max_review_rounds,
   );
+  const errorInfo = task.error_info ?? null;
+  const recommendedAction = errorInfo
+    ? getRecommendedAction(errorInfo.code)
+    : null;
+  const rawDetailText =
+    errorInfo?.raw_detail ||
+    task.latest_dispatch?.detail ||
+    'No sanitized dispatch detail recorded.';
   const ciVerdict = task.ci_summary?.verdict || 'PENDING';
+  const canOpenExtraReview =
+    task.status === 'ESCALATED' && !canReopen;
+
+  const openSmartResumeMode = (mode: ResumeMode) => {
+    setResumeMode(mode);
+    setShowReopenForm(false);
+    setShowSmartResume(true);
+    if (mode === 'extra_review_round') {
+      setOwnerConfirmedExtraReview(false);
+    }
+  };
+
+  const handleRecommendedAction = () => {
+    if (!recommendedAction) return;
+    if (recommendedAction.kind === 'resume') {
+      openSmartResumeMode(recommendedAction.mode);
+      return;
+    }
+    if (recommendedAction.kind === 'reopen') {
+      setShowSmartResume(false);
+      setShowReopenForm(true);
+      return;
+    }
+    onNavigateAgents?.();
+  };
 
   return (
     <div className="flex h-full flex-col overflow-y-auto">
@@ -312,17 +380,28 @@ export function TaskDetailView({
           </div>
         )}
 
-        {/* Error Detail Banner when BLOCKED / PRE_PUBLISH_BLOCKED / ESCALATED */}
+        {/* Error Callout Card when BLOCKED / PRE_PUBLISH_BLOCKED / ESCALATED */}
         {isBlocked && (
           <div className="rounded-lg border border-red-200 bg-red-50 p-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex items-start gap-3">
+              <div className="flex min-w-0 flex-1 items-start gap-3">
                 <AlertOctagon className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
-                <div>
+                <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-red-900">
-                      Execution Blocked ({task.status})
-                    </span>
+                    {errorInfo ? (
+                      <>
+                        <span className="inline-flex items-center rounded border border-red-300 bg-red-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-red-900">
+                          {errorInfo.code}
+                        </span>
+                        <span className="rounded border border-red-200 bg-white px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-red-700">
+                          {errorInfo.category}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-sm font-semibold text-red-900">
+                        Execution Blocked ({task.status})
+                      </span>
+                    )}
                     {task.latest_dispatch && (
                       <span className="rounded border border-red-200 bg-white px-2 py-0.5 font-mono text-[11px] text-red-800">
                         {task.latest_dispatch.role} / {task.latest_dispatch.phase}
@@ -332,34 +411,109 @@ export function TaskDetailView({
                       </span>
                     )}
                   </div>
-                  <p className="mt-1.5 whitespace-pre-wrap font-mono text-xs text-red-800">
-                    {task.latest_dispatch?.detail ||
-                      'No sanitized dispatch detail recorded.'}
-                  </p>
+
+                  {errorInfo ? (
+                    <div className="mt-2 space-y-1">
+                      <h2 className="text-sm font-semibold text-red-950">
+                        {errorInfo.title}
+                      </h2>
+                      <p className="text-xs leading-relaxed text-red-900">
+                        {errorInfo.description}
+                      </p>
+                      <p className="text-xs text-red-800">
+                        <span className="font-semibold">Recommended:</span>{' '}
+                        {errorInfo.recommended_action}
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="mt-1.5 whitespace-pre-wrap font-mono text-xs text-red-800">
+                      {rawDetailText}
+                    </p>
+                  )}
+
+                  {errorInfo && (
+                    <div className="mt-3">
+                      <button
+                        type="button"
+                        onClick={() => setShowRawDetail((prev) => !prev)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-red-800 hover:text-red-950 hover:underline"
+                      >
+                        {showRawDetail ? (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        )}
+                        <span>Raw detail</span>
+                      </button>
+                      {showRawDetail && (
+                        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md border border-red-200 bg-white p-2.5 font-mono text-[11px] text-red-900">
+                          {rawDetailText}
+                        </pre>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {canReopen && !showReopenForm && (
-                <button
-                  type="button"
-                  onClick={() => setShowReopenForm(true)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>Reopen Task</span>
-                </button>
-              )}
-              {canReopen && !showSmartResume && (
-                <button type="button" onClick={() => setShowSmartResume(true)} className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50">
-                  <RefreshCw className="h-3.5 w-3.5" /> Smart Resume
-                </button>
-              )}
-              {!canReopen && (
-                <span className="rounded border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700">
-                  Reopen unavailable ({task.completed_review_rounds}/
-                  {task.max_review_rounds} review rounds exhausted)
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {recommendedAction &&
+                  (recommendedAction.kind === 'agents'
+                    ? Boolean(onNavigateAgents)
+                    : recommendedAction.kind === 'resume'
+                      ? canReopen ||
+                        recommendedAction.mode === 'extra_review_round'
+                      : canReopen) && (
+                    <button
+                      type="button"
+                      onClick={handleRecommendedAction}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800"
+                    >
+                      {recommendedAction.kind === 'agents' ? (
+                        <Settings className="h-3.5 w-3.5" />
+                      ) : recommendedAction.kind === 'reopen' ? (
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      <span>{recommendedAction.label}</span>
+                    </button>
+                  )}
+
+                {canReopen &&
+                  !showReopenForm &&
+                  recommendedAction?.kind !== 'reopen' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSmartResume(false);
+                        setShowReopenForm(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Reopen Task</span>
+                    </button>
+                  )}
+
+                {canReopen &&
+                  !showSmartResume &&
+                  recommendedAction?.kind !== 'resume' && (
+                    <button
+                      type="button"
+                      onClick={() => openSmartResumeMode('resume_code')}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" /> Smart Resume
+                    </button>
+                  )}
+
+                {!canReopen && !canOpenExtraReview && (
+                  <span className="rounded border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700">
+                    Reopen unavailable ({task.completed_review_rounds}/
+                    {task.max_review_rounds} review rounds exhausted)
+                  </span>
+                )}
+              </div>
             </div>
 
             {canReopen && showReopenForm && (
@@ -390,7 +544,7 @@ export function TaskDetailView({
                 </button>
               </form>
             )}
-            {canReopen && showSmartResume && (
+            {(canReopen || canOpenExtraReview) && showSmartResume && (
               <form onSubmit={handleSmartResume} className="mt-3 grid gap-2 border-t border-red-200 pt-3 sm:grid-cols-2">
                 <label className="text-xs text-[#374151]">Resume mode
                   <select value={resumeMode} onChange={(e) => setResumeMode(e.target.value as typeof resumeMode)} className="mt-1 w-full rounded border border-gray-300 bg-white p-2">

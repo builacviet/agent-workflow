@@ -33,6 +33,16 @@ export interface DispatchBannerDetail {
   result_sha: string | null;
   deadline: number;
   detail: string;
+  error_code?: string | null;
+}
+
+export interface TaskErrorInfo {
+  code: string;
+  category: string;
+  title: string;
+  description: string;
+  recommended_action: string;
+  raw_detail: string | null;
 }
 
 export interface CISummary {
@@ -72,6 +82,7 @@ export interface TaskDetail {
   synthetic: boolean;
   latest_dispatch: DispatchBannerDetail | null;
   ci_summary: CISummary | null;
+  error_info: TaskErrorInfo | null;
 }
 
 export interface CreateTaskPayload {

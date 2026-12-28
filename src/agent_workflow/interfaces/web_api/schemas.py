@@ -5,6 +5,7 @@ Dependencies: Pydantic and Application DTOs/Domain models.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict
 from typing import Any
 
@@ -20,7 +21,22 @@ from agent_workflow.application.task.backlog_dtos import (
     TaskSummary,
     UpdateTaskInput,
 )
+from agent_workflow.contracts.error_codes import (
+    ERROR_CATALOG,
+    ErrorSpec,
+    WorkflowErrorCode,
+    classify_error_detail,
+)
 from agent_workflow.domain.runtime.dynamic_config import AgentConfig, RoleRoutingConfig
+from agent_workflow.observability.redaction import sanitize_log_text
+
+_ERROR_INFO_STATUSES = frozenset({"BLOCKED", "PRE_PUBLISH_BLOCKED", "ESCALATED"})
+_EVENT_ERROR_CODES = frozenset(
+    {
+        WorkflowErrorCode.CI_REPAIR_LIMIT_EXCEEDED.value,
+        WorkflowErrorCode.REVIEW_ROUNDS_EXHAUSTED.value,
+    }
+)
 
 
 class CreateTaskRequest(BaseModel):
@@ -249,12 +265,86 @@ def serialize_task_summary(summary: TaskSummary) -> dict[str, Any]:
     }
 
 
-def serialize_task_detail(detail: Any) -> dict[str, Any]:
+def _resolve_error_spec(
+    detail: Any,
+    *,
+    task_events: Sequence[Any] = (),
+    raw_detail: str = "",
+) -> ErrorSpec:
+    latest_dispatch = getattr(detail, "latest_dispatch", None)
+    raw_error_code = (
+        getattr(latest_dispatch, "error_code", None)
+        if latest_dispatch is not None
+        else None
+    )
+    if isinstance(raw_error_code, str) and raw_error_code.strip():
+        try:
+            code = WorkflowErrorCode(raw_error_code.strip())
+            return ERROR_CATALOG[code]
+        except ValueError:
+            pass
+
+    task_id = getattr(detail, "task_id", None)
+    for event in reversed(task_events):
+        if task_id is not None and getattr(event, "task_id", None) != task_id:
+            continue
+        action = getattr(event, "action", None)
+        if isinstance(action, str) and action in _EVENT_ERROR_CODES:
+            return ERROR_CATALOG[WorkflowErrorCode(action)]
+
+    status = str(getattr(detail, "status", "") or "").strip().upper()
+    completed_rounds = getattr(detail, "completed_review_rounds", 0) or 0
+    max_rounds = getattr(detail, "max_review_rounds", 0) or 0
+    if status == "ESCALATED" and max_rounds > 0 and completed_rounds >= max_rounds:
+        return ERROR_CATALOG[WorkflowErrorCode.REVIEW_ROUNDS_EXHAUSTED]
+
+    return classify_error_detail(raw_detail)
+
+
+def build_error_info(
+    detail: Any,
+    *,
+    task_events: Sequence[Any] = (),
+) -> dict[str, Any] | None:
+    """Build structured error_info for BLOCKED/PRE_PUBLISH_BLOCKED/ESCALATED tasks."""
+    status = str(getattr(detail, "status", "") or "").strip().upper()
+    if status not in _ERROR_INFO_STATUSES:
+        return None
+    latest_dispatch = getattr(detail, "latest_dispatch", None)
+    raw_detail = (
+        str(getattr(latest_dispatch, "detail", "") or "")
+        if latest_dispatch is not None
+        else ""
+    )
+    sanitized_detail = (
+        sanitize_log_text(raw_detail, max_length=1000) if raw_detail else ""
+    )
+    spec = _resolve_error_spec(
+        detail,
+        task_events=task_events,
+        raw_detail=sanitized_detail,
+    )
+    return {
+        "code": spec.code.value,
+        "category": spec.category,
+        "title": spec.title,
+        "description": spec.description,
+        "recommended_action": spec.recommended_action,
+        "raw_detail": sanitized_detail or None,
+    }
+
+
+def serialize_task_detail(
+    detail: Any,
+    *,
+    task_events: Sequence[Any] = (),
+) -> dict[str, Any]:
     data = asdict(detail)
     data["acceptance_criteria"] = list(detail.acceptance_criteria)
     data["depends_on"] = list(detail.depends_on)
     data["context_paths"] = list(detail.context_paths)
     data["allowed_write_paths"] = list(detail.allowed_write_paths)
+    data["error_info"] = build_error_info(detail, task_events=task_events)
     return data
 
 

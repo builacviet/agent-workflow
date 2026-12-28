@@ -133,6 +133,7 @@ export function App() {
             taskId={selectedTaskId}
             onBack={() => setSelectedTaskId(null)}
             onTaskMutated={() => void fetchTasks()}
+            onNavigateAgents={() => handleNavigate('agents')}
           />
         ) : activeSection === 'kanban' ? (
           <KanbanBoard
