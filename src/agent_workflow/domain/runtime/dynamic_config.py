@@ -127,6 +127,8 @@ def snapshot_phase_assignments(
         reviewer = next(
             (agent for agent in enabled if agent.agent_id == reviewer_default), None
         )
+    if reviewer is None and tier == "strict" and not reviewer_candidates:
+        raise BusinessRuleError("strict tier requires a cross-provider reviewer")
     if reviewer is None:
         raise BusinessRuleError("missing enabled default agent for reviewer.review")
     if tier == "strict" and reviewer.provider == coder.provider:

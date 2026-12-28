@@ -2,22 +2,26 @@
 
 ## Changes
 
-- Updated `src/agent_workflow/domain/runtime/dynamic_config.py` to prefer an enabled `dev.code` role-routed agent when it supports a model in the selected tier. If that agent cannot satisfy the tier, selection falls back to tier model preference and then the existing role-routing fallback.
-- This preserves DB routing intent for valid tier-compatible coders and allows the routed cross-provider reviewer to remain the reviewer in Standard assignments. Explicit task phase overrides and strict-tier cross-provider enforcement remain in the authorization snapshot path.
+- `src/agent_workflow/application/task/use_cases/create_task.py`: Strict-tier cross-provider correction uses the provider on the coder `PhaseAssignment` and selects an enabled reviewer from `list_agents()`; it does not call a method absent from the reader port.
+- `src/agent_workflow/domain/runtime/dynamic_config.py`: when Strict has enabled agents but no cross-provider reviewer candidate, preserve a reviewer selection long enough for the strict cross-provider guard to raise its specific `BusinessRuleError`.
+- `tests/unit/application/task/test_create_task.py`: covers explicit coder override reviewer replacement, explicit same-provider reviewer rejection, no cross-provider reviewer rejection, and missing/disabled required coder failure.
 
 ## Acceptance coverage
 
-- Addresses the reported Standard-tier routing failures in create and update authorization: `agy-dev` is selected through the configured `dev.code` route, and `codex-review` remains the cross-provider reviewer.
-- No changes to task persistence, authorization contracts, or model catalog behavior.
+- Addresses review finding F1, including the explicit coder override matching the configured same-provider reviewer.
+- Adds F2 coverage for strict cross-provider rejection and missing/disabled required coder agents.
 
 ## Verification
 
-- Attempted the allowed unit test targets with `pytest -q ...`; the container has no `pytest` executable (`pytest: not found`).
-- Attempted `python3 -m pytest`; Python reports `No module named pytest`.
-- Ruff is not installed in the container, and Python pip is unavailable, so test and Ruff execution could not be completed here. Controller scoped verification remains necessary.
+- `python3 -m pytest -q -- tests/unit/application/task/test_create_task.py tests/unit/application/task/test_update_task.py tests/unit/infrastructure/runtime/test_dynamic_config.py tests/unit/interfaces/test_mcp_task_backlog.py tests/unit/application/test_suggest_write_paths.py tests/unit/infrastructure/database/test_ci_queued_promotion.py tests/unit/infrastructure/test_agy_plugin.py tests/unit/interfaces/test_mcp_reopen_blocked_task.py tests/unit/interfaces/web_api/test_web_api.py`: NOT VERIFIED; `pytest` is unavailable (`No module named pytest`). These are all `tests/unit/...` entries in `allowed_write_paths`.
+- `python3 -m ruff check ...` and `python3 -m ruff format --check ...` for changed Python files: NOT VERIFIED; `ruff` is unavailable (`No module named ruff`).
+- `python3 -m compileall -q src/agent_workflow/application/task/use_cases/create_task.py src/agent_workflow/domain/runtime/dynamic_config.py tests/unit/application/task/test_create_task.py`: PASS.
+- Controller scoped verification remains required. The preceding Controller test failure was the no-cross-provider test receiving `missing enabled default agent for reviewer.review`; the selector now reaches the intended strict cross-provider error.
+
+Controller scoped verification remains required.
 
 ---
 ## Controller Verification
-- Worker handoff SHA: f539d4fc486f31919d0ea1c5fe23255f91e89a18
+- Worker handoff SHA: 0463195b32bf695e9ffc54a5c46d5b423c1f4ce8
 - Branch: task/SH-CFG-2
-- Tests: python -m pytest -q -- tests/unit/application/task/test_create_task.py tests/unit/application/task/test_update_task.py: exit 0 in credential-free network-disabled test container
+- Tests: python -m pytest -q -- tests/unit/application/task/test_create_task.py: exit 0 in credential-free network-disabled test container

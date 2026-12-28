@@ -289,6 +289,131 @@ def test_authorize_preserves_explicit_phase_and_snapshots_remaining_phase():
     assert result.phase_assignments["reviewer.review"].provider == "openai"
 
 
+def test_strict_tier_explicit_coder_override_selects_cross_provider_reviewer():
+    reader = FakeDynamicConfigReader(
+        (
+            _agent("agy-dev", "google", "gemini-4-neon"),
+            _agent("codex-review", "openai", "gpt-6-luna"),
+        )
+    )
+    explicit = PhaseAssignment("codex-review", "openai", "gpt-6-luna", "high")
+
+    result = CreateTaskUseCase(
+        FakeUoW(), InMemoryBacklogRepo(), agent_config_reader=reader
+    ).execute(
+        _create_input(
+            phase_assignments={"dev.code": explicit},
+            risk_level="high",
+            branch="codex/sh-01",
+            base_sha=BASE_SHA,
+            authorize=True,
+        )
+    )
+
+    assert result.phase_assignments["dev.code"] == explicit
+    assert result.phase_assignments["reviewer.review"].provider == "google"
+
+
+def test_strict_tier_replaces_default_reviewer_for_explicit_coder_provider():
+    reader = FakeDynamicConfigReader(
+        (
+            _agent("agy-dev", "google", "gemini-4-neon"),
+            _agent("agy-review", "google", "gemini-4-neon"),
+            _agent("codex-review", "openai", "gpt-6-luna"),
+        )
+    )
+    explicit = PhaseAssignment("agy-dev", "google", "gemini-4-neon", "high")
+
+    result = CreateTaskUseCase(
+        FakeUoW(), InMemoryBacklogRepo(), agent_config_reader=reader
+    ).execute(
+        _create_input(
+            phase_assignments={"dev.code": explicit},
+            risk_level="high",
+            branch="codex/sh-01",
+            base_sha=BASE_SHA,
+            authorize=True,
+        )
+    )
+
+    assert result.phase_assignments["dev.code"] == explicit
+    assert result.phase_assignments["reviewer.review"].provider == "openai"
+
+
+def test_strict_tier_rejects_explicit_same_provider_reviewer():
+    reader = FakeDynamicConfigReader(
+        (
+            _agent("agy-dev", "google", "gemini-4-neon"),
+            _agent("agy-review", "google", "gemini-4-neon"),
+            _agent("codex-review", "openai", "gpt-6-luna"),
+        )
+    )
+
+    with pytest.raises(BusinessRuleError, match="cross-provider reviewer"):
+        CreateTaskUseCase(
+            FakeUoW(), InMemoryBacklogRepo(), agent_config_reader=reader
+        ).execute(
+            _create_input(
+                phase_assignments={
+                    "dev.code": PhaseAssignment(
+                        "agy-dev", "google", "gemini-4-neon", "high"
+                    ),
+                    "reviewer.review": PhaseAssignment(
+                        "agy-review", "google", "gemini-4-neon", "high"
+                    ),
+                },
+                risk_level="high",
+                branch="codex/sh-01",
+                base_sha=BASE_SHA,
+                authorize=True,
+            )
+        )
+
+
+def test_strict_tier_rejects_when_no_cross_provider_reviewer_is_available():
+    reader = FakeDynamicConfigReader(
+        (
+            _agent("agy-dev", "google", "gemini-4-neon"),
+            _agent("agy-review", "google", "gemini-4-neon"),
+        )
+    )
+
+    with pytest.raises(BusinessRuleError, match="cross-provider reviewer"):
+        CreateTaskUseCase(
+            FakeUoW(), InMemoryBacklogRepo(), agent_config_reader=reader
+        ).execute(
+            _create_input(
+                risk_level="high",
+                branch="codex/sh-01",
+                base_sha=BASE_SHA,
+                authorize=True,
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    "agents",
+    (
+        (),
+        (_agent("agy-dev", "google", "gemini-4-neon", enabled=False),),
+    ),
+)
+def test_authorize_fails_closed_without_enabled_required_coder(agents):
+    reader = FakeDynamicConfigReader(agents)
+
+    with pytest.raises(BusinessRuleError, match="missing enabled default agent"):
+        CreateTaskUseCase(
+            FakeUoW(), InMemoryBacklogRepo(), agent_config_reader=reader
+        ).execute(
+            _create_input(
+                risk_level="high",
+                branch="codex/sh-01",
+                base_sha=BASE_SHA,
+                authorize=True,
+            )
+        )
+
+
 def test_create_task_rejects_duplicate_and_missing_references():
     uow = FakeUoW()
     repo = InMemoryBacklogRepo()

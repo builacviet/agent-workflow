@@ -149,14 +149,12 @@ def snapshot_authorized_phase_assignments(
     ):
         if "reviewer.review" in phase_assignments:
             raise BusinessRuleError("strict tier requires a cross-provider reviewer")
-        coder = agent_config_reader.get_agent(assignments["dev.code"].agent)
+        coder_provider = assignments["dev.code"].provider
         reviewer = next(
             (
                 agent
                 for agent in agent_config_reader.list_agents()
-                if agent.enabled
-                and coder is not None
-                and agent.provider != coder.provider
+                if agent.enabled and agent.provider != coder_provider
             ),
             None,
         )
