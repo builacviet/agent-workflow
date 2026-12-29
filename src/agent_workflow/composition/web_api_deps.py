@@ -51,6 +51,10 @@ from agent_workflow.application.task.use_cases.resume_task import ResumeTaskUseC
 from agent_workflow.application.task.use_cases.update_task import UpdateTaskUseCase
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import AgentConfig, RoleRoutingConfig
+from agent_workflow.infrastructure.config.yaml_loader import (
+    ConfigurationError,
+    load_yaml,
+)
 from agent_workflow.infrastructure.database.models import (
     AgentDispatch,
     CIObservation,
@@ -651,6 +655,56 @@ class PostgresWebApiBackend:
                 PostgresDynamicConfigRepository(session),
             )
             return use_case.execute(agent_id)
+
+
+def load_agent_catalog_from_env(
+    environ: Mapping[str, str] | None = None,
+) -> tuple[dict[str, object], ...] | None:
+    """Load the read-only YAML agent catalog when configured via env var.
+
+    Returns None only when neither AGENT_WORKFLOW_CONFIG nor CONTROLLER_CONFIG_PATH
+    is set. Fails closed with ConfigurationError if an explicitly configured path
+    does not exist or cannot be parsed.
+    """
+    source = environ if environ is not None else os.environ
+    raw_path = (
+        source.get("AGENT_WORKFLOW_CONFIG")
+        or source.get("CONTROLLER_CONFIG_PATH")
+        or ""
+    ).strip()
+    if not raw_path:
+        return None
+    config_path = Path(raw_path)
+    if not config_path.is_file():
+        raise ConfigurationError(f"configured YAML catalog file not found: {raw_path}")
+    parsed = load_yaml(config_path.read_text(encoding="utf-8"))
+    raw_agents = parsed.get("agents")
+    if not isinstance(raw_agents, (list, tuple)):
+        return ()
+    catalog: list[dict[str, object]] = []
+    for entry in raw_agents:
+        if not isinstance(entry, Mapping) or not entry.get("id"):
+            continue
+        allowed_models = entry.get("allowed_models")
+        allowed_providers = entry.get("allowed_providers")
+        catalog.append(
+            {
+                "id": str(entry["id"]),
+                "runtime": str(entry.get("runtime") or ""),
+                "provider": str(entry.get("provider") or ""),
+                "allowed_models": (
+                    list(allowed_models)
+                    if isinstance(allowed_models, (list, tuple))
+                    else []
+                ),
+                "allowed_providers": (
+                    list(allowed_providers)
+                    if isinstance(allowed_providers, (list, tuple))
+                    else []
+                ),
+            }
+        )
+    return tuple(catalog)
 
     def upsert_role_routing(self, request: UpsertRoleRoutingInput) -> RoleRoutingConfig:
         with self._factory.get_scoped_session() as session:

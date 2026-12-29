@@ -398,7 +398,7 @@ export function AgentsRoutingView() {
                   agents.map((agent) => (
                     <tr key={agent.agent_id} className="hover:bg-[#F7F8FA]/60">
                       <td className="px-4 py-2.5 font-mono font-medium text-[#111827]">
-                        {catalog.some((item) => item.id === agent.agent_id) ? (
+                        {catalog.length === 0 || catalog.some((item) => item.id === agent.agent_id) ? (
                           agent.agent_id
                         ) : (
                           <span className="text-amber-700">
@@ -410,23 +410,6 @@ export function AgentsRoutingView() {
                         {agent.runtime} / {agent.provider}
                       </td>
                       <td className="px-4 py-2.5">
-                        <select
-                          value={agent.agent_id}
-                          disabled={catalog.some((item) => item.id === agent.agent_id)}
-                          onChange={(e) => {
-                            const selected = catalog.find((item) => item.id === e.target.value);
-                            if (selected) {
-                              setAgents((prev) => prev.map((item) => item.agent_id === agent.agent_id
-                                ? { ...item, agent_id: selected.id, runtime: selected.runtime }
-                                : item));
-                            }
-                          }}
-                          aria-label={`YAML catalog agent for ${agent.agent_id}`}
-                          className="mb-1 rounded border border-[#E5E7EB] px-2 py-1 text-xs"
-                        >
-                          <option value={agent.agent_id}>{agent.agent_id}</option>
-                          {catalog.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}
-                        </select>
                         <button
                           type="button"
                           role="switch"
@@ -512,7 +495,7 @@ export function AgentsRoutingView() {
                               {savingAgentId === agent.agent_id ? 'Saving' : 'Save'}
                             </span>
                           </button>
-                          {!catalog.some((item) => item.id === agent.agent_id) && (
+                          {catalog.length > 0 && !catalog.some((item) => item.id === agent.agent_id) && (
                             <button
                               type="button"
                               disabled={savingAgentId === agent.agent_id}

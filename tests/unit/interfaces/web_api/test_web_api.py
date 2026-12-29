@@ -657,6 +657,57 @@ def test_agent_catalog_endpoint_and_unknown_dynamic_config_rejection(
     assert "valid agents: codex" in response.json()["detail"]
     assert "ghost" not in backend.agents
 
+    routing_response = client.put(
+        "/api/role-routing",
+        headers=headers,
+        json={
+            "role": "dev",
+            "phase": "dev.code",
+            "default_agent": "ghost",
+        },
+    )
+    assert routing_response.status_code == 400
+    assert "valid agents: codex" in routing_response.json()["detail"]
+
+
+def test_load_agent_catalog_from_env_handles_unset_missing_and_valid_yaml(
+    tmp_path: Path,
+) -> None:
+    from agent_workflow.composition.web_api_deps import load_agent_catalog_from_env
+    from agent_workflow.infrastructure.config.yaml_loader import ConfigurationError
+
+    assert load_agent_catalog_from_env({}) is None
+
+    with pytest.raises(ConfigurationError, match="not found"):
+        load_agent_catalog_from_env(
+            {"AGENT_WORKFLOW_CONFIG": str(tmp_path / "missing.yaml")}
+        )
+
+    yaml_path = tmp_path / "controller.yaml"
+    yaml_path.write_text(
+        "version: 1\n"
+        "system: {}\n"
+        "database: {}\n"
+        "agents:\n"
+        "  - id: codex-dev\n"
+        "    runtime: codex\n"
+        "    provider: openai\n"
+        "    allowed_models: [gpt-5.4]\n"
+        "    allowed_providers: [openai]\n",
+        encoding="utf-8",
+    )
+    for env_key in ("AGENT_WORKFLOW_CONFIG", "CONTROLLER_CONFIG_PATH"):
+        loaded = load_agent_catalog_from_env({env_key: str(yaml_path)})
+        assert loaded == (
+            {
+                "id": "codex-dev",
+                "runtime": "codex",
+                "provider": "openai",
+                "allowed_models": ["gpt-5.4"],
+                "allowed_providers": ["openai"],
+            },
+        )
+
 
 def test_telegram_non_secret_masking_and_test_endpoint(tmp_path: Path) -> None:
     raw_token = "123456:ABCDEF_SECRET_BOT_TOKEN"
