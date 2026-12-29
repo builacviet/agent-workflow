@@ -1137,3 +1137,29 @@ def test_delete_agent_endpoint_handles_orphan_missing_and_referenced(
     )
     ref_res = client.delete("/api/agents/active-agent", headers=headers)
     assert ref_res.status_code == 422
+
+
+def test_postgres_web_api_backend_implements_all_required_methods() -> None:
+    from agent_workflow.composition.web_api_deps import PostgresWebApiBackend
+
+    required_methods = (
+        "list_tasks",
+        "get_task_detail",
+        "create_task",
+        "update_task",
+        "reopen_task",
+        "resume_task",
+        "get_dynamic_config",
+        "upsert_agent",
+        "delete_agent",
+        "upsert_role_routing",
+        "get_telegram_settings",
+        "update_telegram_settings",
+        "send_telegram_test",
+        "list_task_events",
+        "read_task_logs",
+    )
+    for name in required_methods:
+        assert callable(getattr(PostgresWebApiBackend, name, None)), (
+            f"PostgresWebApiBackend missing method {name}"
+        )

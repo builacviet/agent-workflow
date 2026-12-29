@@ -656,6 +656,45 @@ class PostgresWebApiBackend:
             )
             return use_case.execute(agent_id)
 
+    def upsert_role_routing(self, request: UpsertRoleRoutingInput) -> RoleRoutingConfig:
+        with self._factory.get_scoped_session() as session:
+            use_case = UpsertRoleRoutingUseCase(
+                SqlAlchemyUnitOfWork(session),
+                PostgresDynamicConfigRepository(session),
+                clock=time,
+            )
+            return use_case.execute(request)
+
+    def get_telegram_settings(self) -> TelegramSettings:
+        return self._telegram_store.get_settings()
+
+    def update_telegram_settings(
+        self,
+        *,
+        enabled: bool,
+        chat_id: str,
+        events: tuple[str, ...] | list[str],
+    ) -> TelegramSettings:
+        return self._telegram_store.update_settings(
+            enabled=enabled,
+            chat_id=chat_id,
+            events=events,
+        )
+
+    def send_telegram_test(self) -> NotificationResult:
+        return self._telegram_store.send_test()
+
+    def list_task_events(
+        self, *, since_event_id: int = 0, limit: int = 50
+    ) -> tuple[TaskEventItem, ...]:
+        with self._factory.get_scoped_session() as session:
+            return _read_task_events(
+                session, since_event_id=since_event_id, limit=limit
+            )
+
+    def read_task_logs(self, task_id: str, *, limit: int = 100) -> list[LogEntry]:
+        return self._log_reader.read_task_logs(task_id, limit=limit)
+
 
 def load_agent_catalog_from_env(
     environ: Mapping[str, str] | None = None,
@@ -705,45 +744,6 @@ def load_agent_catalog_from_env(
             }
         )
     return tuple(catalog)
-
-    def upsert_role_routing(self, request: UpsertRoleRoutingInput) -> RoleRoutingConfig:
-        with self._factory.get_scoped_session() as session:
-            use_case = UpsertRoleRoutingUseCase(
-                SqlAlchemyUnitOfWork(session),
-                PostgresDynamicConfigRepository(session),
-                clock=time,
-            )
-            return use_case.execute(request)
-
-    def get_telegram_settings(self) -> TelegramSettings:
-        return self._telegram_store.get_settings()
-
-    def update_telegram_settings(
-        self,
-        *,
-        enabled: bool,
-        chat_id: str,
-        events: tuple[str, ...] | list[str],
-    ) -> TelegramSettings:
-        return self._telegram_store.update_settings(
-            enabled=enabled,
-            chat_id=chat_id,
-            events=events,
-        )
-
-    def send_telegram_test(self) -> NotificationResult:
-        return self._telegram_store.send_test()
-
-    def list_task_events(
-        self, *, since_event_id: int = 0, limit: int = 50
-    ) -> tuple[TaskEventItem, ...]:
-        with self._factory.get_scoped_session() as session:
-            return _read_task_events(
-                session, since_event_id=since_event_id, limit=limit
-            )
-
-    def read_task_logs(self, task_id: str, *, limit: int = 100) -> list[LogEntry]:
-        return self._log_reader.read_task_logs(task_id, limit=limit)
 
 
 @contextmanager
