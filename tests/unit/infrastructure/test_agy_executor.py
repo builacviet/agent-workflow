@@ -642,3 +642,61 @@ def test_extract_verdict_json_rejects_non_dict_prior_resolutions(
         RuntimeExecutionError, match="review verdict has invalid field types"
     ):
         agy_executor._extract_verdict_json(json.dumps(verdict))
+
+
+def test_agy_executor_contract_base_slug_and_rejects_contradictory_suffix_effort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_agy_env(
+        tmp_path, monkeypatch, model="gemini-4-hydrogen-low", effort="medium"
+    )
+    monkeypatch.setattr(
+        agy_executor.subprocess,
+        "run",
+        lambda *_a, **_k: pytest.fail("must not invoke agy on contradictory pair"),
+    )
+    executor = AgyCliExecutor()
+    with pytest.raises(RuntimeExecutionError, match="contradictory Agy model/effort"):
+        executor.execute(_request(model="gemini-4-hydrogen-low", effort="medium"))
+
+    bundle = tmp_path / "bundle.json"
+    bundle.write_text('{"pr": 1}', encoding="utf-8")
+    with pytest.raises(RuntimeExecutionError, match="contradictory Agy model/effort"):
+        executor.execute_review(
+            _request(model="gemini-4-hydrogen-low", effort="medium"), bundle
+        )
+
+    captured_cmds: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+        captured_cmds.append(cmd)
+        verdict = json.dumps(
+            {
+                "verdict": "APPROVED",
+                "summary": "ok",
+                "findings": [],
+                "prior_resolutions": {},
+                "blocking_count": 0,
+                "reviewed_head_sha": "b" * 40,
+            }
+        )
+        return SimpleNamespace(
+            returncode=0, stdout=json.dumps({"result": verdict}), stderr=""
+        )
+
+    monkeypatch.setattr(agy_executor.subprocess, "run", fake_run)
+
+    _setup_agy_env(tmp_path, monkeypatch, model="gemini-4-hydrogen", effort="medium")
+    executor.execute(_request(model="gemini-4-hydrogen", effort="medium"))
+    assert captured_cmds[-1][-4:] == [
+        "--model",
+        "gemini-4-hydrogen",
+        "--effort",
+        "medium",
+    ]
+
+    _setup_agy_env(tmp_path, monkeypatch, model="gemini-4-hydrogen", effort=None)
+    executor.execute_review(_request(model="gemini-4-hydrogen", effort=None), bundle)
+    review_cmd = captured_cmds[-1]
+    assert review_cmd[review_cmd.index("--model") + 1] == "gemini-4-hydrogen"
+    assert "--effort" not in review_cmd

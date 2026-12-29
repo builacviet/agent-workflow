@@ -6,6 +6,7 @@ Dependencies: Application runtime DTOs and shared plugin helpers.
 from collections.abc import Iterable
 from dataclasses import replace
 
+from agent_workflow.application.exceptions import RuntimeAdmissionError
 from agent_workflow.application.runtime.dtos import (
     RuntimeManifest,
     RuntimePlan,
@@ -36,7 +37,36 @@ AGY_SUPPORTED_MODELS = (
     "gemini-3.8-flash-medium",
     "gemini-3.8-flash-low",
 )
-AGY_SUPPORTED_EFFORTS: tuple[str | None, ...] = (None, "low", "medium", "high")
+AGY_EFFORT_LEVELS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+AGY_SUPPORTED_EFFORTS: tuple[str | None, ...] = (None, *AGY_EFFORT_LEVELS)
+
+
+def _model_effort_suffix(model: str) -> str | None:
+    for level in AGY_EFFORT_LEVELS:
+        if model.endswith(f"-{level}"):
+            return level
+    return None
+
+
+def _validate_model_effort_pair(model: str, effort: str | None) -> None:
+    suffix = _model_effort_suffix(model)
+    if suffix is not None and effort is not None and suffix != effort:
+        raise RuntimeAdmissionError(
+            f"contradictory Agy model/effort combination: model={model!r} effort={effort!r}"
+        )
+
+
+def _build_supported_combinations(
+    models: Iterable[str],
+) -> frozenset[tuple[str, str, str | None]]:
+    return frozenset(
+        ("google", model, effort)
+        for model in models
+        for effort in AGY_SUPPORTED_EFFORTS
+        if (suffix := _model_effort_suffix(model)) is None
+        or effort is None
+        or suffix == effort
+    )
 
 
 class AgyCLIPlugin:
@@ -46,11 +76,7 @@ class AgyCLIPlugin:
     manifest = RuntimeManifest(
         runtime="agy",
         declared_runtime_version=AGY_CLI_VERSION,
-        supported_combinations=frozenset(
-            ("google", model, effort)
-            for model in AGY_SUPPORTED_MODELS
-            for effort in AGY_SUPPORTED_EFFORTS
-        ),
+        supported_combinations=_build_supported_combinations(AGY_SUPPORTED_MODELS),
         capabilities=frozenset({"workspace-read", "workspace-write"}),
         approved_plan_env=frozenset(
             {PLUGIN_RUNTIME_ENV, PLUGIN_MODEL_ENV, PLUGIN_EFFORT_ENV}
@@ -72,11 +98,7 @@ class AgyCLIPlugin:
             )
             return
         models = normalize_allowed_models(allowed_models, "Agy")
-        supported_combinations = frozenset(
-            ("google", model, effort)
-            for model in models
-            for effort in AGY_SUPPORTED_EFFORTS
-        )
+        supported_combinations = _build_supported_combinations(models)
         approved_plan_values = build_approved_plan_values(
             "agy", models, AGY_SUPPORTED_EFFORTS
         )
@@ -88,6 +110,7 @@ class AgyCLIPlugin:
         )
 
     def plan(self, request: RuntimeRequest) -> RuntimePlan:
+        _validate_model_effort_pair(request.spec.model, request.spec.effort)
         env_pairs: list[tuple[str, str]] = [
             (PLUGIN_RUNTIME_ENV, "agy"),
             (PLUGIN_MODEL_ENV, request.spec.model),

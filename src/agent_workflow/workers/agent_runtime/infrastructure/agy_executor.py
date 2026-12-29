@@ -33,6 +33,18 @@ from agent_workflow.workers.agent_runtime.application.executor_helpers import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+_AGY_EFFORT_LEVELS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+
+
+def _validate_model_effort_contract(model: str, effort: str | None) -> None:
+    if effort is None:
+        return
+    for level in _AGY_EFFORT_LEVELS:
+        if model.endswith(f"-{level}") and effort != level:
+            raise RuntimeExecutionError(
+                f"contradictory Agy model/effort combination: model={model!r} effort={effort!r}"
+            )
+
 
 _REVIEW_VERDICT_SCHEMA: dict[str, object] = {
     "type": "object",
@@ -145,6 +157,7 @@ class AgyCliExecutor:
         request.validate()
         if request.spec.runtime != "agy" or request.spec.provider != "google":
             raise RuntimeExecutionError("unsupported Agy selection")
+        _validate_model_effort_contract(request.spec.model, request.spec.effort)
         env = dict(os.environ)
         env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
         env["SSH_TTY"] = "1"
@@ -240,6 +253,7 @@ class AgyCliExecutor:
         request.validate()
         if request.spec.runtime != "agy" or request.spec.provider != "google":
             raise RuntimeExecutionError("unsupported Agy selection")
+        _validate_model_effort_contract(request.spec.model, request.spec.effort)
         if (
             not isinstance(bundle_path, Path)
             or bundle_path.is_symlink()

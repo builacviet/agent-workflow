@@ -766,7 +766,7 @@ def test_ac01_plug_n_play_agent_settings_and_allowlists(document, monkeypatch):
     assert cfg.agents[0].resolved_effort == "high"
     assert cfg.agents[0].allowed_models == ("gpt-5.4", "gpt-5.3-codex")
     assert cfg.agents[0].allowed_providers == ("openai",)
-    assert cfg.agents[1].enabled is False
+    assert cfg.agents[-1].enabled is False
 
     resolved = resolve_controller_settings(
         cfg, mode="dispatch", environ=selected_environment

@@ -107,6 +107,10 @@ credentials:
     kind: agent-auth
     volume: agent-workflow-codex-auth-example
     purpose: codex-auth
+  - id: agy-auth
+    kind: agent-auth
+    volume: agent-workflow-agy-auth-example
+    purpose: agy-auth
   - id: reviewer-key
     kind: github-app
     env: WFC_REVIEWER_KEY_FILE
@@ -118,6 +122,18 @@ agents:
     effort: medium
     image: sha256:2222222222222222222222222222222222222222222222222222222222222222
     credential: agent-auth
+  - id: agy-coder
+    runtime: agy
+    provider: google
+    default_model: gemini-4-hydrogen
+    default_effort: medium
+    allowed_models:
+      - gemini-4-hydrogen
+      - gemini-4-helium
+      - gemini-4-neon
+      - gemini-4-carbon
+    image: sha256:3333333333333333333333333333333333333333333333333333333333333333
+    credential: agy-auth
 roles:
   - id: dev
     phase: code

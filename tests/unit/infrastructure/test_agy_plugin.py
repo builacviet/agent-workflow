@@ -203,16 +203,35 @@ def test_agy_plugin_rejects_bad_receipts() -> None:
 
 
 def test_agy_registry_admission_and_rejection() -> None:
-    registry = RuntimeRegistry((AgyCLIPlugin(AGY_IMAGE_ID),))
+    plugin = AgyCLIPlugin(AGY_IMAGE_ID)
+    registry = RuntimeRegistry((plugin,))
 
+    effort_levels = ("low", "medium", "high", "xhigh", "max")
     for model in AGY_SUPPORTED_MODELS:
-        for effort in (None, "low", "medium", "high"):
-            registry.validate_selection(
-                RuntimeSpec("agy", "google", model, effort),
-                role="dev",
-                phase="code",
-                required_capabilities=frozenset({"workspace-write"}),
-            )
+        suffix = next(
+            (level for level in effort_levels if model.endswith(f"-{level}")),
+            None,
+        )
+        for effort in (None, *effort_levels):
+            spec = RuntimeSpec("agy", "google", model, effort)
+            if suffix is not None and effort is not None and effort != suffix:
+                with pytest.raises(RuntimeAdmissionError, match="unsupported runtime"):
+                    registry.validate_selection(
+                        spec,
+                        role="dev",
+                        phase="code",
+                        required_capabilities=frozenset({"workspace-write"}),
+                    )
+            else:
+                registry.validate_selection(
+                    spec,
+                    role="dev",
+                    phase="code",
+                    required_capabilities=frozenset({"workspace-write"}),
+                )
+
+    with pytest.raises(RuntimeAdmissionError, match="contradictory Agy model/effort"):
+        plugin.plan(_agy_request(model="gemini-4-argon-high", effort="low"))
 
     with pytest.raises(RuntimeAdmissionError, match="unsupported runtime"):
         registry.validate_selection(
@@ -243,24 +262,46 @@ def test_agy_registry_admission_and_rejection() -> None:
 
 
 def test_agy_plugin_dynamic_allowed_models() -> None:
-    plugin = AgyCLIPlugin(AGY_IMAGE_ID, allowed_models=("gemini-4-neon-medium",))
+    plugin = AgyCLIPlugin(
+        AGY_IMAGE_ID,
+        allowed_models=("gemini-4-hydrogen", "gemini-4-neon-medium"),
+    )
     registry = RuntimeRegistry((plugin,))
 
-    request = _agy_request(model="gemini-4-neon-medium", effort="high")
+    base_request = _agy_request(model="gemini-4-hydrogen", effort="high")
     registry.validate_selection(
-        request.spec,
+        base_request.spec,
         role="dev",
         phase="code",
         required_capabilities=frozenset({"workspace-write"}),
     )
-    assert registry.plan(request) == RuntimePlan(
+    assert registry.plan(base_request) == RuntimePlan(
         ("code",),
         (
             (PLUGIN_RUNTIME_ENV, "agy"),
-            (PLUGIN_MODEL_ENV, "gemini-4-neon-medium"),
+            (PLUGIN_MODEL_ENV, "gemini-4-hydrogen"),
             (PLUGIN_EFFORT_ENV, "high"),
         ),
     )
+
+    matching_suffix_req = _agy_request(model="gemini-4-neon-medium", effort="medium")
+    registry.validate_selection(
+        matching_suffix_req.spec,
+        role="dev",
+        phase="code",
+        required_capabilities=frozenset({"workspace-write"}),
+    )
+
+    contradictory_req = _agy_request(model="gemini-4-neon-medium", effort="high")
+    with pytest.raises(RuntimeAdmissionError, match="unsupported runtime"):
+        registry.validate_selection(
+            contradictory_req.spec,
+            role="dev",
+            phase="code",
+            required_capabilities=frozenset({"workspace-write"}),
+        )
+    with pytest.raises(RuntimeAdmissionError, match="contradictory Agy model/effort"):
+        plugin.plan(contradictory_req)
 
     with pytest.raises(RuntimeAdmissionError, match="unsupported runtime"):
         registry.validate_selection(

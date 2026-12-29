@@ -22,6 +22,21 @@ _MAX_ALLOWED_MODELS = 64
 _FAST_MODELS = ("gemini-4-hydrogen", "gemini-4-helium")
 _STANDARD_MODELS = ("gpt-6-luna", "gemini-4-hydrogen")
 _STRICT_MODELS = ("gemini-4-neon", "claude-opus-5.5", "gpt-6-luna")
+_EFFORT_SUFFIXES: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+
+
+def _model_effort_suffix(model: str) -> str | None:
+    for level in _EFFORT_SUFFIXES:
+        if model.endswith(f"-{level}"):
+            return level
+    return None
+
+
+def _resolve_compatible_effort(model: str, desired_effort: str | None) -> str | None:
+    suffix = _model_effort_suffix(model)
+    if suffix is not None and desired_effort is not None and desired_effort != suffix:
+        return suffix
+    return desired_effort
 
 
 def routing_tier(risk_level: str, allowed_write_paths: tuple[str, ...]) -> str:
@@ -36,11 +51,13 @@ def routing_tier(risk_level: str, allowed_write_paths: tuple[str, ...]) -> str:
 
 
 def _model_match(agent: AgentConfig, model_prefix: str) -> str | None:
+    if model_prefix in agent.allowed_models:
+        return model_prefix
     return next(
         (
             model
             for model in agent.allowed_models
-            if model == model_prefix or model.startswith(model_prefix + "-")
+            if model.startswith(model_prefix + "-")
         ),
         None,
     )
@@ -105,13 +122,17 @@ def snapshot_phase_assignments(
                 raise BusinessRuleError("missing enabled default agent for dev.code")
             selected_model = coder.default_model
 
+    coder_model = selected_model or coder.default_model
+    desired_coder_effort = (
+        "high"
+        if tier in ("standard", "strict") and coder.provider == "openai"
+        else ("medium" if tier == "standard" else coder.default_effort)
+    )
     coder_assignment = PhaseAssignment(
         agent=coder.agent_id,
         provider=coder.provider,
-        model=selected_model or coder.default_model,
-        effort="high"
-        if tier in ("standard", "strict") and coder.provider == "openai"
-        else ("medium" if tier == "standard" else coder.default_effort),
+        model=coder_model,
+        effort=_resolve_compatible_effort(coder_model, desired_coder_effort),
     )
     reviewer_default = routing.get(("reviewer", "review"))
     reviewer_candidates = tuple(
@@ -140,7 +161,9 @@ def snapshot_phase_assignments(
             agent=reviewer.agent_id,
             provider=reviewer.provider,
             model=reviewer.default_model,
-            effort=reviewer.default_effort,
+            effort=_resolve_compatible_effort(
+                reviewer.default_model, reviewer.default_effort
+            ),
         ),
     }
 
