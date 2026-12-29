@@ -183,3 +183,62 @@ def test_watch_loop_logs_step_error_type_and_sanitized_single_line_message(caplo
     assert "abcdef123456" not in msg
     assert "MIIEvQIBADANBgkqhkiG9w0BAQE" not in msg
     assert len(msg) < 320
+
+
+def test_watch_loop_persists_sanitized_container_output_excerpt(caplog):
+    caplog.set_level(logging.WARNING)
+    secret_token = "sk-very-secret-openai-token-999"
+
+    def fail_with_excerpt() -> bool:
+        err = RuntimeError("invalid Codex receipt: Expecting value (raw_bytes=628)")
+        setattr(
+            err,
+            "container_output_excerpt",
+            f"Codex exited early\ntoken={secret_token}\nrate limit reached",
+        )
+        raise err
+
+    uc = RunControllerWatchUseCase(
+        ci_tick=lambda: True,
+        review_tick=lambda: True,
+        dispatch_tick=fail_with_excerpt,
+        sleep=lambda _s: None,
+    )
+    summary = uc.execute(WatchLoopConfig(interval_seconds=1.0, max_ticks=1))
+
+    assert summary.ticks_completed == 1
+    records = [
+        rec for rec in caplog.records if "watch_tick_step_failed" in rec.getMessage()
+    ]
+    assert len(records) == 1
+    rec = records[0]
+    stderr_tail = getattr(rec, "stderr_tail", None)
+    assert isinstance(stderr_tail, str)
+    assert "Codex exited early" in stderr_tail
+    assert "rate limit reached" in stderr_tail
+    assert secret_token not in stderr_tail
+    assert secret_token not in rec.getMessage()
+    assert f"stderr_tail={stderr_tail}" in rec.getMessage()
+
+
+def test_watch_loop_falls_back_to_container_stderr_tail(caplog):
+    caplog.set_level(logging.WARNING)
+
+    def fail_with_stderr() -> bool:
+        err = RuntimeError("stage failed")
+        setattr(err, "container_stderr_tail", "fatal: unexpected exit")
+        raise err
+
+    uc = RunControllerWatchUseCase(
+        ci_tick=lambda: True,
+        review_tick=lambda: True,
+        dispatch_tick=fail_with_stderr,
+        sleep=lambda _s: None,
+    )
+    uc.execute(WatchLoopConfig(interval_seconds=1.0, max_ticks=1))
+
+    records = [
+        rec for rec in caplog.records if "watch_tick_step_failed" in rec.getMessage()
+    ]
+    assert len(records) == 1
+    assert getattr(records[0], "stderr_tail", None) == "fatal: unexpected exit"

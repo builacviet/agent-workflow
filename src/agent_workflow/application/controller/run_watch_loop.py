@@ -17,6 +17,7 @@ from agent_workflow.application.exceptions import InvalidApplicationRequestError
 _LOGGER = logging.getLogger("agent_workflow.application.controller.run_watch_loop")
 
 _MAX_ERROR_MESSAGE_LENGTH = 240
+_MAX_STDERR_TAIL_LENGTH = 500
 _PEM_PATTERN = re.compile(
     r"-----BEGIN [^-]+-----.*?(?:-----END [^-]+-----|$)",
     re.IGNORECASE,
@@ -33,13 +34,11 @@ _KV_SECRET_PATTERN = re.compile(
 )
 
 
-def _sanitize_error_message(
-    exc: Exception, *, max_length: int = _MAX_ERROR_MESSAGE_LENGTH
-) -> str:
-    """Return a bounded, single-line, credential-redacted error message."""
-    single_line = " ".join(str(exc).split())
+def _sanitize_text(raw: str, *, max_length: int) -> str:
+    """Return a bounded, single-line, credential-redacted string."""
+    single_line = " ".join(raw.split())
     if not single_line:
-        return "(no message)"
+        return ""
     sanitized = _PEM_PATTERN.sub("[REDACTED_PEM]", single_line)
     sanitized = _DSN_CREDENTIAL_PATTERN.sub(r"\1[REDACTED]@", sanitized)
     sanitized = _AUTH_SCHEME_PATTERN.sub(r"\1 [REDACTED]", sanitized)
@@ -48,6 +47,23 @@ def _sanitize_error_message(
     if len(sanitized) > max_length:
         return f"{sanitized[: max_length - 3]}..."
     return sanitized
+
+
+def _sanitize_error_message(
+    exc: Exception, *, max_length: int = _MAX_ERROR_MESSAGE_LENGTH
+) -> str:
+    """Return a bounded, single-line, credential-redacted error message."""
+    return _sanitize_text(str(exc), max_length=max_length) or "(no message)"
+
+
+def _extract_stderr_tail(exc: Exception) -> str | None:
+    """Extract and sanitize optional container output excerpt attached to exc."""
+    for attr in ("container_output_excerpt", "container_stderr_tail"):
+        raw = getattr(exc, attr, None)
+        if isinstance(raw, str) and raw.strip():
+            sanitized = _sanitize_text(raw, max_length=_MAX_STDERR_TAIL_LENGTH)
+            return sanitized or None
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,16 +218,29 @@ class RunControllerWatchUseCase:
         except Exception as exc:
             error_type = type(exc).__name__
             sanitized_error = _sanitize_error_message(exc)
+            stderr_tail = _extract_stderr_tail(exc)
             errors.append(f"{step_name}: {error_type}")
-            _LOGGER.warning(
-                "watch_tick_step_failed step=%s error_type=%s error=%s",
-                step_name,
-                error_type,
-                sanitized_error,
-                extra={
-                    "tick_number": tick_number,
-                    "step": step_name,
-                    "error_type": error_type,
-                },
-            )
+            extra: dict[str, object] = {
+                "tick_number": tick_number,
+                "step": step_name,
+                "error_type": error_type,
+            }
+            if stderr_tail is not None:
+                extra["stderr_tail"] = stderr_tail
+                _LOGGER.warning(
+                    "watch_tick_step_failed step=%s error_type=%s error=%s stderr_tail=%s",
+                    step_name,
+                    error_type,
+                    sanitized_error,
+                    stderr_tail,
+                    extra=extra,
+                )
+            else:
+                _LOGGER.warning(
+                    "watch_tick_step_failed step=%s error_type=%s error=%s",
+                    step_name,
+                    error_type,
+                    sanitized_error,
+                    extra=extra,
+                )
             return False
