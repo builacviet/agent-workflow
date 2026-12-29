@@ -4,6 +4,7 @@ Dependencies: Application runtime contracts and the built-in Codex adapter.
 """
 
 import json
+import logging
 from collections.abc import Mapping
 from dataclasses import replace
 
@@ -34,6 +35,8 @@ from agent_workflow.infrastructure.config.controller_settings import (
 )
 from agent_workflow.infrastructure.config.resolved_controller import WorkerSettings
 from agent_workflow.infrastructure.runtime.codex_plugin import CodexCLIPlugin
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def runtime_spec_from_config(config: WorkerSettings) -> RuntimeSpec:
@@ -135,9 +138,11 @@ def apply_dynamic_config_overrides(
     for db_agent in db_agents:
         yaml_agent = agents_by_id.get(db_agent.agent_id)
         if yaml_agent is None:
-            raise RuntimeAdmissionError(
-                f"dynamic agent {db_agent.agent_id!r} not found in YAML catalog"
+            _LOGGER.warning(
+                "Skipping orphaned dynamic agent config %r: agent is not in YAML catalog",
+                db_agent.agent_id,
             )
+            continue
         try:
             agents_by_id[db_agent.agent_id] = AgentSettings(
                 id=yaml_agent.id,

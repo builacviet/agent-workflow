@@ -350,6 +350,13 @@ class _FakeWebApiBackend:
         self.agents[request.agent_id] = agent
         return agent
 
+    def delete_agent(self, agent_id: str) -> bool:
+        if any(r.default_agent == agent_id for r in self.routing.values()):
+            raise BusinessRuleError(
+                f"cannot delete agent {agent_id!r}: still referenced by role routing"
+            )
+        return self.agents.pop(agent_id, None) is not None
+
     def upsert_role_routing(self, request: UpsertRoleRoutingInput) -> RoleRoutingConfig:
         if request.default_agent not in self.agents:
             raise BusinessRuleError(
@@ -407,6 +414,7 @@ def _make_client(
     *,
     env: dict[str, str] | None = None,
     max_sse_iterations: int = 1,
+    agent_catalog: tuple[dict[str, Any], ...] | None = None,
 ) -> tuple[TestClient, _FakeWebApiBackend]:
     active_env = (
         {
@@ -420,6 +428,7 @@ def _make_client(
     app = create_web_api_app(
         backend,
         environ=active_env,
+        agent_catalog=agent_catalog,
         poll_interval=0.0,
         max_sse_iterations=max_sse_iterations,
     )
@@ -611,6 +620,93 @@ def test_dynamic_config_endpoints(tmp_path: Path) -> None:
     )
     assert put_routing.status_code == 200
     assert put_routing.json()["role_routing"]["default_agent"] == "gemini-dev"
+
+
+def test_agent_catalog_endpoint_and_unknown_dynamic_config_rejection(
+    tmp_path: Path,
+) -> None:
+    catalog = (
+        {
+            "id": "codex",
+            "runtime": "codex",
+            "allowed_models": ["gpt-5.4"],
+            "allowed_providers": ["openai"],
+        },
+    )
+    client, backend = _make_client(tmp_path, agent_catalog=catalog)
+    headers = _basic_auth_header("admin", "super-secret-password")
+
+    listed = client.get("/api/agent-catalog", headers=headers)
+    assert listed.status_code == 200
+    assert listed.json()["agents"] == list(catalog)
+
+    response = client.put(
+        "/api/agents",
+        headers=headers,
+        json={
+            "agent_id": "ghost",
+            "runtime": "codex",
+            "provider": "openai",
+            "default_model": "gpt-5.4",
+            "allowed_models": ["gpt-5.4"],
+            "default_effort": "medium",
+            "enabled": True,
+        },
+    )
+    assert response.status_code == 400
+    assert "valid agents: codex" in response.json()["detail"]
+    assert "ghost" not in backend.agents
+
+    routing_response = client.put(
+        "/api/role-routing",
+        headers=headers,
+        json={
+            "role": "dev",
+            "phase": "dev.code",
+            "default_agent": "ghost",
+        },
+    )
+    assert routing_response.status_code == 400
+    assert "valid agents: codex" in routing_response.json()["detail"]
+
+
+def test_load_agent_catalog_from_env_handles_unset_missing_and_valid_yaml(
+    tmp_path: Path,
+) -> None:
+    from agent_workflow.composition.web_api_deps import load_agent_catalog_from_env
+    from agent_workflow.infrastructure.config.yaml_loader import ConfigurationError
+
+    assert load_agent_catalog_from_env({}) is None
+
+    with pytest.raises(ConfigurationError, match="not found"):
+        load_agent_catalog_from_env(
+            {"AGENT_WORKFLOW_CONFIG": str(tmp_path / "missing.yaml")}
+        )
+
+    yaml_path = tmp_path / "controller.yaml"
+    yaml_path.write_text(
+        "version: 1\n"
+        "system: {}\n"
+        "database: {}\n"
+        "agents:\n"
+        "  - id: codex-dev\n"
+        "    runtime: codex\n"
+        "    provider: openai\n"
+        "    allowed_models: [gpt-5.4]\n"
+        "    allowed_providers: [openai]\n",
+        encoding="utf-8",
+    )
+    for env_key in ("AGENT_WORKFLOW_CONFIG", "CONTROLLER_CONFIG_PATH"):
+        loaded = load_agent_catalog_from_env({env_key: str(yaml_path)})
+        assert loaded == (
+            {
+                "id": "codex-dev",
+                "runtime": "codex",
+                "provider": "openai",
+                "allowed_models": ["gpt-5.4"],
+                "allowed_providers": ["openai"],
+            },
+        )
 
 
 def test_telegram_non_secret_masking_and_test_endpoint(tmp_path: Path) -> None:
@@ -998,3 +1094,72 @@ def test_task_detail_error_info_resolution(tmp_path: Path) -> None:
     rev_info = rev_res.json()["task"]["error_info"]
     assert rev_info["code"] == "REVIEW_ROUNDS_EXHAUSTED"
     assert rev_info["category"] == "review"
+
+
+def test_delete_agent_endpoint_handles_orphan_missing_and_referenced(
+    tmp_path: Path,
+) -> None:
+    client, backend = _make_client(tmp_path)
+    headers = _basic_auth_header("admin", "super-secret-password")
+
+    backend.agents["orphan-agent"] = AgentConfig(
+        agent_id="orphan-agent",
+        runtime="codex",
+        provider="openai",
+        default_model="gpt-5",
+        default_effort="medium",
+        allowed_models=("gpt-5",),
+        enabled=True,
+        updated_at=1000.0,
+    )
+    ok_res = client.delete("/api/agents/orphan-agent", headers=headers)
+    assert ok_res.status_code == 200
+    assert ok_res.json() == {"deleted": True, "agent_id": "orphan-agent"}
+
+    missing_res = client.delete("/api/agents/orphan-agent", headers=headers)
+    assert missing_res.status_code == 404
+
+    backend.agents["active-agent"] = AgentConfig(
+        agent_id="active-agent",
+        runtime="codex",
+        provider="openai",
+        default_model="gpt-5",
+        default_effort="medium",
+        allowed_models=("gpt-5",),
+        enabled=True,
+        updated_at=1000.0,
+    )
+    backend.routing[("dev", "dev.code")] = RoleRoutingConfig(
+        role="dev",
+        phase="dev.code",
+        default_agent="active-agent",
+        updated_at=1000.0,
+    )
+    ref_res = client.delete("/api/agents/active-agent", headers=headers)
+    assert ref_res.status_code == 422
+
+
+def test_postgres_web_api_backend_implements_all_required_methods() -> None:
+    from agent_workflow.composition.web_api_deps import PostgresWebApiBackend
+
+    required_methods = (
+        "list_tasks",
+        "get_task_detail",
+        "create_task",
+        "update_task",
+        "reopen_task",
+        "resume_task",
+        "get_dynamic_config",
+        "upsert_agent",
+        "delete_agent",
+        "upsert_role_routing",
+        "get_telegram_settings",
+        "update_telegram_settings",
+        "send_telegram_test",
+        "list_task_events",
+        "read_task_logs",
+    )
+    for name in required_methods:
+        assert callable(getattr(PostgresWebApiBackend, name, None)), (
+            f"PostgresWebApiBackend missing method {name}"
+        )

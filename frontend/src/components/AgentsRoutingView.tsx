@@ -1,12 +1,14 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
-import { Plus, RefreshCw, Save } from 'lucide-react';
+import { Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
 import {
+  deleteAgent,
+  listAgentCatalog,
   listAgents,
   listRoleRouting,
   upsertAgent,
   upsertRoleRouting,
 } from '../api/client';
-import type { AgentConfig, RoleRoutingConfig } from '../types/api';
+import type { AgentCatalogEntry, AgentConfig, RoleRoutingConfig } from '../types/api';
 
 interface AgentDraft {
   agent_id: string;
@@ -31,6 +33,7 @@ function toDraft(agent: AgentConfig): AgentDraft {
 }
 
 export function AgentsRoutingView() {
+  const [catalog, setCatalog] = useState<AgentCatalogEntry[]>([]);
   const [agents, setAgents] = useState<AgentDraft[]>([]);
   const [routings, setRoutings] = useState<RoleRoutingConfig[]>([]);
   const [loading, setLoading] = useState(true);
@@ -62,12 +65,14 @@ export function AgentsRoutingView() {
     setLoading(true);
     setError('');
     try {
-      const [agentList, routingList] = await Promise.all([
+      const [agentList, routingList, catalogList] = await Promise.all([
         listAgents(),
         listRoleRouting(),
+        listAgentCatalog(),
       ]);
       setAgents(agentList.map(toDraft));
       setRoutings(routingList);
+      setCatalog(catalogList);
     } catch (err) {
       setError((err as Error).message || 'Failed to load agents & routing.');
     } finally {
@@ -87,6 +92,21 @@ export function AgentsRoutingView() {
     setAgents((prev) =>
       prev.map((a) => (a.agent_id === agentId ? { ...a, [field]: value } : a)),
     );
+  };
+
+  const handleDeleteAgent = async (agentId: string) => {
+    setError('');
+    setNotice('');
+    setSavingAgentId(agentId);
+    try {
+      await deleteAgent(agentId);
+      setNotice(`Removed orphaned agent "${agentId}".`);
+      await loadData();
+    } catch (err) {
+      setError((err as Error).message || `Failed to remove agent ${agentId}.`);
+    } finally {
+      setSavingAgentId(null);
+    }
   };
 
   const handleSaveAgent = async (draft: AgentDraft) => {
@@ -244,15 +264,27 @@ export function AgentsRoutingView() {
               New Agent Configuration
             </h2>
             <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <input
-                type="text"
-                placeholder="agent_id (e.g. codex-main)"
+              <select
                 value={newAgent.agent_id}
                 onChange={(e) =>
-                  setNewAgent((p) => ({ ...p, agent_id: e.target.value }))
+                  setNewAgent((p) => {
+                    const selected = catalog.find((item) => item.id === e.target.value);
+                    return selected
+                      ? {
+                          ...p,
+                          agent_id: selected.id,
+                          runtime: selected.runtime,
+                          allowed_models_text: (selected.allowed_models ?? []).join(', '),
+                          provider: selected.allowed_providers?.[0] ?? p.provider,
+                        }
+                      : { ...p, agent_id: '' };
+                  })
                 }
                 className="rounded-md border border-[#E5E7EB] px-2.5 py-1.5 text-xs"
-              />
+              >
+                <option value="">Select YAML catalog agent</option>
+                {catalog.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}
+              </select>
               <input
                 type="text"
                 placeholder="runtime (e.g. codex)"
@@ -366,7 +398,13 @@ export function AgentsRoutingView() {
                   agents.map((agent) => (
                     <tr key={agent.agent_id} className="hover:bg-[#F7F8FA]/60">
                       <td className="px-4 py-2.5 font-mono font-medium text-[#111827]">
-                        {agent.agent_id}
+                        {catalog.length === 0 || catalog.some((item) => item.id === agent.agent_id) ? (
+                          agent.agent_id
+                        ) : (
+                          <span className="text-amber-700">
+                            {agent.agent_id} <strong>Orphaned: missing from YAML catalog</strong>
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-2.5 text-[#6B7280]">
                         {agent.runtime} / {agent.provider}
@@ -445,17 +483,30 @@ export function AgentsRoutingView() {
                         />
                       </td>
                       <td className="px-4 py-2.5 text-right">
-                        <button
-                          type="button"
-                          disabled={savingAgentId === agent.agent_id}
-                          onClick={() => void handleSaveAgent(agent)}
-                          className="inline-flex items-center gap-1 rounded border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs font-medium text-[#111827] hover:bg-[#F7F8FA] disabled:opacity-50"
-                        >
-                          <Save className="h-3 w-3" />
-                          <span>
-                            {savingAgentId === agent.agent_id ? 'Saving' : 'Save'}
-                          </span>
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={savingAgentId === agent.agent_id}
+                            onClick={() => void handleSaveAgent(agent)}
+                            className="inline-flex items-center gap-1 rounded border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs font-medium text-[#111827] hover:bg-[#F7F8FA] disabled:opacity-50"
+                          >
+                            <Save className="h-3 w-3" />
+                            <span>
+                              {savingAgentId === agent.agent_id ? 'Saving' : 'Save'}
+                            </span>
+                          </button>
+                          {catalog.length > 0 && !catalog.some((item) => item.id === agent.agent_id) && (
+                            <button
+                              type="button"
+                              disabled={savingAgentId === agent.agent_id}
+                              onClick={() => void handleDeleteAgent(agent.agent_id)}
+                              className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>Remove</span>
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))

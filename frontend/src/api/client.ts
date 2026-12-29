@@ -1,4 +1,5 @@
 import type {
+  AgentCatalogEntry,
   AgentConfig,
   CreateTaskPayload,
   RoleRoutingConfig,
@@ -225,12 +226,26 @@ export async function listAgents(): Promise<AgentConfig[]> {
   return data.agents;
 }
 
+export async function listAgentCatalog(): Promise<AgentCatalogEntry[]> {
+  const data = await requestJson<{ agents: AgentCatalogEntry[] }>(
+    '/api/agent-catalog',
+  );
+  return data.agents;
+}
+
 export async function upsertAgent(payload: UpsertAgentPayload): Promise<AgentConfig> {
   const data = await requestJson<{ agent: AgentConfig }>('/api/agents', {
     method: 'PUT',
     body: JSON.stringify(payload),
   });
   return data.agent;
+}
+
+export async function deleteAgent(agentId: string): Promise<void> {
+  await requestJson<{ deleted: boolean; agent_id: string }>(
+    `/api/agents/${encodeURIComponent(agentId)}`,
+    { method: 'DELETE' },
+  );
 }
 
 export async function listRoleRouting(): Promise<RoleRoutingConfig[]> {

@@ -508,7 +508,7 @@ def test_create_and_update_task_validate_phase_assignments_against_db_agents():
             )
 
 
-def test_apply_dynamic_config_overrides_and_resolve_runtime_spec():
+def test_apply_dynamic_config_overrides_and_resolve_runtime_spec(caplog):
     yaml_agents = (
         _yaml_agent("agy-dev", model="gemini-4-hydrogen-medium", effort="medium"),
         _yaml_agent(
@@ -584,23 +584,33 @@ def test_apply_dynamic_config_overrides_and_resolve_runtime_spec():
     assert review_spec.agent_id == "agy-dev"
     assert review_spec.model == "gemini-4-neon-medium"
 
-    # Fail-closed when DB references unknown YAML agent
-    with pytest.raises(RuntimeAdmissionError, match="not found in YAML catalog"):
+    # Unreferenced DB rows absent from YAML are warned about and skipped.
+    merged_agents, _ = apply_dynamic_config_overrides(
+        yaml_agents,
+        yaml_roles,
+        (
+            AgentConfig(
+                agent_id="ghost-agent",
+                runtime="agy",
+                provider="google",
+                default_model="gemini-4-neon-medium",
+                default_effort=None,
+                allowed_models=("gemini-4-neon-medium",),
+                enabled=True,
+            ),
+        ),
+        (),
+    )
+    assert {agent.id for agent in merged_agents} == {"agy-dev", "agy-review"}
+    assert "Skipping orphaned dynamic agent config 'ghost-agent'" in caplog.text
+
+    # Active role routing references still fail closed.
+    with pytest.raises(RuntimeAdmissionError, match="references unknown agent"):
         apply_dynamic_config_overrides(
             yaml_agents,
             yaml_roles,
-            (
-                AgentConfig(
-                    agent_id="ghost-agent",
-                    runtime="agy",
-                    provider="google",
-                    default_model="gemini-4-neon-medium",
-                    default_effort=None,
-                    allowed_models=("gemini-4-neon-medium",),
-                    enabled=True,
-                ),
-            ),
             (),
+            (RoleRoutingConfig(role="dev", phase="code", default_agent="ghost-agent"),),
         )
 
     # Fail-closed when DB violates allowed_providers

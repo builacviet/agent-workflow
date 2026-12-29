@@ -101,3 +101,32 @@ class UpsertRoleRoutingUseCase:
             stored = self._repository.upsert_role_routing(routing, now)
             self._uow.commit()
         return stored
+
+
+class DeleteAgentConfigUseCase:
+    def __init__(
+        self,
+        uow: IUnitOfWork,
+        repository: IDynamicConfigRepository,
+    ) -> None:
+        self._uow = uow
+        self._repository = repository
+
+    def execute(self, agent_id: str) -> bool:
+        if not isinstance(agent_id, str) or not agent_id.strip():
+            raise InvalidApplicationRequestError("agent_id is required")
+        cleaned_id = agent_id.strip()
+        with self._uow:
+            active_refs = [
+                f"{r.role}.{r.phase}"
+                for r in self._repository.list_role_routing()
+                if r.default_agent == cleaned_id
+            ]
+            if active_refs:
+                raise BusinessRuleError(
+                    f"cannot delete agent {cleaned_id!r}: still referenced by role routing ({', '.join(active_refs)})"
+                )
+            deleted = self._repository.delete_agent(cleaned_id)
+            if deleted:
+                self._uow.commit()
+        return deleted

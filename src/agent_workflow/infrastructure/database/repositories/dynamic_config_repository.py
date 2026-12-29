@@ -82,3 +82,11 @@ class PostgresDynamicConfigRepository:
             row.updated_at = now
         self._session.flush()
         return decode_role_routing_row(row)
+
+    def delete_agent(self, agent_id: str) -> bool:
+        row = self._session.get(AgentConfigRow, agent_id)
+        if row is None:
+            return False
+        self._session.delete(row)
+        self._session.flush()
+        return True
