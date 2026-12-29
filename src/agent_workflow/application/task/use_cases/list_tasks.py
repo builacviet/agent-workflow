@@ -44,4 +44,17 @@ class ListTasksUseCase:
                 query.parent_task_id, "parent_task_id"
             )
 
-        return self._reader.list_tasks(status=status, parent_task_id=parent_task_id)
+        if type(query.include_terminal) is not bool:
+            raise InvalidApplicationRequestError("include_terminal must be a bool")
+
+        if query.limit is not None and (
+            type(query.limit) is not int or query.limit <= 0
+        ):
+            raise InvalidApplicationRequestError("limit must be a positive integer")
+
+        return self._reader.list_tasks(
+            status=status,
+            parent_task_id=parent_task_id,
+            include_terminal=query.include_terminal,
+            limit=query.limit,
+        )

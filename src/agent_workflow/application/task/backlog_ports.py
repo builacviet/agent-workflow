@@ -54,6 +54,8 @@ class ITaskBacklogReader(Protocol):
         *,
         status: WorkflowStatus | None = None,
         parent_task_id: str | None = None,
+        include_terminal: bool = False,
+        limit: int | None = None,
     ) -> tuple[TaskSummary, ...]: ...
 
     def get_task(self, task_id: str) -> TaskDetails | None: ...

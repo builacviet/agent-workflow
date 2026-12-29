@@ -97,6 +97,34 @@ def _review_result_response(output: GetReviewResultOutput) -> dict:
     return result
 
 
+def _task_list_item_response(summary: TaskSummary) -> dict:
+    return {
+        "task_id": summary.task_id,
+        "title": summary.title,
+        "status": summary.status.value,
+        "repository": summary.repository,
+        "branch": summary.branch,
+        "base_sha": summary.base_sha,
+        "requested_effort": summary.requested_effort,
+        "risk_level": summary.risk_level,
+        "priority": summary.priority,
+        "parent_task_id": summary.parent_task_id,
+        "depends_on": list(summary.depends_on),
+        "dependencies_met": summary.dependencies_met,
+        "phase_assignments": {
+            key: {
+                "agent": value.agent,
+                "provider": value.provider,
+                "model": value.model,
+                "effort": value.effort,
+            }
+            for key, value in summary.phase_assignments.items()
+        },
+        "created_at": summary.created_at,
+        "updated_at": summary.updated_at,
+    }
+
+
 def _task_summary_response(summary: TaskSummary) -> dict:
     return {
         "task_id": summary.task_id,
@@ -195,6 +223,7 @@ def register_tools(
     task_backlog_reads_provider=None,
     task_reopen_provider=None,
     task_resume_provider=None,
+    enable_legacy_notion_tools: bool = False,
 ):
     """Resolve fresh dependencies only for authorized tool calls."""
 
@@ -433,20 +462,16 @@ def register_tools(
                 )
             if task_backlog_reads_provider is not None:
                 with task_backlog_reads_provider() as list_uc:
-                    matches = [
-                        item
-                        for item in list_uc.execute(ListTasksInput())
-                        if item.task_id == task_id
-                    ]
-                if matches:
-                    expected_digest = compute_scope_digest(
-                        matches[0].allowed_write_paths
+                    reader = getattr(list_uc, "_reader", None)
+                    if reader is None:
+                        raise RuntimeError("task backlog reader is not configured")
+                    details = GetTaskUseCase(reader).execute(task_id)
+                expected_digest = compute_scope_digest(details.allowed_write_paths)
+                if scope_digest.strip() != expected_digest:
+                    raise ValueError(
+                        "scope_digest does not match task allowed_write_paths; "
+                        "call suggest_task_paths first"
                     )
-                    if scope_digest.strip() != expected_digest:
-                        raise ValueError(
-                            "scope_digest does not match task allowed_write_paths; "
-                            "call suggest_task_paths first"
-                        )
         if base_sha is not None and base_sha.strip() != "" and pin_base_sha is not True:
             raise ValueError(
                 "base_sha requires pin_base_sha=True; pass base_sha='' to clear to auto-resolve mode"
@@ -505,16 +530,23 @@ def register_tools(
         ctx: Context,
         status: str | None = None,
         parent_task_id: str | None = None,
+        include_terminal: bool = False,
+        limit: int | None = None,
     ) -> dict:
         """Authenticated read only: list backlog tasks ordered by priority and creation time."""
         authorize_context(ctx)
         if task_backlog_reads_provider is None:
             raise RuntimeError("task backlog reads provider is not configured")
-        request = ListTasksInput(status=status, parent_task_id=parent_task_id)
+        request = ListTasksInput(
+            status=status,
+            parent_task_id=parent_task_id,
+            include_terminal=include_terminal,
+            limit=limit,
+        )
         with task_backlog_reads_provider() as list_uc:
             return {
                 "tasks": [
-                    _task_summary_response(item) for item in list_uc.execute(request)
+                    _task_list_item_response(item) for item in list_uc.execute(request)
                 ]
             }
 
@@ -639,29 +671,31 @@ def register_tools(
             )
         )
 
-    @mcp.tool(meta=techlead_meta)
-    async def tl_notion_identity() -> dict:
-        """Verify the dedicated Tech Lead Notion integration bot."""
-        if challenge := techlead_challenge():
-            return challenge
-        return asdict(await techlead_notion_provider()[0].execute())
+    if enable_legacy_notion_tools:
 
-    @mcp.tool(meta=techlead_meta)
-    async def tl_notion_get_task(page_id: str) -> dict:
-        """Read a bounded text preview of an allowlisted Notion task page."""
-        if challenge := techlead_challenge():
-            return challenge
-        result = asdict(await techlead_notion_provider()[1].execute(page_id))
-        result["blocks"] = list(result["blocks"])
-        return result
+        @mcp.tool(meta=techlead_meta)
+        async def tl_notion_identity() -> dict:
+            """Verify the dedicated Tech Lead Notion integration bot."""
+            if challenge := techlead_challenge():
+                return challenge
+            return asdict(await techlead_notion_provider()[0].execute())
 
-    @mcp.tool(meta=techlead_meta)
-    async def tl_notion_comment(page_id: str, body: str) -> dict:
-        """Add a comment to an allowlisted Notion test page."""
-        if challenge := techlead_challenge():
-            return challenge
-        return asdict(
-            await techlead_notion_provider()[2].execute(
-                NotionCommentCommand(page_id, body)
+        @mcp.tool(meta=techlead_meta)
+        async def tl_notion_get_task(page_id: str) -> dict:
+            """Read a bounded text preview of an allowlisted Notion task page."""
+            if challenge := techlead_challenge():
+                return challenge
+            result = asdict(await techlead_notion_provider()[1].execute(page_id))
+            result["blocks"] = list(result["blocks"])
+            return result
+
+        @mcp.tool(meta=techlead_meta)
+        async def tl_notion_comment(page_id: str, body: str) -> dict:
+            """Add a comment to an allowlisted Notion test page."""
+            if challenge := techlead_challenge():
+                return challenge
+            return asdict(
+                await techlead_notion_provider()[2].execute(
+                    NotionCommentCommand(page_id, body)
+                )
             )
-        )

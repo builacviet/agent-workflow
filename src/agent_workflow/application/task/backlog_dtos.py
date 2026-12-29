@@ -75,6 +75,8 @@ class UpdateTaskInput:
 class ListTasksInput:
     status: str | WorkflowStatus | None = None
     parent_task_id: str | None = None
+    include_terminal: bool = False
+    limit: int | None = None
 
 
 @dataclass(frozen=True)
