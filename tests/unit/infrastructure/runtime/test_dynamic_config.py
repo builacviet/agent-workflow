@@ -38,6 +38,7 @@ from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
     RoleRoutingConfig,
+    snapshot_phase_assignments,
     validate_agent_config,
     validate_phase_assignments_against_agents,
     validate_role_routing,
@@ -673,3 +674,103 @@ def test_docker_runtime_allowed_agents_provider_is_lazy(tmp_path, monkeypatch):
     assert calls == 0
     runtime.validate_image(override_image)
     assert calls == 1
+
+
+@pytest.mark.parametrize("risk_level", ["low", "medium", "high"])
+def test_snapshot_phase_assignments_prefers_base_slug_and_avoids_conflicts(
+    risk_level: str,
+) -> None:
+    agy_dev = AgentConfig(
+        agent_id="agy-dev",
+        runtime="agy",
+        provider="google",
+        default_model="gemini-4-hydrogen-low",
+        default_effort="medium",
+        allowed_models=(
+            "gemini-4-hydrogen-low",
+            "gemini-4-hydrogen",
+            "gemini-4-neon-low",
+            "gemini-4-neon",
+        ),
+        enabled=True,
+    )
+    codex_review = AgentConfig(
+        agent_id="codex-review",
+        runtime="codex",
+        provider="openai",
+        default_model="gpt-6-luna",
+        default_effort="high",
+        allowed_models=("gpt-6-luna",),
+        enabled=True,
+    )
+    roles = (
+        RoleRoutingConfig(role="dev", phase="code", default_agent="agy-dev"),
+        RoleRoutingConfig(
+            role="reviewer", phase="review", default_agent="codex-review"
+        ),
+    )
+
+    assignments = snapshot_phase_assignments(
+        risk_level=risk_level,
+        allowed_write_paths=("src/example.py",),
+        agents=(agy_dev, codex_review),
+        role_routing=roles,
+    )
+    dev = assignments["dev.code"]
+    reviewer = assignments["reviewer.review"]
+
+    expected_model = "gemini-4-neon" if risk_level == "high" else "gemini-4-hydrogen"
+    assert dev.agent == "agy-dev"
+    assert dev.model == expected_model
+    assert dev.effort == "medium"
+    assert reviewer.provider != dev.provider
+
+
+def test_snapshot_phase_assignments_never_pairs_suffix_with_conflicting_effort() -> (
+    None
+):
+    agy_only_suffix = AgentConfig(
+        agent_id="agy-dev",
+        runtime="agy",
+        provider="google",
+        default_model="gemini-4-hydrogen-low",
+        default_effort="medium",
+        allowed_models=("gemini-4-hydrogen-low",),
+        enabled=True,
+    )
+    codex_review = AgentConfig(
+        agent_id="codex-review",
+        runtime="codex",
+        provider="openai",
+        default_model="gpt-6-luna",
+        default_effort="high",
+        allowed_models=("gpt-6-luna",),
+        enabled=True,
+    )
+    roles = (
+        RoleRoutingConfig(role="dev", phase="code", default_agent="agy-dev"),
+        RoleRoutingConfig(
+            role="reviewer", phase="review", default_agent="codex-review"
+        ),
+    )
+
+    standard = snapshot_phase_assignments(
+        risk_level="medium",
+        allowed_write_paths=("src/example.py",),
+        agents=(agy_only_suffix, codex_review),
+        role_routing=roles,
+    )
+    assert standard["dev.code"].model == "gemini-4-hydrogen-low"
+    assert standard["dev.code"].effort == "low"
+
+    strict_agy_reviewer = snapshot_phase_assignments(
+        risk_level="high",
+        allowed_write_paths=("src/example.py",),
+        agents=(codex_review, agy_only_suffix),
+        role_routing=(
+            RoleRoutingConfig(role="dev", phase="code", default_agent="codex-review"),
+            RoleRoutingConfig(role="reviewer", phase="review", default_agent="agy-dev"),
+        ),
+    )
+    assert strict_agy_reviewer["reviewer.review"].model == "gemini-4-hydrogen-low"
+    assert strict_agy_reviewer["reviewer.review"].effort == "low"
