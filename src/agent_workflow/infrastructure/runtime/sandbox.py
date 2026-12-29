@@ -333,6 +333,8 @@ def _attach_container_failure_meta(
     setattr(exc, "container_stderr_tail", sanitize_stderr_tail(raw_tail))
     setattr(exc, "container_output_excerpt", redact_multiline_text(raw_tail))
     setattr(exc, "container_timed_out", timed_out)
+    if timed_out:
+        setattr(exc, "error_code", "WORKER_TIMEOUT")
     return exc
 
 
