@@ -1163,3 +1163,34 @@ def test_postgres_web_api_backend_implements_all_required_methods() -> None:
         assert callable(getattr(PostgresWebApiBackend, name, None)), (
             f"PostgresWebApiBackend missing method {name}"
         )
+
+
+def test_postgres_web_api_backend_list_tasks_includes_terminal(monkeypatch) -> None:
+    from contextlib import nullcontext
+
+    from agent_workflow.composition import web_api_deps
+
+    captured: list[object] = []
+
+    class FakeUseCase:
+        def __init__(self, _reader: object) -> None:
+            pass
+
+        def execute(self, request: object) -> tuple[object, ...]:
+            captured.append(request)
+            return ()
+
+    class FakeFactory:
+        def get_scoped_session(self):
+            return nullcontext(object())
+
+    monkeypatch.setattr(web_api_deps, "PostgresTaskBacklogReader", lambda _s: object())
+    monkeypatch.setattr(web_api_deps, "ListTasksUseCase", FakeUseCase)
+    backend = web_api_deps.PostgresWebApiBackend(
+        FakeFactory(),  # type: ignore[arg-type]
+        telegram_store=object(),  # type: ignore[arg-type]
+        log_reader=object(),  # type: ignore[arg-type]
+    )
+    assert backend.list_tasks(status=None) == ()
+    assert len(captured) == 1
+    assert getattr(captured[0], "include_terminal", None) is True

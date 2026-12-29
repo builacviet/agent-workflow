@@ -575,7 +575,7 @@ class PostgresWebApiBackend:
     ) -> tuple[TaskSummary, ...]:
         with self._factory.get_scoped_session() as session:
             tasks = ListTasksUseCase(PostgresTaskBacklogReader(session)).execute(
-                ListTasksInput(status=status)
+                ListTasksInput(status=status, include_terminal=True)
             )
         if repository:
             return tuple(item for item in tasks if item.repository == repository)
