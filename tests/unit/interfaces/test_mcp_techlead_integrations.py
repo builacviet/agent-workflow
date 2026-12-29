@@ -119,6 +119,8 @@ def _server(
     queue_provider=review_queue_provider,
     github_provider=techlead_github_provider,
     notion_provider=techlead_notion_provider,
+    *,
+    enable_legacy_notion_tools: bool = True,
 ):
     mcp = create_mcp_server()
     mcp.tool()(ping)
@@ -133,8 +135,38 @@ def _server(
         notion_provider,
         task_backlog_writes_provider,
         task_backlog_reads_provider,
+        enable_legacy_notion_tools=enable_legacy_notion_tools,
     )
     return mcp
+
+
+def test_legacy_notion_tools_disabled_by_default(auth_env):
+    mcp = create_mcp_server()
+    mcp.tool()(ping)
+    mcp.tool()(get_server_info)
+    register_tools(
+        mcp,
+        task_operations_provider,
+        review_queue_provider,
+        review_reads_provider,
+        review_writes_provider,
+        techlead_github_provider,
+        techlead_notion_provider,
+        task_backlog_writes_provider,
+        task_backlog_reads_provider,
+    )
+    tool_names = {tool.name for tool in asyncio.run(mcp.list_tools())}
+    assert {
+        "tl_notion_identity",
+        "tl_notion_get_task",
+        "tl_notion_comment",
+    }.isdisjoint(tool_names)
+    assert {
+        "tl_github_identity",
+        "tl_github_get_pr",
+        "tl_github_comment_review",
+        "tl_github_submit_review",
+    } <= tool_names
 
 
 def test_optional_tools_preserve_nine_legacy_schemas(auth_env, monkeypatch):

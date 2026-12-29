@@ -735,3 +735,205 @@ def test_mcp_suggest_task_paths_and_scope_digest_gate(tmp_path, monkeypatch):
             assert json.loads(auth_blocks[0].text)["status"] == "READY"
         finally:
             auth_context_var.reset(reset)
+
+
+def test_list_tasks_terminal_filtering_and_limit():
+    with _sqlite_session() as session:
+        uow = _SqliteUoW(session)
+        repo = _NoLockBacklogRepository(session)
+        reader = PostgresTaskBacklogReader(session)
+        clock_values = iter([10.0, 20.0, 30.0, 40.0])
+        create_uc = CreateTaskUseCase(uow, repo, clock=lambda: next(clock_values))
+        list_uc = ListTasksUseCase(reader)
+
+        for idx, tid in enumerate(
+            ("T-ACTIVE-1", "T-MERGED", "T-CANCELLED", "T-ACTIVE-2")
+        ):
+            create_uc.execute(
+                CreateTaskInput(
+                    task_id=tid,
+                    title=f"Task {tid}",
+                    description="Desc",
+                    acceptance_criteria=("AC-1",),
+                    definition_of_done="DoD",
+                    repository=REPO,
+                    requested_effort="medium",
+                    risk_level="low",
+                    require_verified_effort=True,
+                    context_paths=("README.md",),
+                    branch=f"task/{tid.lower()}",
+                    base_sha=BASE_SHA,
+                    priority=10 + idx,
+                )
+            )
+
+        with uow:
+            session.get(Task, "T-MERGED").status = WorkflowStatus.MERGED.value
+            session.get(Task, "T-CANCELLED").status = WorkflowStatus.CANCELLED.value
+            uow.commit()
+
+        default_ids = [t.task_id for t in list_uc.execute(ListTasksInput())]
+        assert default_ids == ["T-ACTIVE-1", "T-ACTIVE-2"]
+
+        all_ids = [
+            t.task_id for t in list_uc.execute(ListTasksInput(include_terminal=True))
+        ]
+        assert all_ids == ["T-ACTIVE-1", "T-MERGED", "T-CANCELLED", "T-ACTIVE-2"]
+
+        merged_ids = [
+            t.task_id for t in list_uc.execute(ListTasksInput(status="MERGED"))
+        ]
+        assert merged_ids == ["T-MERGED"]
+
+        cancelled_ids = [
+            t.task_id for t in list_uc.execute(ListTasksInput(status="CANCELLED"))
+        ]
+        assert cancelled_ids == ["T-CANCELLED"]
+
+        limited_ids = [t.task_id for t in list_uc.execute(ListTasksInput(limit=1))]
+        assert limited_ids == ["T-ACTIVE-1"]
+
+        limited_all_ids = [
+            t.task_id
+            for t in list_uc.execute(ListTasksInput(include_terminal=True, limit=3))
+        ]
+        assert limited_all_ids == ["T-ACTIVE-1", "T-MERGED", "T-CANCELLED"]
+
+        with pytest.raises(ValueError, match="positive integer"):
+            reader.list_tasks(limit=0)
+
+
+def test_mcp_list_tasks_compact_payload_and_update_task_direct_lookup(monkeypatch):
+    with _sqlite_session() as session:
+        uow = _SqliteUoW(session)
+        repo = _NoLockBacklogRepository(session)
+        reader = PostgresTaskBacklogReader(session)
+        create_uc = CreateTaskUseCase(uow, repo, clock=lambda: 100.0)
+        update_uc = UpdateTaskUseCase(uow, repo, clock=lambda: 200.0)
+
+        create_uc.execute(
+            CreateTaskInput(
+                task_id="COMPACT-1",
+                title="Compact",
+                description="Desc",
+                acceptance_criteria=("AC-1",),
+                definition_of_done="DoD",
+                repository=REPO,
+                requested_effort="medium",
+                risk_level="low",
+                require_verified_effort=True,
+                context_paths=("README.md",),
+                allowed_write_paths=("src/agent_workflow/domain/states.py",),
+                branch="task/compact-1",
+                base_sha=BASE_SHA,
+            )
+        )
+
+        class TrackingReader:
+            def __init__(self, inner: PostgresTaskBacklogReader) -> None:
+                self._inner = inner
+                self.list_calls = 0
+                self.get_calls = 0
+
+            def list_tasks(self, **kwargs):
+                self.list_calls += 1
+                return self._inner.list_tasks(**kwargs)
+
+            def get_task(self, task_id: str):
+                self.get_calls += 1
+                return self._inner.get_task(task_id)
+
+        tracker = TrackingReader(reader)
+        list_uc = ListTasksUseCase(tracker)
+
+        mcp = build_mcp_server()
+        monkeypatch.setenv("WFC_AUTH_MODE", "auth0")
+        monkeypatch.setenv("WFC_AUTH0_ALLOWED_SUB", SUBJECT)
+        monkeypatch.setenv("WFC_AUTH0_SCOPE", "wfc:workflow")
+        monkeypatch.setenv("PG_RUNTIME_DSN", DSN)
+
+        from agent_workflow.composition import postgres_mcp
+
+        monkeypatch.setattr(
+            postgres_mcp,
+            "postgres_mcp_task_backlog_writes",
+            lambda _cfg: nullcontext((create_uc, update_uc)),
+        )
+        monkeypatch.setattr(
+            postgres_mcp,
+            "postgres_mcp_task_backlog_reads",
+            lambda _cfg: nullcontext(list_uc),
+        )
+
+        token = AccessToken(
+            token="synthetic",
+            client_id="test",
+            scopes=["wfc:workflow"],
+            subject=SUBJECT,
+        )
+        reset = auth_context_var.set(AuthenticatedUser(token))
+        try:
+            listed_raw = asyncio.run(
+                mcp.call_tool("list_tasks", {"include_terminal": False, "limit": 10})
+            )
+            listed_blocks = (
+                listed_raw[0] if isinstance(listed_raw, tuple) else listed_raw
+            )
+            listed = json.loads(listed_blocks[0].text)
+            assert len(listed["tasks"]) == 1
+            item = listed["tasks"][0]
+            assert set(item.keys()) == {
+                "task_id",
+                "title",
+                "status",
+                "repository",
+                "branch",
+                "base_sha",
+                "requested_effort",
+                "risk_level",
+                "priority",
+                "parent_task_id",
+                "depends_on",
+                "dependencies_met",
+                "phase_assignments",
+                "created_at",
+                "updated_at",
+            }
+            for omitted in (
+                "allowed_write_paths",
+                "suggested_missing_paths",
+                "suggested_missing_source_paths",
+                "suggested_missing_test_paths",
+                "auto_added_test_paths",
+                "protected_paths_warning",
+            ):
+                assert omitted not in item
+
+            with pytest.raises(ToolError, match="positive integer"):
+                asyncio.run(mcp.call_tool("list_tasks", {"limit": 0}))
+
+            tracker.list_calls = 0
+            tracker.get_calls = 0
+            from agent_workflow.application.task.write_path_suggester import (
+                compute_scope_digest,
+            )
+
+            digest = compute_scope_digest(("src/agent_workflow/domain/states.py",))
+            auth_raw = asyncio.run(
+                mcp.call_tool(
+                    "update_task",
+                    {
+                        "task_id": "COMPACT-1",
+                        "authorize": True,
+                        "scope_digest": digest,
+                    },
+                )
+            )
+            auth_blocks = auth_raw[0] if isinstance(auth_raw, tuple) else auth_raw
+            updated = json.loads(auth_blocks[0].text)
+            assert updated["status"] == "READY"
+            assert "allowed_write_paths" in updated
+            assert tracker.get_calls == 1
+            assert tracker.list_calls == 0
+        finally:
+            auth_context_var.reset(reset)

@@ -104,15 +104,27 @@ class PostgresTaskBacklogReader:
         *,
         status: WorkflowStatus | None = None,
         parent_task_id: str | None = None,
+        include_terminal: bool = False,
+        limit: int | None = None,
     ) -> tuple[TaskSummary, ...]:
+        if limit is not None and (type(limit) is not int or limit <= 0):
+            raise ValueError("limit must be a positive integer")
         stmt = select(Task)
         if status is not None:
             stmt = stmt.where(Task.status == status.value)
+        elif not include_terminal:
+            stmt = stmt.where(
+                Task.status.notin_(
+                    (WorkflowStatus.MERGED.value, WorkflowStatus.CANCELLED.value)
+                )
+            )
         if parent_task_id is not None:
             stmt = stmt.where(Task.parent_task_id == parent_task_id)
         stmt = stmt.order_by(
             Task.priority.asc(), Task.created_at.asc(), Task.task_id.asc()
         )
+        if limit is not None:
+            stmt = stmt.limit(limit)
         rows = list(self._session.scalars(stmt))
         if not rows:
             return ()
