@@ -131,6 +131,13 @@ export interface AgentConfig {
   updated_at: number;
 }
 
+export interface AgentCatalogEntry {
+  id: string;
+  runtime: string;
+  allowed_models: string[] | null;
+  allowed_providers: string[] | null;
+}
+
 export interface UpsertAgentPayload {
   agent_id: string;
   runtime: string;

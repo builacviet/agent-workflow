@@ -90,6 +90,8 @@ class IWebApiBackend(Protocol):
 
     def upsert_agent(self, request: UpsertAgentConfigInput) -> AgentConfig: ...
 
+    def delete_agent(self, agent_id: str) -> bool: ...
+
     def upsert_role_routing(
         self, request: UpsertRoleRoutingInput
     ) -> RoleRoutingConfig: ...
@@ -180,10 +182,20 @@ def create_web_api_app(
     backend: IWebApiBackend,
     *,
     environ: Mapping[str, str] | None = None,
+    agent_catalog: tuple[Mapping[str, Any], ...] | None = None,
     poll_interval: float = 1.0,
     max_sse_iterations: int | None = None,
 ) -> Starlette:
     """Create the Starlette ASGI application for the Web Admin API."""
+    catalog = tuple(agent_catalog or ())
+    catalog_ids = {item.get("id") for item in catalog}
+
+    def validate_catalog_agent(agent_id: str) -> None:
+        if agent_catalog is not None and agent_id not in catalog_ids:
+            valid_ids = ", ".join(sorted(str(item) for item in catalog_ids)) or "(none)"
+            raise InvalidApplicationRequestError(
+                f"unknown YAML catalog agent_id {agent_id!r}; valid agents: {valid_ids}"
+            )
 
     async def healthz(_request: Request) -> Response:
         return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
@@ -334,12 +346,26 @@ def create_web_api_app(
         except Exception as exc:
             return _handle_exception(exc)
 
+    async def list_agent_catalog(_request: Request) -> Response:
+        return JSONResponse({"agents": list(catalog)})
+
     async def upsert_agent(request: Request) -> Response:
         try:
             payload = await _parse_json_body(request)
             model = UpsertAgentRequest.model_validate(payload)
+            validate_catalog_agent(model.agent_id)
             stored = backend.upsert_agent(model.to_use_case_input())
             return JSONResponse({"agent": serialize_agent(stored)})
+        except Exception as exc:
+            return _handle_exception(exc)
+
+    async def delete_agent(request: Request) -> Response:
+        agent_id = request.path_params["agent_id"]
+        try:
+            deleted = backend.delete_agent(agent_id)
+            if not deleted:
+                return _json_error(404, f"unknown agent: {agent_id}")
+            return JSONResponse({"deleted": True, "agent_id": agent_id})
         except Exception as exc:
             return _handle_exception(exc)
 
@@ -360,6 +386,7 @@ def create_web_api_app(
         try:
             payload = await _parse_json_body(request)
             model = UpsertRoleRoutingRequest.model_validate(payload)
+            validate_catalog_agent(model.default_agent)
             stored = backend.upsert_role_routing(model.to_use_case_input())
             return JSONResponse({"role_routing": serialize_role_routing(stored)})
         except Exception as exc:
@@ -470,7 +497,9 @@ def create_web_api_app(
         Route("/api/tasks/{task_id}/reopen", reopen_task, methods=["POST"]),
         Route("/api/tasks/{task_id}/resume", resume_task, methods=["POST"]),
         Route("/api/agents", list_agents, methods=["GET"]),
+        Route("/api/agent-catalog", list_agent_catalog, methods=["GET"]),
         Route("/api/agents", upsert_agent, methods=["PUT"]),
+        Route("/api/agents/{agent_id}", delete_agent, methods=["DELETE"]),
         Route("/api/role-routing", list_role_routing, methods=["GET"]),
         Route("/api/role-routing", upsert_role_routing, methods=["PUT"]),
         Route("/api/settings/telegram", get_telegram_settings, methods=["GET"]),

@@ -58,6 +58,7 @@ from agent_workflow.application.techlead.use_cases.verify_github_identity import
 from agent_workflow.application.techlead.use_cases.verify_notion_identity import (
     VerifyNotionIdentityUseCase,
 )
+from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.protected_paths import is_protected_path
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.handoff import HandoffRequest
@@ -161,6 +162,26 @@ def _task_summary_response(summary: TaskSummary) -> dict:
         "created_at": summary.created_at,
         "updated_at": summary.updated_at,
     }
+
+
+def _validate_phase_assignment_agent_ids(use_case, assignments) -> None:
+    """Reject unknown explicit agent IDs before invoking backlog mutations."""
+    if not assignments or assignments is UNSET:
+        return
+    reader = getattr(use_case, "_agent_config_reader", None)
+    if reader is None:
+        return
+    valid_agents = tuple(reader.list_agents())
+    valid_ids = {agent.agent_id for agent in valid_agents}
+    unknown = sorted(
+        {assignment.agent for assignment in assignments.values()} - valid_ids
+    )
+    if unknown:
+        rendered = ", ".join(sorted(valid_ids)) or "(none)"
+        raise BusinessRuleError(
+            f"unknown agent_id(s) in phase_assignments: {', '.join(unknown)}; "
+            f"valid agents: {rendered}"
+        )
 
 
 def _task_details_response(details: TaskDetails) -> dict:
@@ -414,6 +435,7 @@ def register_tools(
             ),
         )
         with task_backlog_writes_provider() as (create_uc, _):
+            _validate_phase_assignment_agent_ids(create_uc, request.phase_assignments)
             return _task_summary_response(create_uc.execute(request))
 
     @mcp.tool()
@@ -511,6 +533,7 @@ def register_tools(
             ),
         )
         with task_backlog_writes_provider() as (_, update_uc):
+            _validate_phase_assignment_agent_ids(update_uc, request.phase_assignments)
             return _task_summary_response(update_uc.execute(request))
 
     @mcp.tool()

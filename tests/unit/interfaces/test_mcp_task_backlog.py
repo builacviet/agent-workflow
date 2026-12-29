@@ -25,6 +25,7 @@ from agent_workflow.application.task.backlog_dtos import (
 from agent_workflow.application.task.use_cases.create_task import CreateTaskUseCase
 from agent_workflow.application.task.use_cases.list_tasks import ListTasksUseCase
 from agent_workflow.application.task.use_cases.update_task import UpdateTaskUseCase
+from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.infrastructure.database.models import (
     Base,
@@ -50,11 +51,23 @@ from agent_workflow.infrastructure.database.repositories.task_repository import 
     SqlAlchemyTaskRepository,
 )
 from agent_workflow.interfaces.mcp.server import build_mcp_server
+from agent_workflow.interfaces.mcp.tools import _validate_phase_assignment_agent_ids
 
 REPO = "builacviet/agent-workflow"
 BASE_SHA = "19acc287ffd3b98f3f8f040870750ddc30ae0ffa"
 SUBJECT = "auth0|workflow-test"
 DSN = "postgresql+psycopg://user:pass@localhost/test"
+
+
+def test_mcp_phase_assignment_unknown_agent_fails_before_use_case_call():
+    reader = SimpleNamespace(
+        list_agents=lambda: (SimpleNamespace(agent_id="codex-coder"),)
+    )
+    use_case = SimpleNamespace(_agent_config_reader=reader)
+    assignments = {"dev.code": SimpleNamespace(agent="missing-agent")}
+
+    with pytest.raises(BusinessRuleError, match="valid agents: codex-coder"):
+        _validate_phase_assignment_agent_ids(use_case, assignments)
 
 
 @contextmanager

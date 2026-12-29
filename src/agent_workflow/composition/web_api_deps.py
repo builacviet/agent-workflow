@@ -29,6 +29,7 @@ from agent_workflow.application.runtime.dynamic_config_dtos import (
     UpsertRoleRoutingInput,
 )
 from agent_workflow.application.runtime.use_cases.dynamic_config import (
+    DeleteAgentConfigUseCase,
     GetDynamicConfigUseCase,
     UpsertAgentConfigUseCase,
     UpsertRoleRoutingUseCase,
@@ -642,6 +643,14 @@ class PostgresWebApiBackend:
                 clock=time,
             )
             return use_case.execute(request)
+
+    def delete_agent(self, agent_id: str) -> bool:
+        with self._factory.get_scoped_session() as session:
+            use_case = DeleteAgentConfigUseCase(
+                SqlAlchemyUnitOfWork(session),
+                PostgresDynamicConfigRepository(session),
+            )
+            return use_case.execute(agent_id)
 
     def upsert_role_routing(self, request: UpsertRoleRoutingInput) -> RoleRoutingConfig:
         with self._factory.get_scoped_session() as session:
