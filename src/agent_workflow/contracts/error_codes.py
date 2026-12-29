@@ -198,6 +198,8 @@ _CLASSIFICATION_RULES: tuple[tuple[WorkflowErrorCode, tuple[str, ...]], ...] = (
             "timed out",
             "timeout",
             "deadline exceeded",
+            "runtime deadline",
+            "output budget exceeded",
         ),
     ),
     (

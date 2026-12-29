@@ -103,6 +103,10 @@ def test_catalog_covers_all_14_codes_and_is_immutable() -> None:
             WorkflowErrorCode.WORKER_TIMEOUT,
         ),
         (
+            "stage=test error=RuntimeExecutionError: runtime deadline or output budget exceeded",
+            WorkflowErrorCode.WORKER_TIMEOUT,
+        ),
+        (
             "handoff_only_output: coder modified only .handoff/T-1.md",
             WorkflowErrorCode.HANDOFF_ONLY_OUTPUT,
         ),
@@ -193,6 +197,20 @@ def test_resolve_error_code_and_dispatch_helpers() -> None:
         _resolve_exception_error_code(RuntimeError("x"), "worker timed out")
         == "WORKER_TIMEOUT"
     )
+    timeout_exc = RuntimeError("unmatched")
+    from agent_workflow.infrastructure.runtime.sandbox import (
+        _attach_container_failure_meta,
+    )
+
+    _attach_container_failure_meta(
+        timeout_exc,  # type: ignore[arg-type]
+        returncode=124,
+        duration_ms=1000.0,
+        raw_tail=b"",
+        timed_out=True,
+    )
+    assert getattr(timeout_exc, "error_code", None) == "WORKER_TIMEOUT"
+    assert _resolve_exception_error_code(timeout_exc, "unmatched") == "WORKER_TIMEOUT"
 
     calls: list[tuple[str, dict[str, object]]] = []
 
