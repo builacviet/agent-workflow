@@ -39,6 +39,9 @@ class PostgresDynamicConfigRepository:
     def list_role_routing(self) -> tuple[RoleRoutingConfig, ...]:
         return self._reader.list_role_routing()
 
+    def list_routing_matrix(self):
+        return self._reader.list_routing_matrix()
+
     def upsert_agent(self, config: AgentConfig, now: float) -> AgentConfig:
         encoded_models = _encode_allowed_models(config.allowed_models)
         row = self._session.get(AgentConfigRow, config.agent_id)

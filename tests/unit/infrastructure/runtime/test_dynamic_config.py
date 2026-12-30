@@ -38,6 +38,7 @@ from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
     RoleRoutingConfig,
+    RoutingMatrixConfig,
     snapshot_phase_assignments,
     validate_agent_config,
     validate_phase_assignments_against_agents,
@@ -55,6 +56,7 @@ from agent_workflow.infrastructure.database.models import (
     AgentConfigRow,
     Base,
     RoleRoutingRow,
+    RoutingMatrixRow,
     Task,
     TaskDependency,
 )
@@ -94,6 +96,7 @@ def _sqlite_session():
             TaskDependency.__table__,
             AgentConfigRow.__table__,
             RoleRoutingRow.__table__,
+            RoutingMatrixRow.__table__,
         ],
     )
     with engine.begin() as conn:
@@ -725,6 +728,19 @@ def test_snapshot_phase_assignments_prefers_base_slug_and_avoids_conflicts(
         allowed_write_paths=("src/example.py",),
         agents=(agy_dev, codex_review),
         role_routing=roles,
+        routing_matrix=tuple(
+            RoutingMatrixConfig(
+                role, phase, "backend-py", tier, model, effort, 10, bucket
+            )
+            for role, phase, tier, model, effort, bucket in (
+                ("dev", "code", "fast", "gemini-4-hydrogen", "medium", "gemini"),
+                ("dev", "code", "standard", "gemini-4-hydrogen", "medium", "gemini"),
+                ("dev", "code", "strict", "gemini-4-neon", "medium", "gemini"),
+                ("reviewer", "review", "fast", "gpt-6-luna", "medium", "openai"),
+                ("reviewer", "review", "standard", "gpt-6-luna", "high", "openai"),
+                ("reviewer", "review", "strict", "gpt-6-luna", "high", "openai"),
+            )
+        ),
     )
     dev = assignments["dev.code"]
     reviewer = assignments["reviewer.review"]
@@ -769,6 +785,48 @@ def test_snapshot_phase_assignments_never_pairs_suffix_with_conflicting_effort()
         allowed_write_paths=("src/example.py",),
         agents=(agy_only_suffix, codex_review),
         role_routing=roles,
+        routing_matrix=(
+            RoutingMatrixConfig(
+                "dev",
+                "code",
+                "backend-py",
+                "standard",
+                "gemini-4-hydrogen",
+                "medium",
+                10,
+                "gemini",
+            ),
+            RoutingMatrixConfig(
+                "reviewer",
+                "review",
+                "backend-py",
+                "standard",
+                "gpt-6-luna",
+                "high",
+                10,
+                "openai",
+            ),
+            RoutingMatrixConfig(
+                "dev",
+                "code",
+                "backend-py",
+                "strict",
+                "gpt-6-luna",
+                "high",
+                10,
+                "openai",
+            ),
+            RoutingMatrixConfig(
+                "reviewer",
+                "review",
+                "backend-py",
+                "strict",
+                "gemini-4-hydrogen",
+                "medium",
+                10,
+                "gemini",
+            ),
+        ),
     )
     assert standard["dev.code"].model == "gemini-4-hydrogen-low"
     assert standard["dev.code"].effort == "low"
@@ -780,6 +838,28 @@ def test_snapshot_phase_assignments_never_pairs_suffix_with_conflicting_effort()
         role_routing=(
             RoleRoutingConfig(role="dev", phase="code", default_agent="codex-review"),
             RoleRoutingConfig(role="reviewer", phase="review", default_agent="agy-dev"),
+        ),
+        routing_matrix=(
+            RoutingMatrixConfig(
+                "dev",
+                "code",
+                "backend-py",
+                "strict",
+                "gpt-6-luna",
+                "high",
+                10,
+                "openai",
+            ),
+            RoutingMatrixConfig(
+                "reviewer",
+                "review",
+                "backend-py",
+                "strict",
+                "gemini-4-hydrogen",
+                "medium",
+                10,
+                "gemini",
+            ),
         ),
     )
     assert strict_agy_reviewer["reviewer.review"].model == "gemini-4-hydrogen-low"

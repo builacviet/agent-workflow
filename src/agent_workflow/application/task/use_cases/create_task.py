@@ -141,8 +141,26 @@ def snapshot_authorized_phase_assignments(
         allowed_write_paths=allowed_write_paths,
         agents=agent_config_reader.list_agents(),
         role_routing=agent_config_reader.list_role_routing(),
+        routing_matrix=agent_config_reader.list_routing_matrix(),
     )
     assignments = {**defaults, **phase_assignments}
+    agents_by_id = agent_config_reader.get_agents_by_ids(
+        tuple(item.agent for item in assignments.values())
+    )
+    assignments = {
+        key: PhaseAssignment(
+            agent=value.agent,
+            provider=value.provider
+            or (
+                agents_by_id[value.agent].provider
+                if value.agent in agents_by_id
+                else None
+            ),
+            model=value.model,
+            effort=value.effort,
+        )
+        for key, value in assignments.items()
+    }
     if (
         routing_tier(risk_level, allowed_write_paths) == "strict"
         and assignments["dev.code"].provider == assignments["reviewer.review"].provider

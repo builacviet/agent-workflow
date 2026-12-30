@@ -7,13 +7,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from agent_workflow.domain.runtime.dynamic_config import AgentConfig, RoleRoutingConfig
+from agent_workflow.domain.runtime.dynamic_config import (
+    AgentConfig,
+    RoleRoutingConfig,
+    RoutingMatrixConfig,
+)
 
 
 @dataclass(frozen=True)
 class DynamicConfigSnapshot:
     agents: tuple[AgentConfig, ...]
     role_routing: tuple[RoleRoutingConfig, ...]
+    routing_matrix: tuple[RoutingMatrixConfig, ...] = ()
 
 
 @dataclass(frozen=True)
