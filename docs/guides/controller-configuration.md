@@ -129,7 +129,7 @@ agents:
     default_effort: medium
     allowed_models:
       - gemini-4-hydrogen
-      - gemini-4-helium
+      - gemini-helium
       - gemini-4-neon
       - gemini-4-carbon
     image: sha256:3333333333333333333333333333333333333333333333333333333333333333
