@@ -466,3 +466,195 @@ def test_invalid_max_test_retries_rejected():
             require_ci_tracking=False,
             max_test_retries=-1,
         )
+
+
+def test_sanitize_test_failure_summary_strips_warnings_and_pytest_pluggy_frames():
+    raw = (
+        "tests/unit/test_math.py:12: in test_add\n"
+        "    assert add(1, 2) == 4\n"
+        "E   AssertionError: assert 3 == 4\n"
+        "E   - 4\n"
+        "E   + 3\n"
+        "/usr/local/lib/python3.12/site-packages/_pytest/runner.py:341: in from_call\n"
+        "    result = func()\n"
+        "/usr/local/lib/python3.12/site-packages/pluggy/_callers.py:103: in _multicall\n"
+        "    res = hook_impl.function(*args)\n"
+        "=============================== warnings summary ===============================\n"
+        "tests/unit/test_math.py::test_add\n"
+        "  /usr/local/lib/python3.12/site-packages/pydantic/main.py:10: DeprecationWarning: old api\n"
+        "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n"
+        "=========================== short test summary info ============================\n"
+        "FAILED tests/unit/test_math.py::test_add - AssertionError: assert 3 == 4\n"
+        "======================== 1 failed, 1 warning in 0.12s ==========================\n"
+    )
+    exc = _make_test_failure(returncode=1, excerpt=raw)
+    summary = sanitize_test_failure_summary(exc, returncode=1)
+
+    assert len(summary) <= DEFAULT_MAX_FAILURE_SUMMARY_CHARS
+    assert "warnings summary" not in summary
+    assert "DeprecationWarning" not in summary
+    assert "-- Docs:" not in summary
+    assert "/_pytest/" not in summary
+    assert "/pluggy/" not in summary
+    assert "result = func()" not in summary
+    assert "res = hook_impl.function(*args)" not in summary
+    assert "tests/unit/test_math.py:12: in test_add" in summary
+    assert "E   AssertionError: assert 3 == 4" in summary
+    assert "E   - 4" in summary
+    assert "E   + 3" in summary
+    assert "short test summary info" in summary
+    assert (
+        "FAILED tests/unit/test_math.py::test_add - AssertionError: assert 3 == 4"
+        in summary
+    )
+
+
+def test_compact_retry_prompt_omits_brief_note_and_tracks_previous_attempt(
+    tmp_path: Path,
+):
+    source = tmp_path / "source"
+    (source / "src" / "agent_workflow").mkdir(parents=True)
+    (source / "tests" / "unit").mkdir(parents=True)
+    (source / "src" / "agent_workflow" / "mod.py").write_text(
+        "VAL = 1\n", encoding="utf-8"
+    )
+    (source / "tests" / "unit" / "test_mod.py").write_text(
+        "def test_a(): pass\n", encoding="utf-8"
+    )
+    stage = tmp_path / "stage"
+    stage.mkdir()
+
+    code_prompts: list[str] = []
+    outcomes: list[object] = [
+        _make_test_failure(
+            returncode=1,
+            excerpt=(
+                "FAILED tests/unit/test_mod.py::test_a - AssertionError: first\n"
+                "FAILED tests/unit/test_mod.py::test_b - AssertionError: b"
+            ),
+        ),
+        _make_test_failure(
+            returncode=1,
+            excerpt=(
+                "FAILED tests/unit/test_mod.py::test_a - AssertionError: second\n"
+                "FAILED tests/unit/test_mod.py::test_c - AssertionError: c"
+            ),
+        ),
+        b"ok",
+    ]
+    digest_counter = {"n": 0}
+
+    engine = Mock(spec=IRuntimeEngine)
+    engine.require_leadership.return_value = None
+    engine.validate_image.return_value = None
+    engine.assert_engine.return_value = None
+    engine.stop.return_value = None
+    engine.release_engine.return_value = None
+
+    @contextmanager
+    def _bind_engine(_dispatch_id: str):
+        yield
+
+    engine.bind_engine.side_effect = _bind_engine
+
+    def _run_code(claim, src, plan, request, prompt, approved_image_id):
+        code_prompts.append(prompt)
+        (src / "src" / "agent_workflow" / "mod.py").write_text(
+            f"VAL = {len(code_prompts) + 1}\n", encoding="utf-8"
+        )
+        return b"{}", "sha256:" + "d" * 64
+
+    engine.run_code.side_effect = _run_code
+
+    def _run_stage(claim, stage_or_source, mode, payload=""):
+        if mode == "test":
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+        return b"{}"
+
+    engine.run_stage.side_effect = _run_stage
+
+    workspace = Mock()
+    workspace.prepare_stage.return_value = (
+        stage,
+        {
+            "write_paths": list(CONTEXT["allowed_write_paths"]),
+            "handoff_path": CONTEXT["handoff_path"],
+        },
+    )
+    workspace.source.return_value = source
+
+    def _source_digest(_source):
+        digest_counter["n"] += 1
+        return f"digest-{digest_counter['n']}"
+
+    workspace.source_digest.side_effect = _source_digest
+    workspace.check_source_digest.return_value = None
+    workspace.validated_result.return_value = SimpleNamespace(
+        head_sha=HEAD_SHA,
+        pr_url="https://github.com/builacviet/agent-workflow/pull/42",
+    )
+
+    compiler = Mock()
+    compiler.compile_and_stage.return_value = (
+        stage / "brief.json",
+        SimpleNamespace(
+            context_files=("src/agent_workflow/mod.py",),
+            mapped_test_paths=("tests/unit/test_mod.py",),
+            truncated=False,
+        ),
+    )
+
+    handoff_cm = Mock()
+    handoff_cm.__enter__ = Mock(return_value=Mock())
+    handoff_cm.__exit__ = Mock(return_value=False)
+
+    service = AgentExecutionService(
+        adapter_factory=lambda _guard: SimpleNamespace(
+            engine=engine, workspace=workspace
+        ),
+        runtime_spec=lambda: RuntimeSpec(
+            runtime="codex", provider="openai", model="gpt-5", effort="medium"
+        ),
+        registry=Mock(
+            plan=Mock(return_value=RuntimePlan(command=("codex",), env=())),
+            approved_image_id=Mock(return_value="sha256:" + "d" * 64),
+            result=Mock(
+                return_value=SimpleNamespace(
+                    declared_runtime_version="1.0.0",
+                    observed_image_id="sha256:" + "d" * 64,
+                    telemetry="{}",
+                )
+            ),
+        ),
+        assignment_payload=lambda _details: dict(CONTEXT),
+        dispatch=Mock(),
+        handoff_provider=lambda: handoff_cm,
+        require_ci_tracking=False,
+        context_compiler=compiler,
+    )
+
+    assert service.execute(CLAIM, ASSIGNMENT, lambda: None).head_sha == HEAD_SHA
+    assert len(code_prompts) == 3
+
+    # Initial prompt contains the pre-compiled AST brief_note.
+    assert "Pre-compiled AST context:" in code_prompts[0]
+
+    # Retry round 1 omits stale brief_note, keeps task contract and edited files.
+    retry_1 = code_prompts[1]
+    assert "Pre-compiled AST context:" not in retry_1
+    assert f'"task_id": "{TASK_ID}"' in retry_1
+    assert "[LOCAL TEST FAILURE - RETRY ROUND 1/4]" in retry_1
+    assert "Previous attempt summary:" in retry_1
+    assert "Edited files: src/agent_workflow/mod.py" in retry_1
+    assert "Repeated failing tests: <none>" in retry_1
+
+    # Retry round 2 omits brief_note and flags test_a as repeated failing test.
+    retry_2 = code_prompts[2]
+    assert "Pre-compiled AST context:" not in retry_2
+    assert "[LOCAL TEST FAILURE - RETRY ROUND 2/4]" in retry_2
+    assert "Edited files: src/agent_workflow/mod.py" in retry_2
+    assert "Repeated failing tests: tests/unit/test_mod.py::test_a" in retry_2
+    assert "tests/unit/test_mod.py::test_c" not in retry_2.split("Instructions:")[0]

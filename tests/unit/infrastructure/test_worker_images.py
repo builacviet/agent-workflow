@@ -307,7 +307,17 @@ def test_fixed_cli_timeout_and_exact_command(monkeypatch, tmp_path, worker, mode
             mode,
         ]
     elif mode == "test":
-        assert args == ["python", "-m", "pytest", "-q", "--", "tests/test_fixture.py"]
+        assert args == [
+            "python",
+            "-m",
+            "pytest",
+            "-q",
+            "--tb=short",
+            "--disable-warnings",
+            "--maxfail=10",
+            "--",
+            "tests/test_fixture.py",
+        ]
     else:
         assert args[:7] == [
             "codex",
