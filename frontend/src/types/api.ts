@@ -103,6 +103,7 @@ export interface CreateTaskPayload {
   branch?: string | null;
   base_sha?: string | null;
   authorize?: boolean;
+  allow_protected_paths?: boolean;
   phase_assignments?: Record<string, PhaseAssignment> | null;
 }
 
@@ -117,6 +118,7 @@ export interface UpdateTaskPayload {
   allowed_write_paths?: string[];
   priority?: number;
   authorize?: boolean;
+  allow_protected_paths?: boolean;
   phase_assignments?: Record<string, PhaseAssignment> | null;
 }
 
