@@ -950,3 +950,102 @@ def test_mcp_list_tasks_compact_payload_and_update_task_direct_lookup(monkeypatc
             assert tracker.list_calls == 0
         finally:
             auth_context_var.reset(reset)
+
+
+def test_mcp_create_and_update_task_skip_pre_uow_agent_query(monkeypatch):
+    """MCP tools must not query agent_config_reader before entering the rollback_only UoW."""
+    from datetime import UTC, datetime
+
+    from agent_workflow.application.task.backlog_dtos import TaskSummary
+    from agent_workflow.composition import postgres_mcp
+    from agent_workflow.domain.states import WorkflowStatus
+
+    summary = TaskSummary(
+        task_id="UOW-1",
+        title="UoW test",
+        status=WorkflowStatus.DRAFT,
+        repository=REPO,
+        branch="task/UOW-1",
+        base_sha=None,
+        requested_effort="medium",
+        risk_level="low",
+        priority=100,
+        parent_task_id=None,
+        depends_on=(),
+        dependencies_met=True,
+        allowed_write_paths=(),
+        suggested_missing_paths=(),
+        suggested_missing_source_paths=(),
+        suggested_missing_test_paths=(),
+        auto_added_test_paths=(),
+        protected_paths_warning=(),
+        phase_assignments={},
+        created_at=datetime.now(UTC).timestamp(),
+        updated_at=datetime.now(UTC).timestamp(),
+    )
+
+    state = {"reader_queried_before_uow": False}
+
+    class _GuardReader:
+        def list_agents(self):
+            state["reader_queried_before_uow"] = True
+            return (SimpleNamespace(agent_id="agy-dev"),)
+
+    class _GuardUseCase:
+        def __init__(self):
+            self._agent_config_reader = _GuardReader()
+
+        def execute(self, _request):
+            assert state["reader_queried_before_uow"] is False, (
+                "agent_config_reader was queried before UnitOfWork began"
+            )
+            return summary
+
+    mcp = build_mcp_server()
+    monkeypatch.setenv("WFC_AUTH_MODE", "auth0")
+    monkeypatch.setenv("WFC_AUTH0_ALLOWED_SUB", SUBJECT)
+    monkeypatch.setenv("WFC_AUTH0_SCOPE", "wfc:workflow")
+    monkeypatch.setenv("PG_RUNTIME_DSN", DSN)
+    monkeypatch.setattr(
+        postgres_mcp,
+        "postgres_mcp_task_backlog_writes",
+        lambda _cfg: nullcontext((_GuardUseCase(), _GuardUseCase())),
+    )
+    token = AccessToken(
+        token="synthetic",
+        client_id="test",
+        scopes=["wfc:workflow"],
+        subject=SUBJECT,
+    )
+    ctx_reset = auth_context_var.set(AuthenticatedUser(token))
+    try:
+        asyncio.run(
+            mcp.call_tool(
+                "create_task",
+                {
+                    "task_id": "UOW-1",
+                    "title": "UoW test",
+                    "description": "desc",
+                    "acceptance_criteria": ["ac1"],
+                    "definition_of_done": "dod",
+                    "repository": REPO,
+                    "branch": "task/UOW-1",
+                    "requested_effort": "medium",
+                    "risk_level": "low",
+                    "require_verified_effort": False,
+                    "context_paths": [],
+                    "phase_assignments": {"dev.code": {"agent": "agy-dev"}},
+                },
+            )
+        )
+        asyncio.run(
+            mcp.call_tool(
+                "update_task",
+                {
+                    "task_id": "UOW-1",
+                    "phase_assignments": {"dev.code": {"agent": "agy-dev"}},
+                },
+            )
+        )
+    finally:
+        auth_context_var.reset(ctx_reset)

@@ -435,7 +435,6 @@ def register_tools(
             ),
         )
         with task_backlog_writes_provider() as (create_uc, _):
-            _validate_phase_assignment_agent_ids(create_uc, request.phase_assignments)
             return _task_summary_response(create_uc.execute(request))
 
     @mcp.tool()
@@ -533,7 +532,6 @@ def register_tools(
             ),
         )
         with task_backlog_writes_provider() as (_, update_uc):
-            _validate_phase_assignment_agent_ids(update_uc, request.phase_assignments)
             return _task_summary_response(update_uc.execute(request))
 
     @mcp.tool()
