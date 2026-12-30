@@ -68,6 +68,7 @@ from agent_workflow.application.runtime.prompts import (
 from agent_workflow.application.runtime.services.test_retry import (
     MAX_LOCAL_TEST_RETRIES,
     build_test_retry_prompt,
+    extract_failed_test_nodes,
     extract_failed_test_paths,
     is_retryable_test_failure,
     sanitize_test_failure_summary,
@@ -189,8 +190,9 @@ _is_valid_test_target_relpath = is_valid_test_target_relpath
 
 
 # Tests excluded from the credential-free, network-disabled local `--test` container
-# (covered by hosted `pull_request` CI on ext4 / with Docker):
+# (covered by hosted `pull_request` CI on ext4 / with Docker / live Postgres):
 # - `tests/e2e/`: requires Docker/host fixtures unavailable inside `--network=none` container
+# - `*_live.py`: requires live Postgres unavailable inside `--network=none` container
 # - `test_universal_sandbox.py`, `*sandbox_state_paths*`: `/tmp` is `tmpfs` inside container
 _EXCLUDED_CONTAINER_TEST_PREFIXES: tuple[str, ...] = ("tests/e2e/",)
 _EXCLUDED_CONTAINER_TEST_NAMES: frozenset[str] = frozenset(
@@ -199,6 +201,7 @@ _EXCLUDED_CONTAINER_TEST_NAMES: frozenset[str] = frozenset(
 _EXCLUDED_CONTAINER_TEST_SUBSTRINGS: tuple[str, ...] = (
     "sandbox_state_paths",
     "_e2e.py",
+    "_live.py",
 )
 
 
@@ -317,6 +320,12 @@ def _extract_imported_modules(file_path: Path) -> set[str]:
     return imported
 
 
+def _matches_stem_boundary(filename_lower: str, stem: str) -> bool:
+    return filename_lower == f"test_{stem}.py" or (
+        filename_lower.startswith(f"test_{stem}_") and filename_lower.endswith(".py")
+    )
+
+
 def _map_changed_sources_to_tests(
     source_dir: Path,
     source_root: Path,
@@ -344,10 +353,6 @@ def _map_changed_sources_to_tests(
 
     mapped: set[str] = set()
     for test_rel in _iter_safe_tests_under_dir(source_dir, source_root, ("tests",)):
-        filename_lower = PurePosixPath(test_rel).name.casefold()
-        if stems and any(stem in filename_lower for stem in stems):
-            mapped.add(test_rel)
-            continue
         if target_modules:
             imported = _extract_imported_modules(source_dir / test_rel)
             if any(
@@ -356,6 +361,12 @@ def _map_changed_sources_to_tests(
                 for target_mod in target_modules
             ):
                 mapped.add(test_rel)
+                continue
+        filename_lower = PurePosixPath(test_rel).name.casefold()
+        if stems and any(
+            _matches_stem_boundary(filename_lower, stem) for stem in stems
+        ):
+            mapped.add(test_rel)
     return mapped
 
 
@@ -844,11 +855,13 @@ class AgentExecutionService:
                 if instructions_block
                 else CODE_PROMPT_HEADER
             )
+            retry_base_prompt = prompt_prefix + "\n" + json.dumps(context)
             prompt = prompt_prefix + brief_note + "\n" + json.dumps(context)
             retry_round = 0
             max_retries = self._max_test_retries
             current_prompt = prompt
             previous_fingerprint: str | None = None
+            previous_failed_nodes: frozenset[str] = frozenset()
 
             last_diff_chars: int | None = None
             last_files_changed_count: int | None = None
@@ -1044,6 +1057,11 @@ class AgentExecutionService:
                         raise
                     previous_fingerprint = fingerprint
                     failed_test_paths = extract_failed_test_paths(exc, summary=summary)
+                    current_failed_nodes = extract_failed_test_nodes(summary)
+                    repeated_failing_tests = tuple(
+                        sorted(previous_failed_nodes.intersection(current_failed_nodes))
+                    )
+                    previous_failed_nodes = frozenset(current_failed_nodes)
                     retry_round += 1
                     engine.require_leadership()
                     check_deadline()
@@ -1056,14 +1074,17 @@ class AgentExecutionService:
                         duration_ms=duration_ms,
                         runtime=request.spec.runtime,
                     )
+                    bundle_chars = 0
                     current_prompt = build_test_retry_prompt(
-                        base_prompt=prompt,
+                        base_prompt=retry_base_prompt,
                         retry_round=retry_round,
                         max_retries=max_retries,
                         returncode=returncode,
                         test_targets=test_targets,
                         write_paths=write_paths,
                         failure_summary=summary,
+                        previous_edited_files=changed_paths,
+                        repeated_failing_tests=repeated_failing_tests,
                     )
                     continue
 

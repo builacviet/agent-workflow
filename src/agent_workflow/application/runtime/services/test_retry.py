@@ -11,6 +11,8 @@ from hashlib import sha256
 
 from agent_workflow.application.exceptions import RuntimeExecutionError
 from agent_workflow.application.runtime.isolated_test import (
+    _is_noisy_frame,
+    _is_warning_line,
     is_valid_test_target_relpath,
 )
 from agent_workflow.observability.redaction import redact_secrets
@@ -56,6 +58,52 @@ def is_retryable_test_failure(exc: BaseException) -> bool:
 _SHORT_SUMMARY_HEADER_RE = re.compile(r"(?im)^=+\s*short test summary info\s*=+\s*$")
 _PYTEST_SECTION_BANNER_RE = re.compile(r"^=+.+=+\s*$")
 _FAILED_SUMMARY_LINE_RE = re.compile(r"^(?:FAILED|ERROR)\s+\S+")
+_FAILED_NODE_ID_RE = re.compile(r"^(?:FAILED|ERROR)\s+(?P<node>\S+)")
+
+
+def _strip_pytest_noise(text: str) -> str:
+    """Strip pytest warnings summaries and noisy /_pytest/ or /pluggy/ frames.
+
+    Reuses ``isolated_test`` filtering helpers while preserving ``AssertionError``
+    diffs, failing ``file:line`` locations, and ``short test summary info``.
+    """
+    filtered: list[str] = []
+    in_warnings_section = False
+    skip_next_code_line = False
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if "warnings summary" in stripped.lower() and stripped.startswith("="):
+            in_warnings_section = True
+            skip_next_code_line = False
+            continue
+        if in_warnings_section:
+            if stripped.startswith("=") and stripped.endswith("="):
+                in_warnings_section = False
+            else:
+                continue
+        if _FAILED_SUMMARY_LINE_RE.match(stripped):
+            skip_next_code_line = False
+            filtered.append(line)
+            continue
+        if _is_warning_line(line):
+            skip_next_code_line = False
+            continue
+        if _is_noisy_frame(line):
+            skip_next_code_line = True
+            continue
+        if skip_next_code_line:
+            skip_next_code_line = False
+            if (
+                line[:1] in (" ", "\t")
+                and stripped
+                and not stripped.startswith(("E ", "E\t", "=", "_"))
+                and stripped != "E"
+            ):
+                continue
+        filtered.append(line)
+
+    return "\n".join(filtered).strip()
 
 
 def _extract_short_summary_block(text: str) -> str:
@@ -102,9 +150,12 @@ def sanitize_test_failure_summary(
     redacted = _ANY_DSN_RE.sub("[REDACTED_DSN]", redacted)
     redacted = _PREFIXED_KV_SECRET_RE.sub(r"\g<key>\g<sep>[REDACTED]", redacted)
     redacted = _ORPHAN_PEM_END_RE.sub("[REDACTED_PEM]", redacted).strip()
-
     if not redacted:
         return f"Test runner exited with returncode {returncode}."
+    stripped_noise = _strip_pytest_noise(redacted)
+    if stripped_noise:
+        redacted = stripped_noise
+
     if max_chars <= 0 or len(redacted) <= max_chars:
         return redacted
 
@@ -165,6 +216,18 @@ def extract_failed_test_paths(
     return tuple(sorted(found))
 
 
+def extract_failed_test_nodes(summary: str) -> tuple[str, ...]:
+    """Extract sorted unique failing pytest node IDs from a failure summary."""
+    if not isinstance(summary, str) or not summary:
+        return ()
+    nodes: set[str] = set()
+    for line in summary.splitlines():
+        match = _FAILED_NODE_ID_RE.match(line.strip())
+        if match:
+            nodes.add(match.group("node"))
+    return tuple(sorted(nodes))
+
+
 def build_test_retry_prompt(
     *,
     base_prompt: str,
@@ -174,20 +237,35 @@ def build_test_retry_prompt(
     test_targets: Sequence[str],
     write_paths: Sequence[str],
     failure_summary: str,
+    previous_edited_files: Sequence[str] = (),
+    repeated_failing_tests: Sequence[str] = (),
 ) -> str:
-    """Build a Coder retry prompt with sanitized failure details and minimal-fix instructions."""
+    """Build a compact Coder retry prompt with sanitized failure details and prior-attempt context."""
     targets_text = ", ".join(test_targets) if test_targets else "<none>"
     write_paths_text = (
         ", ".join(str(p) for p in write_paths) if write_paths else "<none>"
     )
+    max_items = 20
+    edited_list = [str(p) for p in previous_edited_files]
+    edited_text = ", ".join(edited_list[:max_items]) if edited_list else "<none>"
+    if len(edited_list) > max_items:
+        edited_text += f" (+{len(edited_list) - max_items} more)"
+    repeated_list = [str(t) for t in repeated_failing_tests]
+    repeated_text = ", ".join(repeated_list[:max_items]) if repeated_list else "<none>"
+    if len(repeated_list) > max_items:
+        repeated_text += f" (+{len(repeated_list) - max_items} more)"
     return (
         f"{base_prompt}\n\n"
         f"[LOCAL TEST FAILURE - RETRY ROUND {retry_round}/{max_retries}]\n"
         f"The local pre-publish test run failed with exit code {returncode}.\n"
         f"Test targets: {targets_text}\n"
         f"Allowed write paths: {write_paths_text}\n\n"
+        "Previous attempt summary:\n"
+        f"- Edited files: {edited_text}\n"
+        f"- Repeated failing tests: {repeated_text}\n\n"
         "Instructions:\n"
         "- Fix minimally only the failing tests / root cause within allowed_write_paths.\n"
+        "- Do not repeat an edit that produced the same failure above.\n"
         "- Do not modify unrelated files, weaken assertions, or skip tests.\n"
         "- Keep all existing contracts and architecture boundaries intact.\n\n"
         "Sanitized failure summary:\n"

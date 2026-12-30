@@ -460,3 +460,50 @@ def test_main_rejects_untrusted_prefix_and_sanitizes_safe_diagnostic():
         == 1
     )
     assert err_empty.getvalue() == "agent runtime failed\n"
+
+
+def test_run_scoped_tests_uses_compact_pytest_flags_and_validates_targets(monkeypatch):
+    import io
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(cli, "run", lambda args: calls.append(args) or 0)
+
+    assert (
+        cli._run_scoped_tests(
+            stdin=io.StringIO('{"targets": ["tests/unit/test_alpha.py"]}'),
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    assert calls == [
+        [
+            "python",
+            "-m",
+            "pytest",
+            "-q",
+            "--tb=short",
+            "--disable-warnings",
+            "--maxfail=10",
+            "--",
+            "tests/unit/test_alpha.py",
+        ]
+    ]
+
+    err_buf = io.StringIO()
+    assert (
+        cli._run_scoped_tests(
+            stdin=io.StringIO('{"targets": ["tests/unit/--maxfail=1.py"]}'),
+            stderr=err_buf,
+        )
+        == 1
+    )
+    err_buf = io.StringIO()
+    assert (
+        cli._run_scoped_tests(
+            stdin=io.StringIO('{"targets": ["--maxfail=1"]}'),
+            stderr=err_buf,
+        )
+        == 1
+    )
+    assert err_buf.getvalue() == "invalid scoped test request\n"
+    assert len(calls) == 1

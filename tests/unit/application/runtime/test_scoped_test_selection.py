@@ -379,3 +379,70 @@ def test_fail_closed_when_no_test_targets_resolve(tmp_path: Path) -> None:
 
     assert test_payloads == []
     assert all(call.args[2] != "publish" for call in engine.run_stage.call_args_list)
+
+
+def test_excludes_live_postgres_tests_but_keeps_offline_migration_tests(
+    tmp_path: Path,
+) -> None:
+    pg_dir = tmp_path / "tests" / "integration" / "postgres"
+    pg_dir.mkdir(parents=True)
+    for name in (
+        "test_pg_migrations.py",
+        "test_dynamic_config_live.py",
+        "test_sqlalchemy_uow_live.py",
+    ):
+        (pg_dir / name).write_text(
+            "def test_ok():\n    assert True\n", encoding="utf-8"
+        )
+
+    targets = _select_scoped_test_targets(
+        tmp_path,
+        ["tests/integration/postgres"],
+        [],
+        ["tests/integration/postgres/test_dynamic_config_live.py"],
+        changed_paths=[
+            "tests/integration/postgres/test_pg_migrations.py",
+            "tests/integration/postgres/test_sqlalchemy_uow_live.py",
+        ],
+    )
+
+    assert targets == ("tests/integration/postgres/test_pg_migrations.py",)
+
+
+def test_stem_matching_uses_boundaries_with_ast_imports_primary(
+    tmp_path: Path,
+) -> None:
+    unit_dir = tmp_path / "tests" / "unit"
+    unit_dir.mkdir(parents=True)
+    (unit_dir / "test_mod.py").write_text(
+        "def test_exact():\n    assert True\n", encoding="utf-8"
+    )
+    (unit_dir / "test_mod_helpers.py").write_text(
+        "def test_prefix():\n    assert True\n", encoding="utf-8"
+    )
+    (unit_dir / "test_model.py").write_text(
+        "def test_broad_substring():\n    assert True\n", encoding="utf-8"
+    )
+    (unit_dir / "test_module.py").write_text(
+        "def test_other_substring():\n    assert True\n", encoding="utf-8"
+    )
+    (unit_dir / "test_other_mod.py").write_text(
+        "def test_suffix_substring():\n    assert True\n", encoding="utf-8"
+    )
+    (unit_dir / "test_consumer.py").write_text(
+        "from agent_workflow.pkg.mod import helper\n", encoding="utf-8"
+    )
+
+    targets = _select_scoped_test_targets(
+        tmp_path,
+        ["src/agent_workflow/pkg"],
+        [],
+        [],
+        changed_paths=["src/agent_workflow/pkg/mod.py"],
+    )
+
+    assert targets == (
+        "tests/unit/test_consumer.py",
+        "tests/unit/test_mod.py",
+        "tests/unit/test_mod_helpers.py",
+    )

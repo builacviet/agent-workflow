@@ -147,7 +147,19 @@ def _run_scoped_tests(
     except (ValueError, TypeError):
         errors.write("invalid scoped test request\n")
         return 1
-    return run(["python", "-m", "pytest", "-q", "--", *targets])
+    return run(
+        [
+            "python",
+            "-m",
+            "pytest",
+            "-q",
+            "--tb=short",
+            "--disable-warnings",
+            "--maxfail=10",
+            "--",
+            *targets,
+        ]
+    )
 
 
 def _run_code(

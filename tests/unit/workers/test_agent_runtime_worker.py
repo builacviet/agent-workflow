@@ -258,7 +258,17 @@ def test_scoped_test_cli_dispatch(monkeypatch):
     )
     assert cli.main() == 0
     assert calls == [
-        ["python", "-m", "pytest", "-q", "--", "tests/test_pilot_smoke.py"]
+        [
+            "python",
+            "-m",
+            "pytest",
+            "-q",
+            "--tb=short",
+            "--disable-warnings",
+            "--maxfail=10",
+            "--",
+            "tests/test_pilot_smoke.py",
+        ]
     ]
 
 
