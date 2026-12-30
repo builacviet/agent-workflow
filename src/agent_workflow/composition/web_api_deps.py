@@ -475,13 +475,15 @@ class TaskLogReader:
             raise BusinessRuleError("invalid task_id format")
         if self._loki_url:
             loki_entries = self._query_loki(task_id, limit=limit)
-            if loki_entries is not None:
+            if loki_entries:
                 return loki_entries
         return self._read_jsonl_fallback(task_id, limit=limit)
 
     def _query_loki(self, task_id: str, *, limit: int) -> list[LogEntry] | None:
         query = f'{{job=~"agent-workflow.*"}} | json | task_id="{task_id}"'
         url = f"{self._loki_url}/loki/api/v1/query_range"
+        now_ns = int(time() * 1_000_000_000)
+        start_ns = max(0, now_ns - 7 * 24 * 60 * 60 * 1_000_000_000)
         try:
             with httpx.Client(
                 timeout=self._timeout,
@@ -495,6 +497,8 @@ class TaskLogReader:
                         "query": query,
                         "limit": str(limit),
                         "direction": "BACKWARD",
+                        "start": str(start_ns),
+                        "end": str(now_ns),
                     },
                 )
             if response.status_code != 200:

@@ -906,6 +906,28 @@ def test_task_log_reader_loki_and_jsonl_fallback(tmp_path: Path) -> None:
         == "2026-12-23T05:00:00Z [WARNING] [ci] retry retrying"
     )
 
+    # Loki returns 200 with empty result -> sends start/end lookback and falls back to JSONL
+    captured_params: dict[str, str] = {}
+
+    def _empty_loki_handler(request: httpx.Request) -> httpx.Response:
+        captured_params.update(dict(request.url.params))
+        return httpx.Response(200, json={"status": "success", "data": {"result": []}})
+
+    empty_reader = TaskLogReader(
+        loki_url="http://loki:3100",
+        controller_log_path=log_file,
+        transport=httpx.MockTransport(_empty_loki_handler),
+    )
+    fallback_entries = empty_reader.read_task_logs("TASK-1")
+    assert "start" in captured_params
+    assert "end" in captured_params
+    assert int(captured_params["end"]) > int(captured_params["start"])
+    assert len(fallback_entries) == 1
+    assert (
+        format_log_line(fallback_entries[0])
+        == "2026-12-23T04:00:00Z [INFO] [code] started ok"
+    )
+
 
 def test_web_api_authorize_and_allow_protected_paths_without_scope_digest(
     tmp_path: Path,
