@@ -108,6 +108,8 @@ def _write_test_pass_receipt(
     test_summary: str,
 ) -> None:
     """Persist host-observed test success beside the preserved dispatch source."""
+    if not isinstance(stage, Path) or not stage.is_dir():
+        return
     receipt = stage / _TEST_PASS_RECEIPT
     if receipt.exists() or receipt.is_symlink():
         raise RuntimeContractError("dispatch test-pass receipt already exists")
