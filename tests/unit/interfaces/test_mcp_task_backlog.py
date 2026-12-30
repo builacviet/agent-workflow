@@ -1049,4 +1049,3 @@ def test_mcp_create_and_update_task_skip_pre_uow_agent_query(monkeypatch):
         )
     finally:
         auth_context_var.reset(ctx_reset)
-
