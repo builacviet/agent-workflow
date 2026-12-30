@@ -111,8 +111,8 @@ def _write_test_pass_receipt(
     if not isinstance(stage, Path) or not stage.is_dir():
         return
     receipt = stage / _TEST_PASS_RECEIPT
-    if receipt.exists() or receipt.is_symlink():
-        raise RuntimeContractError("dispatch test-pass receipt already exists")
+    if receipt.is_symlink():
+        raise RuntimeContractError("dispatch test-pass receipt must not be a symlink")
     temporary = stage / f"{_TEST_PASS_RECEIPT}.tmp"
     payload = json.dumps(
         {
