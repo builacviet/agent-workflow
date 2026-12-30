@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from agent_workflow.contracts.agent_runtime import (
+    RECEIPT_VERSION,
     ExecuteAgentRequest,
     ExecuteAgentResponse,
 )
@@ -20,6 +21,9 @@ from agent_workflow.contracts.exceptions import RuntimeExecutionError
 from agent_workflow.workers.agent_runtime.application.cli_usage_parser import (
     CliUsageMetrics,
     parse_cli_usage,
+)
+from agent_workflow.workers.agent_runtime.application.cli_usage_parser import (
+    receipt_telemetry as _receipt_telemetry,
 )
 from agent_workflow.workers.agent_runtime.application.executor_helpers import (
     PLUGIN_EFFORT_ENV,
@@ -241,12 +245,13 @@ class AgyCliExecutor:
                 error_type=type(exc).__name__,
             )
         return ExecuteAgentResponse(
-            request.version,
+            RECEIPT_VERSION,
             request.dispatch_id,
             request.input_sha,
             request.spec,
             self.declared_runtime_version,
             0,
+            _receipt_telemetry(self.last_usage),
         )
 
     def execute_review(self, request: ExecuteAgentRequest, bundle_path: Path) -> str:

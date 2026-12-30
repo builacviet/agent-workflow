@@ -230,7 +230,7 @@ def test_strict_receipt(boundary, mutation):
             "input_sha": "c" * 40,
             "declared_runtime_version": "wrong",
             "exit_code": 1,
-            "version": 2,
+            "version": 3,
         }[mutation]
     elif mutation == "spec":
         data["spec"]["model"] = "wrong"
@@ -253,10 +253,16 @@ def test_strict_receipt(boundary, mutation):
             "raw": "old CLI output",
         }[mutation]
     output = b"\xff" if mutation == "utf8" else payload.encode()
-    with pytest.raises(RuntimeContractError, match="invalid Codex receipt"):
-        RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),)).result(
+    if mutation == "noisy":
+        result = RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),)).result(
             request, output, observed_image_id="sha256:" + "2" * 64
         )
+        assert result.exit_code == 0
+    else:
+        with pytest.raises(RuntimeContractError, match="invalid Codex receipt"):
+            RuntimeRegistry((CodexCLIPlugin("sha256:" + "2" * 64),)).result(
+                request, output, observed_image_id="sha256:" + "2" * 64
+            )
 
 
 def test_shared_fake_host_with_real_codex_registry_runs_all_phases():

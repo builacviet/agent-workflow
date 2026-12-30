@@ -87,6 +87,7 @@ def test_gemini_executor_code_success_uses_api_key_and_skip_trust(
     req = _request()
     resp = GeminiCliExecutor().execute(req)
     assert resp.exit_code == 0
+    assert resp.version == 2
     assert resp.declared_runtime_version == GeminiCliExecutor.declared_runtime_version
     assert resp.dispatch_id == req.dispatch_id
     assert captured["cmd"] == [

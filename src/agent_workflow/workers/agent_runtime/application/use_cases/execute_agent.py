@@ -76,8 +76,7 @@ class ExecuteAgent:
                 raise ValueError("invalid response type")
             response.validate()
             if (
-                response.version != request.version
-                or response.dispatch_id != request.dispatch_id
+                response.dispatch_id != request.dispatch_id
                 or response.input_sha != request.input_sha
                 or response.spec != request.spec
             ):

@@ -94,6 +94,7 @@ def test_agy_executor_code_success_with_and_without_effort(
     req = _request(model="gemini-3-pro", effort="high")
     resp = AgyCliExecutor().execute(req)
     assert resp.exit_code == 0
+    assert resp.version == 2
     assert resp.declared_runtime_version == AgyCliExecutor.declared_runtime_version
     assert resp.dispatch_id == req.dispatch_id
     assert captured["cmd"] == [
