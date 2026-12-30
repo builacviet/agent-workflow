@@ -42,6 +42,7 @@ export function EditTaskModal({ task, onClose, onUpdated }: EditTaskModalProps) 
     })),
   );
   const [submitting, setSubmitting] = useState(false);
+  const [allowProtectedPaths, setAllowProtectedPaths] = useState(false);
   const [error, setError] = useState('');
 
   const handleAddPhaseRow = () => {
@@ -98,6 +99,7 @@ export function EditTaskModal({ task, onClose, onUpdated }: EditTaskModalProps) 
         acceptance_criteria: splitLines(acceptanceCriteria),
         priority: Number.parseInt(priority, 10) || 100,
         allowed_write_paths: splitLines(allowedWritePaths),
+        ...(allowProtectedPaths ? { allow_protected_paths: true } : {}),
         phase_assignments: phaseAssignments,
       });
       onUpdated(updated);
@@ -190,6 +192,14 @@ export function EditTaskModal({ task, onClose, onUpdated }: EditTaskModalProps) 
               onChange={(e) => setAllowedWritePaths(e.target.value)}
               className="mt-1 w-full rounded-md border border-[#E5E7EB] px-3 py-1.5 font-mono text-xs text-[#111827] focus:border-[#111827] focus:outline-none"
             />
+            <label className="mt-2 flex items-center gap-2 text-xs text-amber-800">
+              <input
+                type="checkbox"
+                checked={allowProtectedPaths}
+                onChange={(e) => setAllowProtectedPaths(e.target.checked)}
+              />
+              Allow protected paths (Owner HIGH approval)
+            </label>
           </div>
 
           <div>
