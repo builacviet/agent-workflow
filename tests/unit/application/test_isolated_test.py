@@ -14,6 +14,9 @@ from agent_workflow.application.runtime.isolated_test import (
     VerificationResult,
     compact_traceback,
     compute_error_fingerprint,
+    is_valid_test_node_id,
+    is_valid_test_target,
+    is_valid_test_target_relpath,
 )
 
 
@@ -198,3 +201,61 @@ def test_error_loop_breaker_triggers_on_consecutive_repeats_and_resets_on_change
         ErrorLoopBreaker(max_repeats=0)
     with pytest.raises(ValueError):
         breaker.record("   ")
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "tests/unit/test_alpha.py",
+        "tests/unit/sub/alpha_test.py",
+        "tests/unit/test_alpha.py::test_ok",
+        "tests/unit/test_alpha.py::TestSuite::test_ok",
+        "tests/unit/test_alpha.py::test_param[case1-2.0]",
+        "tests/unit/test_alpha.py::TestSuite::test_param[x=1,y=2]",
+        "tests/unit/test_alpha.py::test_param[a/b+c:d]",
+    ],
+)
+def test_is_valid_test_target_accepts_safe_files_and_node_ids(target: str) -> None:
+    assert is_valid_test_target(target) is True
+    if "::" in target:
+        assert is_valid_test_node_id(target) is True
+        assert is_valid_test_target_relpath(target) is False
+    else:
+        assert is_valid_test_target_relpath(target) is True
+        assert is_valid_test_node_id(target) is False
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "",
+        "src/agent_workflow/mod.py",
+        "src/test_mod.py::test_ok",
+        "-o",
+        "--maxfail=1",
+        "-tests/unit/test_alpha.py::test_ok",
+        "tests/../test_escape.py",
+        "tests/../test_escape.py::test_ok",
+        "tests/unit/helper.py::test_ok",
+        "tests/unit/test_alpha.py::",
+        "tests/unit/test_alpha.py::::test_ok",
+        "tests/unit/test_alpha.py::test_ok::",
+        "tests/unit/test_alpha.py::--maxfail=1",
+        "tests/unit/test_alpha.py::test_ok[]",
+        "tests/unit/test_alpha.py::test_ok[$(id)]",
+        "tests/unit/test_alpha.py::test_ok[../etc/passwd]",
+        "tests/unit/test_alpha.py::test_ok[a::b]",
+        "tests/unit/test_alpha.py::test_ok;rm -rf /",
+        "tests/unit/test_alpha.py::test_ok && true",
+        "tests/unit/test_alpha.py::test_ok|cat",
+        "tests/unit/test_alpha.py::test_ok`id`",
+        "tests/unit/test_alpha.py::test_ok\nfoo",
+        "tests/unit/test_alpha.py::test_ok\x00",
+        "tests\\unit\\test_alpha.py::test_ok",
+        "tests/unit/test_alpha.py::123bad",
+        "tests/unit/test_*.py::test_ok",
+    ],
+)
+def test_is_valid_test_target_rejects_unsafe_inputs(target: str) -> None:
+    assert is_valid_test_target(target) is False
+    assert is_valid_test_node_id(target) is False

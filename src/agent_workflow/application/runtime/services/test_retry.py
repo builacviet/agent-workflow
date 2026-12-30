@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
 from hashlib import sha256
 
 from agent_workflow.application.exceptions import RuntimeExecutionError
 from agent_workflow.application.runtime.isolated_test import (
     _is_noisy_frame,
     _is_warning_line,
+    is_valid_test_node_id,
     is_valid_test_target_relpath,
 )
 from agent_workflow.observability.redaction import redact_secrets
@@ -226,6 +228,60 @@ def extract_failed_test_nodes(summary: str) -> tuple[str, ...]:
         if match:
             nodes.add(match.group("node"))
     return tuple(sorted(nodes))
+
+
+def extract_failed_test_node_ids(
+    exc: BaseException | None = None,
+    *,
+    summary: str | None = None,
+) -> tuple[str, ...]:
+    """Extract validated failing pytest node IDs, falling back to failing file paths.
+
+    Parses ``FAILED`` / ``ERROR`` summary lines via :func:`extract_failed_test_nodes`,
+    filters strictly through :func:`is_valid_test_node_id`, and falls back safely to
+    failing file paths when no valid node IDs can be parsed.
+    """
+    candidates: list[str] = []
+    if isinstance(summary, str) and summary:
+        candidates.append(summary)
+    if exc is not None:
+        for attr in ("container_output_excerpt", "container_stderr_tail"):
+            val = getattr(exc, attr, None)
+            if isinstance(val, str) and val:
+                candidates.append(val)
+        exc_text = str(exc)
+        if exc_text:
+            candidates.append(exc_text)
+
+    validated_nodes: set[str] = set()
+    for text in candidates:
+        cleaned = _CONTROL_CHARS_KEEP_NEWLINES_RE.sub("", text)
+        for node in extract_failed_test_nodes(cleaned):
+            if is_valid_test_node_id(node):
+                validated_nodes.add(node)
+    if validated_nodes:
+        return tuple(sorted(validated_nodes))
+
+    if exc is not None:
+        return extract_failed_test_paths(exc, summary=summary)
+    if isinstance(summary, str) and summary:
+        cleaned = _CONTROL_CHARS_KEEP_NEWLINES_RE.sub("", summary)
+        found_paths: set[str] = set()
+        for pattern in (_FAILED_NODE_RE, _TRACEBACK_TEST_RE):
+            for match in pattern.finditer(cleaned):
+                rel_path = match.group("path").strip()
+                if is_valid_test_target_relpath(rel_path):
+                    found_paths.add(rel_path)
+        return tuple(sorted(found_paths))
+    return ()
+
+
+def is_repeated_failing_node_set(
+    previous_nodes: AbstractSet[str],
+    current_nodes: AbstractSet[str],
+) -> bool:
+    """Return True when the exact same non-empty failing node set repeats."""
+    return bool(previous_nodes) and previous_nodes == current_nodes
 
 
 def build_test_retry_prompt(

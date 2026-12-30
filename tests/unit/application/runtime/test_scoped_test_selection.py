@@ -324,18 +324,22 @@ def test_execute_phases_narrows_broad_tests_and_retry_targets(tmp_path: Path) ->
             "tests/unit/test_mapped_pass.py",
         ),
         on_code=_on_code,
-        test_outcomes=[failure, b"ok"],
+        test_outcomes=[failure, b"ok", b"ok"],
     )
 
     assert service.execute(CLAIM, ASSIGNMENT, lambda: None).head_sha == HEAD_SHA
-    assert len(test_payloads) == 2
+    assert len(test_payloads) == 3
     assert test_payloads[0]["targets"] == [
         "tests/unit/test_mapped_fail.py",
         "tests/unit/test_mapped_pass.py",
         "tests/unit/test_mod.py",
     ]
     assert test_payloads[1]["targets"] == [
+        "tests/unit/test_mapped_fail.py::test_fail",
+    ]
+    assert test_payloads[2]["targets"] == [
         "tests/unit/test_mapped_fail.py",
+        "tests/unit/test_mapped_pass.py",
         "tests/unit/test_mod.py",
     ]
 
