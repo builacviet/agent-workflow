@@ -39,6 +39,7 @@ from agent_workflow.application.runtime.dtos import (
     RuntimeSpec,
 )
 from agent_workflow.application.runtime.isolated_test import (
+    is_valid_test_target,
     is_valid_test_target_relpath,
 )
 from agent_workflow.application.runtime.phase_telemetry import (
@@ -68,8 +69,10 @@ from agent_workflow.application.runtime.prompts import (
 from agent_workflow.application.runtime.services.test_retry import (
     MAX_LOCAL_TEST_RETRIES,
     build_test_retry_prompt,
+    extract_failed_test_node_ids,
     extract_failed_test_nodes,
     extract_failed_test_paths,
+    is_repeated_failing_node_set,
     is_retryable_test_failure,
     sanitize_test_failure_summary,
     test_failure_fingerprint,
@@ -206,11 +209,12 @@ _EXCLUDED_CONTAINER_TEST_SUBSTRINGS: tuple[str, ...] = (
 
 
 def _is_excluded_container_test(path: str) -> bool:
-    name = path.rsplit("/", 1)[-1]
+    file_path = path.split("::", 1)[0]
+    name = file_path.rsplit("/", 1)[-1]
     return (
-        path.startswith(_EXCLUDED_CONTAINER_TEST_PREFIXES)
+        file_path.startswith(_EXCLUDED_CONTAINER_TEST_PREFIXES)
         or name in _EXCLUDED_CONTAINER_TEST_NAMES
-        or any(sub in path for sub in _EXCLUDED_CONTAINER_TEST_SUBSTRINGS)
+        or any(sub in file_path for sub in _EXCLUDED_CONTAINER_TEST_SUBSTRINGS)
     )
 
 
@@ -417,6 +421,33 @@ def _compute_changed_paths(
             if initial_snapshot.get(rel_path) != content
         )
     )
+
+
+def _filter_fast_retry_targets(
+    raw_targets: Sequence[str],
+    source_dir: Path | None,
+    source_root: Path | None,
+) -> tuple[str, ...]:
+    targets: set[str] = set()
+    for raw in raw_targets:
+        if not is_valid_test_target(raw):
+            continue
+        file_path = raw.split("::", 1)[0]
+        if source_dir is not None and source_root is not None:
+            if not _is_safe_regular_file(source_dir, source_root, file_path):
+                continue
+        if not _is_excluded_container_test(raw):
+            targets.add(raw)
+    return tuple(sorted(targets)[:_MAX_SCOPED_TEST_TARGETS])
+
+
+def _merge_scoped_test_targets(
+    existing: Sequence[str],
+    refreshed: Sequence[str],
+) -> tuple[str, ...]:
+    merged: set[str] = set(existing)
+    merged.update(refreshed)
+    return tuple(sorted(merged)[:_MAX_SCOPED_TEST_TARGETS])
 
 
 def _select_scoped_test_targets(
@@ -867,7 +898,8 @@ class AgentExecutionService:
             last_files_changed_count: int | None = None
             bundle_chars = len(brief_note) if brief_note else 0
             initial_snapshot: dict[str, bytes] | None = None
-            failed_test_paths: tuple[str, ...] = ()
+            fast_retry_targets: tuple[str, ...] = ()
+            full_scoped_targets: tuple[str, ...] = ()
 
             while True:
                 phase_name = "code"
@@ -983,112 +1015,185 @@ class AgentExecutionService:
                         ),
                     )
                     raise exc
-                test_targets = _select_scoped_test_targets(
+                full_targets = _select_scoped_test_targets(
                     source,
                     write_paths,
                     context.get("context_paths") or (),
                     mapped_test_paths,
                     changed_paths=changed_paths,
-                    failed_test_paths=failed_test_paths,
                 )
-                if not test_targets:
+                if not full_targets:
                     raise RuntimeContractError(
                         "no scoped test targets resolved for dispatch"
                     )
-                test_payload = json.dumps(
-                    {"targets": list(test_targets)}, ensure_ascii=True
+                full_scoped_targets = _merge_scoped_test_targets(
+                    full_scoped_targets, full_targets
                 )
+
+                test_phases: list[tuple[str, tuple[str, ...]]] = []
+                if fast_retry_targets:
+                    test_phases.append(("fast_retry", fast_retry_targets))
+                test_phases.append(("full_confirm", full_scoped_targets))
+
+                retry_needed = False
+                test_targets: tuple[str, ...] = full_scoped_targets
                 test_started = time.monotonic()
-                try:
-                    with (
-                        _track_phase_telemetry(
-                            claim=claim,
-                            phase="test",
-                            round_num=review_round,
-                            request=request,
-                            diff_chars=last_diff_chars,
-                            files_changed_count=last_files_changed_count,
-                        ),
-                        _phase(engine, dispatch_id),
-                    ):
-                        engine.run_stage(claim, source, "test", test_payload)
-                except Exception as exc:
-                    if not is_retryable_test_failure(exc):
-                        raise
-                    returncode = int(getattr(exc, "container_returncode"))
-                    duration_ms = _resolve_duration_ms(exc, test_started)
-                    summary = sanitize_test_failure_summary(exc, returncode=returncode)
-                    fingerprint = test_failure_fingerprint(returncode, summary)
-                    if (
-                        previous_fingerprint is not None
-                        and fingerprint == previous_fingerprint
-                    ):
+                for test_mode, phase_targets in test_phases:
+                    test_targets = phase_targets
+                    test_payload = json.dumps(
+                        {"targets": list(test_targets)}, ensure_ascii=True
+                    )
+                    test_started = time.monotonic()
+                    try:
+                        with (
+                            _track_phase_telemetry(
+                                claim=claim,
+                                phase="test",
+                                round_num=review_round,
+                                request=request,
+                                diff_chars=last_diff_chars,
+                                files_changed_count=last_files_changed_count,
+                            ),
+                            _phase(engine, dispatch_id),
+                        ):
+                            engine.run_stage(claim, source, "test", test_payload)
+                    except Exception as exc:
+                        if not is_retryable_test_failure(exc):
+                            raise
+                        returncode = int(getattr(exc, "container_returncode"))
+                        duration_ms = _resolve_duration_ms(exc, test_started)
+                        summary = sanitize_test_failure_summary(
+                            exc, returncode=returncode
+                        )
+                        fingerprint = test_failure_fingerprint(returncode, summary)
+                        current_failed_nodes = extract_failed_test_nodes(summary)
+                        current_failed_node_set = frozenset(current_failed_nodes)
+                        if (
+                            previous_fingerprint is not None
+                            and fingerprint == previous_fingerprint
+                        ):
+                            self._log_test_retry_event(
+                                level=logging.ERROR,
+                                event="local_test_retry_same_error",
+                                claim=claim,
+                                retry_round=retry_round,
+                                returncode=returncode,
+                                duration_ms=duration_ms,
+                                runtime=request.spec.runtime,
+                            )
+                            raise
+                        if is_repeated_failing_node_set(
+                            previous_failed_nodes, current_failed_node_set
+                        ):
+                            self._log_test_retry_event(
+                                level=logging.ERROR,
+                                event="local_test_retry_same_nodes",
+                                claim=claim,
+                                retry_round=retry_round,
+                                returncode=returncode,
+                                duration_ms=duration_ms,
+                                runtime=request.spec.runtime,
+                            )
+                            raise
+                        if retry_round >= max_retries:
+                            self._log_test_retry_event(
+                                level=logging.ERROR,
+                                event="local_test_retry_exhausted",
+                                claim=claim,
+                                retry_round=retry_round,
+                                returncode=returncode,
+                                duration_ms=duration_ms,
+                                runtime=request.spec.runtime,
+                            )
+                            setattr(exc, "local_test_retry_exhausted", True)
+                            setattr(
+                                exc,
+                                "local_test_failure_summary",
+                                sanitize_test_failure_summary(
+                                    exc, returncode=returncode
+                                ),
+                            )
+                            setattr(
+                                exc,
+                                "error_code",
+                                WorkflowErrorCode.LOCAL_TEST_RETRY_EXHAUSTED.value,
+                            )
+                            raise
+                        previous_fingerprint = fingerprint
+                        failed_test_paths = extract_failed_test_paths(
+                            exc, summary=summary
+                        )
+                        raw_fast_targets = extract_failed_test_node_ids(
+                            exc, summary=summary
+                        )
+                        source_dir = (
+                            source
+                            if isinstance(source, Path) and source.is_dir()
+                            else None
+                        )
+                        source_root = (
+                            source_dir.resolve() if source_dir is not None else None
+                        )
+                        fast_retry_targets = _filter_fast_retry_targets(
+                            raw_fast_targets or failed_test_paths,
+                            source_dir,
+                            source_root,
+                        )
+                        repeated_failing_tests = tuple(
+                            sorted(
+                                previous_failed_nodes.intersection(
+                                    current_failed_node_set
+                                )
+                            )
+                        )
+                        previous_failed_nodes = current_failed_node_set
+                        retry_round += 1
+                        engine.require_leadership()
+                        check_deadline()
                         self._log_test_retry_event(
-                            level=logging.ERROR,
-                            event="local_test_retry_same_error",
+                            level=logging.WARNING,
+                            event="local_test_retry",
                             claim=claim,
                             retry_round=retry_round,
                             returncode=returncode,
                             duration_ms=duration_ms,
                             runtime=request.spec.runtime,
                         )
-                        raise
-                    if retry_round >= max_retries:
+                        bundle_chars = 0
+                        current_prompt = build_test_retry_prompt(
+                            base_prompt=retry_base_prompt,
+                            retry_round=retry_round,
+                            max_retries=max_retries,
+                            returncode=returncode,
+                            test_targets=test_targets,
+                            write_paths=write_paths,
+                            failure_summary=summary,
+                            previous_edited_files=changed_paths,
+                            repeated_failing_tests=repeated_failing_tests,
+                        )
+                        retry_needed = True
+                        break
+
+                    workspace.check_source_digest(source, tested_digest)
+                    if test_mode == "fast_retry":
+                        engine.require_leadership()
+                        check_deadline()
                         self._log_test_retry_event(
-                            level=logging.ERROR,
-                            event="local_test_retry_exhausted",
+                            level=logging.INFO,
+                            event="local_test_fast_retry_passed",
                             claim=claim,
                             retry_round=retry_round,
-                            returncode=returncode,
-                            duration_ms=duration_ms,
+                            returncode=0,
+                            duration_ms=round(
+                                (time.monotonic() - test_started) * 1000, 1
+                            ),
                             runtime=request.spec.runtime,
                         )
-                        setattr(exc, "local_test_retry_exhausted", True)
-                        setattr(
-                            exc,
-                            "local_test_failure_summary",
-                            sanitize_test_failure_summary(exc, returncode=returncode),
-                        )
-                        setattr(
-                            exc,
-                            "error_code",
-                            WorkflowErrorCode.LOCAL_TEST_RETRY_EXHAUSTED.value,
-                        )
-                        raise
-                    previous_fingerprint = fingerprint
-                    failed_test_paths = extract_failed_test_paths(exc, summary=summary)
-                    current_failed_nodes = extract_failed_test_nodes(summary)
-                    repeated_failing_tests = tuple(
-                        sorted(previous_failed_nodes.intersection(current_failed_nodes))
-                    )
-                    previous_failed_nodes = frozenset(current_failed_nodes)
-                    retry_round += 1
-                    engine.require_leadership()
-                    check_deadline()
-                    self._log_test_retry_event(
-                        level=logging.WARNING,
-                        event="local_test_retry",
-                        claim=claim,
-                        retry_round=retry_round,
-                        returncode=returncode,
-                        duration_ms=duration_ms,
-                        runtime=request.spec.runtime,
-                    )
-                    bundle_chars = 0
-                    current_prompt = build_test_retry_prompt(
-                        base_prompt=retry_base_prompt,
-                        retry_round=retry_round,
-                        max_retries=max_retries,
-                        returncode=returncode,
-                        test_targets=test_targets,
-                        write_paths=write_paths,
-                        failure_summary=summary,
-                        previous_edited_files=changed_paths,
-                        repeated_failing_tests=repeated_failing_tests,
-                    )
+                        continue
+
+                if retry_needed:
                     continue
 
-                workspace.check_source_digest(source, tested_digest)
                 if retry_round > 0:
                     self._log_test_retry_event(
                         level=logging.INFO,

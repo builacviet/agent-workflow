@@ -6,6 +6,7 @@ Dependencies: Standard library and explicit worker Composition/Presentation entr
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -113,6 +114,43 @@ def run(args: list[str], *, phase: str = "test") -> int:
         return 124
 
 
+_SAFE_NODE_SEGMENT_RE = re.compile(
+    r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[A-Za-z0-9_.,:+\-=/]+\])?$"
+)
+
+
+def _is_valid_test_target_relpath(path: str) -> bool:
+    parts = path.split("/")
+    name = parts[-1]
+    return (
+        len(parts) >= 2
+        and parts[0] == "tests"
+        and not any(part in {"", ".", ".."} for part in parts)
+        and name.endswith(".py")
+        and (name.startswith("test_") or name.endswith("_test.py"))
+        and not any(c in path for c in "\\:*?[")
+        and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in path)
+        and not path.startswith("-")
+    )
+
+
+def _is_valid_test_target(target: object) -> bool:
+    """Return True for safe relative pytest file paths or node IDs under tests/."""
+    if not isinstance(target, str) or not target or target.startswith("-"):
+        return False
+    if "\\" in target or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in target):
+        return False
+    if "::" not in target:
+        return _is_valid_test_target_relpath(target)
+    parts = target.split("::")
+    if len(parts) < 2 or not _is_valid_test_target_relpath(parts[0]):
+        return False
+    return all(
+        segment and ".." not in segment and _SAFE_NODE_SEGMENT_RE.match(segment)
+        for segment in parts[1:]
+    )
+
+
 def _run_scoped_tests(
     *, stdin: TextIO | None = None, stderr: TextIO | None = None
 ) -> int:
@@ -129,20 +167,7 @@ def _run_scoped_tests(
         if not isinstance(targets, list) or not 1 <= len(targets) <= 50:
             raise ValueError
         for target in targets:
-            if not isinstance(target, str):
-                raise ValueError
-            parts = target.split("/")
-            name = parts[-1]
-            if (
-                len(parts) < 2
-                or parts[0] != "tests"
-                or any(part in {"", ".", ".."} for part in parts)
-                or not name.endswith(".py")
-                or not (name.startswith("test_") or name.endswith("_test.py"))
-                or any(c in target for c in "\\:*?[")
-                or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in target)
-                or target.startswith("-")
-            ):
+            if not _is_valid_test_target(target):
                 raise ValueError
     except (ValueError, TypeError):
         errors.write("invalid scoped test request\n")

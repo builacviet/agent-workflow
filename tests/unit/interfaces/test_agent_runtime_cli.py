@@ -507,3 +507,58 @@ def test_run_scoped_tests_uses_compact_pytest_flags_and_validates_targets(monkey
     )
     assert err_buf.getvalue() == "invalid scoped test request\n"
     assert len(calls) == 1
+
+
+def test_run_scoped_tests_accepts_safe_node_ids_and_rejects_unsafe_node_ids(
+    monkeypatch,
+):
+    import io
+    import json
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(cli, "run", lambda args: calls.append(args) or 0)
+
+    valid_targets = [
+        "tests/unit/test_alpha.py::test_ok",
+        "tests/unit/test_alpha.py::TestCls::test_case[a-1]",
+    ]
+    assert (
+        cli._run_scoped_tests(
+            stdin=io.StringIO(json.dumps({"targets": valid_targets})),
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    assert calls == [
+        [
+            "python",
+            "-m",
+            "pytest",
+            "-q",
+            "--tb=short",
+            "--disable-warnings",
+            "--maxfail=10",
+            "--",
+            *valid_targets,
+        ]
+    ]
+
+    for bad_target in (
+        "tests/unit/test_alpha.py::test_bad;id",
+        "tests/unit/test_alpha.py::test_bad[$(whoami)]",
+        "tests/unit/test_alpha.py::test_bad[../secret]",
+        "tests/unit/test_alpha.py::",
+        "tests/unit/test_alpha.py::--co",
+        "tests/../test_alpha.py::test_ok",
+        "tests/unit/helper.py::test_ok",
+    ):
+        err_buf = io.StringIO()
+        assert (
+            cli._run_scoped_tests(
+                stdin=io.StringIO(json.dumps({"targets": [bad_target]})),
+                stderr=err_buf,
+            )
+            == 1
+        )
+        assert err_buf.getvalue() == "invalid scoped test request\n"
+    assert len(calls) == 1

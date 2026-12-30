@@ -358,6 +358,11 @@ class ErrorLoopBreaker:
         return self._repeat_count >= self._max_repeats
 
 
+_SAFE_NODE_SEGMENT_RE = re.compile(
+    r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[A-Za-z0-9_.,:+\-=/]+\])?$"
+)
+
+
 def is_valid_test_target_relpath(path: str) -> bool:
     """Return True if path is a safe relative pytest target under tests/."""
     if not isinstance(path, str):
@@ -374,3 +379,36 @@ def is_valid_test_target_relpath(path: str) -> bool:
         and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in path)
         and not path.startswith("-")
     )
+
+
+def is_valid_test_node_id(node_id: str) -> bool:
+    """Return True if node_id is a safe pytest node ID under tests/.
+
+    Accepts ``tests/.../test_*.py::test_name`` and
+    ``tests/.../test_*.py::ClassName::test_name`` (including safe parametrized
+    suffixes) while rejecting shell metacharacters, control chars, traversal,
+    leading dashes, invalid file prefixes, or empty node segments.
+    """
+    if not isinstance(node_id, str) or not node_id or node_id.startswith("-"):
+        return False
+    if "\\" in node_id or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in node_id):
+        return False
+    parts = node_id.split("::")
+    if len(parts) < 2:
+        return False
+    file_path = parts[0]
+    if not is_valid_test_target_relpath(file_path):
+        return False
+    for segment in parts[1:]:
+        if not segment or ".." in segment or not _SAFE_NODE_SEGMENT_RE.match(segment):
+            return False
+    return True
+
+
+def is_valid_test_target(target: str) -> bool:
+    """Return True if target is a safe relative pytest file path or node ID."""
+    if not isinstance(target, str):
+        return False
+    if "::" in target:
+        return is_valid_test_node_id(target)
+    return is_valid_test_target_relpath(target)

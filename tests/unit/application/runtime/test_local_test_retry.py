@@ -29,6 +29,8 @@ from agent_workflow.application.runtime.services.agent_execution import (
 )
 from agent_workflow.application.runtime.services.test_retry import (
     DEFAULT_MAX_FAILURE_SUMMARY_CHARS,
+    extract_failed_test_node_ids,
+    is_repeated_failing_node_set,
     sanitize_test_failure_summary,
 )
 from agent_workflow.application.runtime.services.test_retry import (
@@ -230,13 +232,13 @@ def test_fail_once_then_coder_fixes_and_passes_continues_to_publish(caplog):
         duration_ms=250.5,
     )
     service, stages_run, code_prompts, _dispatch, handoff, ci = _build_harness(
-        [failure, b"ok"]
+        [failure, b"ok", b"ok"]
     )
 
     result = service.execute(CLAIM, ASSIGNMENT, lambda: None)
 
     assert result.head_sha == HEAD_SHA
-    assert stages_run == ["prepare", "code", "test", "code", "test", "publish"]
+    assert stages_run == ["prepare", "code", "test", "code", "test", "test", "publish"]
     assert len(code_prompts) == 2
     retry_prompt = code_prompts[1]
     assert "[LOCAL TEST FAILURE - RETRY ROUND 1/4]" in retry_prompt
@@ -541,6 +543,7 @@ def test_compact_retry_prompt_omits_brief_note_and_tracks_previous_attempt(
             ),
         ),
         b"ok",
+        b"ok",
     ]
     digest_counter = {"n": 0}
 
@@ -658,3 +661,309 @@ def test_compact_retry_prompt_omits_brief_note_and_tracks_previous_attempt(
     assert "Edited files: src/agent_workflow/mod.py" in retry_2
     assert "Repeated failing tests: tests/unit/test_mod.py::test_a" in retry_2
     assert "tests/unit/test_mod.py::test_c" not in retry_2.split("Instructions:")[0]
+
+
+def test_extract_failed_test_node_ids_validates_and_falls_back_to_paths():
+    summary = (
+        "FAILED tests/unit/test_a.py::test_one - AssertionError\n"
+        "ERROR tests/unit/test_a.py::TestCls::test_two[p1-2.0]\n"
+        "FAILED tests/../test_escape.py::test_bad\n"
+        "FAILED tests/unit/test_b.py::test_bad;rm\n"
+    )
+    assert extract_failed_test_node_ids(summary=summary) == (
+        "tests/unit/test_a.py::TestCls::test_two[p1-2.0]",
+        "tests/unit/test_a.py::test_one",
+    )
+
+    # Collection error with file path only falls back safely to file path.
+    exc_file_only = _make_test_failure(
+        excerpt="ERROR tests/unit/test_collect.py\ntests/unit/test_collect.py:5: SyntaxError"
+    )
+    assert extract_failed_test_node_ids(exc_file_only) == (
+        "tests/unit/test_collect.py",
+    )
+
+    # Unsafe node ID falls back safely to the validated file path only.
+    exc_unsafe_node = _make_test_failure(
+        excerpt="FAILED tests/unit/test_bad.py::test_x;rm -rf /\n"
+    )
+    assert extract_failed_test_node_ids(exc_unsafe_node) == ("tests/unit/test_bad.py",)
+
+    assert is_repeated_failing_node_set(frozenset(), frozenset()) is False
+    assert (
+        is_repeated_failing_node_set(
+            frozenset({"tests/unit/test_a.py::test_one"}),
+            frozenset({"tests/unit/test_a.py::test_one"}),
+        )
+        is True
+    )
+    assert (
+        is_repeated_failing_node_set(
+            frozenset({"tests/unit/test_a.py::test_one"}),
+            frozenset({"tests/unit/test_a.py::test_two"}),
+        )
+        is False
+    )
+
+
+def _build_two_stage_harness(
+    tmp_path: Path,
+    test_outcomes: list[object],
+    *,
+    max_test_retries: int = 4,
+):
+    import json as _json
+
+    source = tmp_path / "source"
+    (source / "src" / "agent_workflow").mkdir(parents=True, exist_ok=True)
+    (source / "tests" / "unit" / "application" / "runtime").mkdir(
+        parents=True, exist_ok=True
+    )
+    (source / "src" / "agent_workflow" / "mod.py").write_text(
+        "VAL = 1\n", encoding="utf-8"
+    )
+    (source / "tests" / "unit" / "application" / "runtime" / "test_one.py").write_text(
+        "def test_a(): pass\ndef test_b(): pass\n", encoding="utf-8"
+    )
+    (source / "tests" / "unit" / "application" / "runtime" / "test_two.py").write_text(
+        "def test_c(): pass\n", encoding="utf-8"
+    )
+    stage = tmp_path / "stage"
+    stage.mkdir(exist_ok=True)
+
+    stages_run: list[str] = []
+    test_payloads: list[list[str]] = []
+    code_prompts: list[str] = []
+    outcomes = list(test_outcomes)
+    digest_counter = {"n": 0}
+
+    engine = Mock(spec=IRuntimeEngine)
+    engine.require_leadership.return_value = None
+    engine.validate_image.return_value = None
+    engine.assert_engine.return_value = None
+    engine.stop.return_value = None
+    engine.release_engine.return_value = None
+
+    @contextmanager
+    def _bind_engine(_dispatch_id: str):
+        yield
+
+    engine.bind_engine.side_effect = _bind_engine
+
+    def _run_code(claim, src, plan, request, prompt, approved_image_id):
+        stages_run.append("code")
+        code_prompts.append(prompt)
+        (src / "src" / "agent_workflow" / "mod.py").write_text(
+            f"VAL = {len(code_prompts) + 1}\n", encoding="utf-8"
+        )
+        return b"{}", "sha256:" + "d" * 64
+
+    engine.run_code.side_effect = _run_code
+
+    def _run_stage(claim, stage_or_source, mode, payload=""):
+        stages_run.append(mode)
+        if mode == "test":
+            test_payloads.append(_json.loads(payload)["targets"])
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+        return b"{}"
+
+    engine.run_stage.side_effect = _run_stage
+
+    workspace = Mock()
+    workspace.prepare_stage.return_value = (
+        stage,
+        {
+            "write_paths": list(CONTEXT["allowed_write_paths"]),
+            "handoff_path": CONTEXT["handoff_path"],
+        },
+    )
+    workspace.source.return_value = source
+
+    def _source_digest(_source):
+        digest_counter["n"] += 1
+        return f"digest-{digest_counter['n']}"
+
+    workspace.source_digest.side_effect = _source_digest
+    workspace.check_source_digest.return_value = None
+    workspace.validated_result.return_value = SimpleNamespace(
+        head_sha=HEAD_SHA,
+        pr_url="https://github.com/builacviet/agent-workflow/pull/42",
+    )
+
+    compiler = Mock()
+    compiler.compile_and_stage.return_value = (
+        stage / "brief.json",
+        SimpleNamespace(
+            context_files=("src/agent_workflow/mod.py",),
+            mapped_test_paths=(
+                "tests/unit/application/runtime/test_one.py",
+                "tests/unit/application/runtime/test_two.py",
+            ),
+            truncated=False,
+        ),
+    )
+
+    handoff_cm = Mock()
+    handoff_cm.__enter__ = Mock(return_value=Mock())
+    handoff_cm.__exit__ = Mock(return_value=False)
+
+    service = AgentExecutionService(
+        adapter_factory=lambda _guard: SimpleNamespace(
+            engine=engine, workspace=workspace
+        ),
+        runtime_spec=lambda: RuntimeSpec(
+            runtime="codex", provider="openai", model="gpt-5", effort="medium"
+        ),
+        registry=Mock(
+            plan=Mock(return_value=RuntimePlan(command=("codex",), env=())),
+            approved_image_id=Mock(return_value="sha256:" + "d" * 64),
+            result=Mock(
+                return_value=SimpleNamespace(
+                    declared_runtime_version="1.0.0",
+                    observed_image_id="sha256:" + "d" * 64,
+                    telemetry="{}",
+                )
+            ),
+        ),
+        assignment_payload=lambda _details: dict(CONTEXT),
+        dispatch=Mock(),
+        handoff_provider=lambda: handoff_cm,
+        require_ci_tracking=False,
+        context_compiler=compiler,
+        max_test_retries=max_test_retries,
+    )
+    return service, stages_run, test_payloads, code_prompts
+
+
+def test_two_stage_fast_retry_then_mandatory_full_confirm_pass(tmp_path: Path, caplog):
+    caplog.set_level(logging.INFO)
+    fail_node = _make_test_failure(
+        returncode=1,
+        excerpt="FAILED tests/unit/application/runtime/test_one.py::test_a - AssertionError: boom",
+    )
+    service, stages_run, test_payloads, _code_prompts = _build_two_stage_harness(
+        tmp_path, [fail_node, b"ok", b"ok"]
+    )
+
+    result = service.execute(CLAIM, ASSIGNMENT, lambda: None)
+
+    assert result.head_sha == HEAD_SHA
+    assert stages_run == ["prepare", "code", "test", "code", "test", "test", "publish"]
+    full_targets = [
+        "tests/unit/application/runtime/test_one.py",
+        "tests/unit/application/runtime/test_two.py",
+    ]
+    assert test_payloads == [
+        full_targets,
+        ["tests/unit/application/runtime/test_one.py::test_a"],
+        full_targets,
+    ]
+    assert any(
+        getattr(rec, "event", None) == "local_test_fast_retry_passed"
+        for rec in caplog.records
+    )
+    assert any(
+        getattr(rec, "event", None) == "local_test_retry_passed"
+        for rec in caplog.records
+    )
+
+
+def test_confirm_pass_failure_reenters_retry_loop_and_respects_max_retries(
+    tmp_path: Path,
+):
+    fail_initial = _make_test_failure(
+        returncode=1,
+        excerpt="FAILED tests/unit/application/runtime/test_one.py::test_a - AssertionError: a",
+    )
+    fail_confirm = _make_test_failure(
+        returncode=1,
+        excerpt="FAILED tests/unit/application/runtime/test_two.py::test_c - AssertionError: c",
+    )
+    # Initial full fails on test_a -> fast retry test_a passes -> confirm reveals test_c
+    # -> fast retry test_c passes -> final full confirm passes -> publish
+    service, stages_run, test_payloads, code_prompts = _build_two_stage_harness(
+        tmp_path,
+        [fail_initial, b"ok", fail_confirm, b"ok", b"ok"],
+        max_test_retries=2,
+    )
+
+    result = service.execute(CLAIM, ASSIGNMENT, lambda: None)
+
+    assert result.head_sha == HEAD_SHA
+    assert len(code_prompts) == 3
+    assert stages_run == [
+        "prepare",
+        "code",
+        "test",  # initial full -> fail test_a
+        "code",
+        "test",  # fast retry test_a -> pass
+        "test",  # confirm full -> fail test_c
+        "code",
+        "test",  # fast retry test_c -> pass
+        "test",  # confirm full -> pass
+        "publish",
+    ]
+    full_targets = [
+        "tests/unit/application/runtime/test_one.py",
+        "tests/unit/application/runtime/test_two.py",
+    ]
+    assert test_payloads == [
+        full_targets,
+        ["tests/unit/application/runtime/test_one.py::test_a"],
+        full_targets,
+        ["tests/unit/application/runtime/test_two.py::test_c"],
+        full_targets,
+    ]
+
+
+def test_confirm_pass_failure_exhausts_max_retries_without_publish(tmp_path: Path):
+    fail_initial = _make_test_failure(
+        returncode=1,
+        excerpt="FAILED tests/unit/application/runtime/test_one.py::test_a - AssertionError: a",
+    )
+    fail_confirm = _make_test_failure(
+        returncode=1,
+        excerpt="FAILED tests/unit/application/runtime/test_two.py::test_c - AssertionError: c",
+    )
+    service, stages_run, _test_payloads, _code_prompts = _build_two_stage_harness(
+        tmp_path,
+        [fail_initial, b"ok", fail_confirm],
+        max_test_retries=1,
+    )
+
+    with pytest.raises(RuntimeExecutionError) as exc_info:
+        service.execute(CLAIM, ASSIGNMENT, lambda: None)
+
+    assert getattr(exc_info.value, "local_test_retry_exhausted", False) is True
+    assert "publish" not in stages_run
+
+
+def test_repeated_failing_node_set_stops_early_even_with_different_error_message(
+    tmp_path: Path, caplog
+):
+    caplog.set_level(logging.INFO)
+    err1 = _make_test_failure(
+        returncode=1,
+        excerpt="FAILED tests/unit/application/runtime/test_one.py::test_a - AssertionError: got 1",
+    )
+    err2 = _make_test_failure(
+        returncode=1,
+        excerpt="FAILED tests/unit/application/runtime/test_one.py::test_a - AssertionError: got 2",
+    )
+    service, stages_run, test_payloads, code_prompts = _build_two_stage_harness(
+        tmp_path, [err1, err2], max_test_retries=4
+    )
+
+    with pytest.raises(RuntimeExecutionError):
+        service.execute(CLAIM, ASSIGNMENT, lambda: None)
+
+    assert stages_run == ["prepare", "code", "test", "code", "test"]
+    assert len(code_prompts) == 2
+    assert test_payloads[1] == ["tests/unit/application/runtime/test_one.py::test_a"]
+    assert any(
+        getattr(rec, "event", None) == "local_test_retry_same_nodes"
+        for rec in caplog.records
+    )
