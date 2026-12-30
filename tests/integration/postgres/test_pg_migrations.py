@@ -60,6 +60,7 @@ def test_postgres_baseline_tables_and_version():
             "publication_intents",
             "agents",
             "role_routing",
+            "routing_matrix",
         }
         assert set(inspector.get_table_names(schema="public")) == expected | {
             "alembic_version"
