@@ -52,7 +52,9 @@ function getRecommendedAction(
 ): RecommendedAction {
   switch (code) {
     case 'PUBLISH_TRANSIENT_FAILED':
-      return { kind: 'resume', mode: 'retry_publish', label: 'Retry Publish' };
+      return hasPriorHead
+        ? { kind: 'resume', mode: 'retry_publish', label: 'Retry Publish' }
+        : { kind: 'reopen', label: 'Reopen Task' };
     case 'REVIEW_ROUNDS_EXHAUSTED':
       return {
         kind: 'resume',
@@ -508,6 +510,7 @@ export function TaskDetailView({
                   )}
 
                 {canReopen &&
+                  hasPriorHead &&
                   !showSmartResume &&
                   recommendedAction?.kind !== 'resume' && (
                     <button
@@ -560,7 +563,7 @@ export function TaskDetailView({
                 </button>
               </form>
             )}
-            {(canReopen || canOpenExtraReview) && showSmartResume && (
+            {hasPriorHead && (canReopen || canOpenExtraReview) && showSmartResume && (
               <form onSubmit={handleSmartResume} className="mt-3 grid gap-2 border-t border-red-200 pt-3 sm:grid-cols-2">
                 <label className="text-xs text-[#374151]">Resume mode
                   <select value={resumeMode} onChange={(e) => setResumeMode(e.target.value as typeof resumeMode)} className="mt-1 w-full rounded border border-gray-300 bg-white p-2">
