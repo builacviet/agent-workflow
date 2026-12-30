@@ -473,6 +473,7 @@ export function TaskDetailView({
                     ? Boolean(onNavigateAgents)
                     : recommendedAction.kind === 'resume'
                       ? canReopen ||
+                        recommendedAction.mode === 'retry_publish' ||
                         recommendedAction.mode === 'extra_review_round'
                       : canReopen) && (
                     <button

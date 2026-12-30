@@ -6,6 +6,8 @@ Dependencies: Runtime operation ports, typed assignments, handoff and dispatch b
 import ast
 import json
 import logging
+import os
+import re
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -55,6 +57,7 @@ from agent_workflow.application.runtime.ports import (
     IDispatchEvidence,
     IRuntimeEngine,
     IRuntimeRegistry,
+    IRuntimeWorkspace,
     RuntimeAdapterFactory,
     RuntimeAdapters,
 )
@@ -92,6 +95,92 @@ logger = logging.getLogger(__name__)
 _CURRENT_ASSIGNMENT_DETAILS: ContextVar[CoderAssignmentOutput | None] = ContextVar(
     "_CURRENT_ASSIGNMENT_DETAILS", default=None
 )
+
+_TEST_PASS_RECEIPT = ".host-test-pass.json"
+
+
+def _write_test_pass_receipt(
+    stage: Path,
+    *,
+    task_id: str,
+    input_sha: str,
+    tested_digest: str,
+    test_summary: str,
+) -> None:
+    """Persist host-observed test success beside the preserved dispatch source."""
+    receipt = stage / _TEST_PASS_RECEIPT
+    if receipt.exists() or receipt.is_symlink():
+        raise RuntimeContractError("dispatch test-pass receipt already exists")
+    temporary = stage / f"{_TEST_PASS_RECEIPT}.tmp"
+    payload = json.dumps(
+        {
+            "task_id": task_id,
+            "input_sha": input_sha,
+            "tested_digest": tested_digest,
+            "test_summary": test_summary,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, receipt)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _find_pre_push_retry_stage(
+    stage: Path,
+    *,
+    task_id: str,
+    input_sha: str,
+    workspace: IRuntimeWorkspace,
+) -> tuple[Path, str]:
+    """Find the unique prior dispatch with host test evidence and intact source."""
+    candidates: list[tuple[Path, str]] = []
+    root = stage.parent
+    try:
+        entries = tuple(root.iterdir())
+    except OSError:
+        entries = ()
+    for candidate in entries:
+        if (
+            candidate == stage
+            or not re.fullmatch(r"[0-9a-f]{32}", candidate.name)
+            or candidate.is_symlink()
+            or not candidate.is_dir()
+        ):
+            continue
+        receipt = candidate / _TEST_PASS_RECEIPT
+        if receipt.is_symlink() or not receipt.is_file():
+            continue
+        try:
+            evidence = json.loads(receipt.read_text(encoding="utf-8"))
+            source = workspace.source(candidate)
+            digest = workspace.source_digest(source)
+        except (OSError, ValueError, RuntimeContractError):
+            continue
+        if (
+            isinstance(evidence, dict)
+            and evidence.get("task_id") == task_id
+            and evidence.get("input_sha") == input_sha
+            and isinstance(evidence.get("tested_digest"), str)
+            and evidence["tested_digest"] == digest
+            and isinstance(evidence.get("test_summary"), str)
+            and evidence["test_summary"].strip()
+        ):
+            candidates.append((candidate, evidence["test_summary"]))
+    if len(candidates) != 1:
+        raise RuntimeContractError(
+            "pre-push publish retry unavailable: preserved source with verified "
+            "test-pass evidence is missing or ambiguous; reopen the task to rerun code and tests"
+        )
+    return candidates[0]
 
 
 _is_valid_test_target_relpath = is_valid_test_target_relpath
@@ -642,6 +731,17 @@ class AgentExecutionService:
             review_round = details.context.review_round if details is not None else 1
             engine.require_leadership()
             stage, envelope = workspace.prepare_stage(claim, context)
+            if (
+                claim.resume_mode == "retry_publish"
+                and context.get("current_head_sha") is None
+            ):
+                stage, test_summary = _find_pre_push_retry_stage(
+                    stage,
+                    task_id=claim.task_id,
+                    input_sha=claim.input_sha,
+                    workspace=workspace,
+                )
+                envelope["test_summary"] = test_summary
             prepare_input = json.dumps(envelope)
             if claim.resume_mode == "retry_publish":
                 phase_name = "publish"
@@ -654,12 +754,15 @@ class AgentExecutionService:
                     with _phase(engine, dispatch_id):
                         engine.run_stage(claim, stage, "publish", prepare_input)
                 result = workspace.validated_result(stage, claim, context)
-                self._dispatch.record_publish_retry_evidence(
-                    dispatch_id,
-                    claim.task_id,
-                    claim.input_sha,
-                    result.head_sha,
-                )
+                # This evidence operation requires a prior published HEAD; the
+                # pre-push path instead relies on its host test-pass receipt.
+                if context.get("current_head_sha") is not None:
+                    self._dispatch.record_publish_retry_evidence(
+                        dispatch_id,
+                        claim.task_id,
+                        claim.input_sha,
+                        result.head_sha,
+                    )
                 return result.head_sha
             with _track_phase_telemetry(
                 claim=claim,
@@ -979,6 +1082,13 @@ class AgentExecutionService:
                 "exit 0 in credential-free network-disabled test container"
             )
             envelope["test_summary"] = test_summary
+            _write_test_pass_receipt(
+                stage,
+                task_id=claim.task_id,
+                input_sha=claim.input_sha,
+                tested_digest=tested_digest,
+                test_summary=test_summary,
+            )
             phase_name = "publish"
             publish_input = json.dumps(envelope)
             with _track_phase_telemetry(

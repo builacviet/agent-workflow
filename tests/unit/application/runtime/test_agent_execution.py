@@ -132,20 +132,116 @@ def test_invalid_execution_input_precedes_port_effects(dependencies, changes):
 
 
 def test_retry_publish_runs_publish_stage_without_coder_or_test(dependencies):
+    import json
+    import tempfile
     from pathlib import Path
     from types import SimpleNamespace
 
     claim = replace(CLAIM, resume_mode="retry_publish")
     workspace = dependencies["adapter_factory"].return_value.workspace
-    workspace.prepare_stage.return_value = (Path("/stage"), {"context": CONTEXT})
+    with tempfile.TemporaryDirectory() as temp_dir:
+        root = Path(temp_dir)
+        old_stage = root / ("c" * 32)
+        source = old_stage / "source"
+        source.mkdir(parents=True)
+        (source / "changed.py").write_text("passed tests", encoding="utf-8")
+        digest = "d" * 64
+        (old_stage / ".host-test-pass.json").write_text(
+            json.dumps(
+                {
+                    "task_id": claim.task_id,
+                    "input_sha": claim.input_sha,
+                    "tested_digest": digest,
+                    "test_summary": "scoped pytest: exit 0",
+                }
+            ),
+            encoding="utf-8",
+        )
+        workspace.prepare_stage.return_value = (
+            root / claim.dispatch_id,
+            {
+                "input_sha": claim.input_sha,
+                "context": {"current_head_sha": None},
+            },
+        )
+        workspace.source.side_effect = lambda stage: stage / "source"
+        workspace.source_digest.return_value = digest
+        dependencies["assignment_payload"].return_value = CONTEXT | {
+            "current_head_sha": None
+        }
+        workspace.validated_result.return_value = SimpleNamespace(head_sha="c" * 40)
+        service = AgentExecutionService(**dependencies, require_ci_tracking=False)
+
+        result = service.execute(claim, ASSIGNMENT, Mock())
+
+        assert result.head_sha == "c" * 40
+        calls = dependencies[
+            "adapter_factory"
+        ].return_value.engine.run_stage.call_args_list
+        assert [call.args[2] for call in calls] == ["publish"]
+        assert calls[0].args[1] == old_stage
+        assert json.loads(calls[0].args[3])["context"]["current_head_sha"] is None
+        assert json.loads(calls[0].args[3])["input_sha"] == claim.input_sha
+        assert json.loads(calls[0].args[3])["test_summary"] == "scoped pytest: exit 0"
+        dependencies["adapter_factory"].return_value.engine.run_code.assert_not_called()
+        dependencies["registry"].result.assert_not_called()
+        dependencies["dispatch"].record_publish_retry_evidence.assert_not_called()
+
+
+def test_pre_push_retry_publish_fails_closed_without_preserved_tested_source(
+    dependencies,
+):
+    from pathlib import Path
+
+    claim = replace(CLAIM, resume_mode="retry_publish")
+    workspace = dependencies["adapter_factory"].return_value.workspace
+    workspace.prepare_stage.return_value = (
+        Path("/tmp/work/dispatch/") / claim.dispatch_id,
+        {},
+    )
+    service = AgentExecutionService(**dependencies, require_ci_tracking=False)
+
+    with pytest.raises(
+        RuntimeContractError, match="preserved source with verified test-pass"
+    ):
+        service.execute(claim, ASSIGNMENT, Mock())
+
+    dependencies["adapter_factory"].return_value.engine.run_stage.assert_not_called()
+    dependencies["adapter_factory"].return_value.engine.run_code.assert_not_called()
+
+
+def test_post_push_retry_publish_keeps_existing_stage_behavior(dependencies):
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    task = replace(TASK, current_head_sha="c" * 40)
+    details = replace(DETAILS, context=replace(DETAILS.context, task=task))
+    assignment = ASSIGNMENT | {
+        "current_head_sha": task.current_head_sha,
+        "details": details,
+    }
+    claim = replace(CLAIM, resume_mode="retry_publish")
+    workspace = dependencies["adapter_factory"].return_value.workspace
+    dependencies["assignment_payload"].return_value = CONTEXT | {
+        "current_head_sha": "c" * 40
+    }
+    stage = Path("/stage")
+    workspace.prepare_stage.return_value = (
+        stage,
+        {"context": {"current_head_sha": task.current_head_sha}},
+    )
     workspace.validated_result.return_value = SimpleNamespace(head_sha="c" * 40)
     service = AgentExecutionService(**dependencies, require_ci_tracking=False)
 
-    result = service.execute(claim, ASSIGNMENT, Mock())
+    result = service.execute(claim, assignment, Mock())
 
     assert result.head_sha == "c" * 40
     calls = dependencies["adapter_factory"].return_value.engine.run_stage.call_args_list
     assert [call.args[2] for call in calls] == ["publish"]
+    assert calls[0].args[1] == stage
+    assert "current_head_sha" in calls[0].args[3]
+    assert json.loads(calls[0].args[3])["context"]["current_head_sha"] == "c" * 40
     dependencies["adapter_factory"].return_value.engine.run_code.assert_not_called()
     dependencies["registry"].result.assert_not_called()
     dependencies["dispatch"].record_publish_retry_evidence.assert_called_once_with(
