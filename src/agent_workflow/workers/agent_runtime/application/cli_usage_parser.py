@@ -337,3 +337,15 @@ def encode_telemetry_line(metrics: CliUsageMetrics) -> str | None:
     return _TELEMETRY_PREFIX + json.dumps(
         payload, separators=(",", ":"), sort_keys=True
     )
+
+
+def receipt_telemetry(metrics: CliUsageMetrics) -> dict[str, int] | None:
+    """Map best-effort CLI metrics to the compact receipt v2 shape."""
+    values: dict[str, int] = {}
+    if metrics.total_tokens is not None:
+        values["tokens"] = metrics.total_tokens
+    if metrics.turns_count is not None:
+        values["turns"] = metrics.turns_count
+    if metrics.tool_calls_count is not None:
+        values["tool_calls"] = metrics.tool_calls_count
+    return values or None

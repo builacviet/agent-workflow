@@ -62,6 +62,15 @@ def _log_container_failed(
     )
 
 
+def _emit_usage_telemetry(executor: object, errors: TextIO) -> None:
+    usage = getattr(executor, "last_usage", None)
+    if isinstance(usage, CliUsageMetrics):
+        telemetry_line = encode_telemetry_line(usage)
+        if telemetry_line is not None:
+            errors.write(telemetry_line + "\n")
+            errors.flush()
+
+
 def run(args: list[str], *, phase: str = "test") -> int:
     started = time.monotonic()
     try:
@@ -141,15 +150,6 @@ def _run_scoped_tests(
     return run(["python", "-m", "pytest", "-q", "--", *targets])
 
 
-def _emit_usage_telemetry(executor: object, errors: TextIO) -> None:
-    usage = getattr(executor, "last_usage", None)
-    if isinstance(usage, CliUsageMetrics):
-        telemetry_line = encode_telemetry_line(usage)
-        if telemetry_line is not None:
-            errors.write(telemetry_line + "\n")
-            errors.flush()
-
-
 def _run_code(
     *,
     runtime_name: str | None = None,
@@ -183,7 +183,6 @@ def _run_code(
     if exit_code == 0:
         after = _snapshot_python_files(workspace)
         _format_modified_python_files(workspace, before, after)
-        _emit_usage_telemetry(executor, errors)
     return exit_code
 
 

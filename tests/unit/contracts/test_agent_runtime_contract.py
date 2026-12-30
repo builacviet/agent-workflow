@@ -167,6 +167,8 @@ def test_response_roundtrip_and_shape():
     data = json.loads(encode_response(response))
     assert ExecuteAgentResponse.from_mapping(data) == response
     for key in list(data):
+        if key == "telemetry":
+            continue
         bad = dict(data)
         del bad[key]
         with pytest.raises(ValueError):
@@ -181,3 +183,28 @@ def test_response_roundtrip_and_shape():
             replace(response, declared_runtime_version=bad)
     with pytest.raises(RuntimeContractError):
         encode_response(replace(response, exit_code=1))
+
+
+def test_v2_response_embeds_structured_telemetry_and_v1_mapping_remains_valid():
+    req = request()
+    receipt = ExecuteAgentResponse(
+        2,
+        req.dispatch_id,
+        req.input_sha,
+        req.spec,
+        "1.0",
+        0,
+        {"tokens": 42, "turns": 3, "tool_calls": 7},
+    )
+    encoded = json.loads(encode_response(receipt))
+    assert encoded["version"] == 2
+    assert encoded["telemetry"] == {"tokens": 42, "turns": 3, "tool_calls": 7}
+    assert ExecuteAgentResponse.from_mapping(encoded) == receipt
+
+    legacy = dict(encoded, version=1)
+    legacy.pop("telemetry")
+    assert ExecuteAgentResponse.from_mapping(legacy).version == 1
+
+    for telemetry in ({"tokens": -1}, {"unknown": 1}, {"turns": True}, []):
+        with pytest.raises(ValueError):
+            replace(receipt, telemetry=telemetry)

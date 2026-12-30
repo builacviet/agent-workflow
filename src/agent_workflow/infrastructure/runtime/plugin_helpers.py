@@ -3,6 +3,7 @@ Responsibility: Shared runtime plugin helpers for model normalization, plan valu
 Dependencies: Application runtime DTOs, exceptions, and shared wire codec.
 """
 
+import json
 from collections.abc import Iterable
 
 from agent_workflow.application.exceptions import (
@@ -101,7 +102,19 @@ def validate_worker_receipt(
             raise ValueError(f"invalid receipt size ({len(output)}>{max_bytes})")
         decoded = output.decode("utf-8")
         stripped = _strip_telemetry_lines(decoded)
-        receipt = decode_response(stripped)
+        receipt_line = next(
+            (line.strip() for line in reversed(stripped.splitlines()) if line.strip()),
+            None,
+        )
+        if receipt_line is None:
+            raise ValueError("receipt JSON line missing")
+        try:
+            parsed_receipt = json.loads(receipt_line)
+        except (ValueError, TypeError):
+            raise ValueError("last output line is not a receipt") from None
+        if not isinstance(parsed_receipt, dict):
+            raise ValueError("last output line is not a receipt")
+        receipt = decode_response(receipt_line)
         expected_spec = AgentSpec(
             request.spec.runtime,
             request.spec.provider,

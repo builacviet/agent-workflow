@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, fields
 from typing import Self
 
 WIRE_VERSION = 1
+RECEIPT_VERSION = 2
 ALLOWED_AGENT_ROLES = frozenset(("dev", "reviewer"))
 
 
@@ -60,7 +61,7 @@ def _identity(
 ) -> None:
     if not (
         type(version) is int
-        and version == WIRE_VERSION
+        and version in (WIRE_VERSION, RECEIPT_VERSION)
         and isinstance(dispatch_id, str)
         and re.fullmatch(r"[a-f0-9]{32}", dispatch_id)
         and isinstance(input_sha, str)
@@ -85,6 +86,8 @@ class ExecuteAgentRequest:
         self.validate()
 
     def validate(self) -> None:
+        if type(self.version) is not int or self.version != WIRE_VERSION:
+            raise ValueError("invalid agent request")
         _identity(self.version, self.dispatch_id, self.input_sha, self.spec)
         if not (
             isinstance(self.role, str)
@@ -118,18 +121,37 @@ class ExecuteAgentResponse:
     spec: AgentSpec
     declared_runtime_version: str
     exit_code: int
+    telemetry: dict[str, int] | None = None
 
     def __post_init__(self) -> None:
         self.validate()
 
     def validate(self) -> None:
+        if type(self.version) is not int or self.version not in (
+            WIRE_VERSION,
+            RECEIPT_VERSION,
+        ):
+            raise ValueError("invalid agent response")
         _identity(self.version, self.dispatch_id, self.input_sha, self.spec)
         if not _text(self.declared_runtime_version) or type(self.exit_code) is not int:
+            raise ValueError("invalid agent response")
+        if self.telemetry is not None and (
+            type(self.telemetry) is not dict
+            or set(self.telemetry) - {"tokens", "turns", "tool_calls"}
+            or any(
+                type(value) is not int or value < 0 for value in self.telemetry.values()
+            )
+        ):
             raise ValueError("invalid agent response")
 
     @classmethod
     def from_mapping(cls, value: object) -> Self:
-        data = _object(value, cls)
+        if type(value) is not dict:
+            raise ValueError("invalid agent wire object")
+        expected = {field.name for field in fields(cls)}
+        if set(value) not in (expected, expected - {"telemetry"}):
+            raise ValueError("invalid agent wire object")
+        data = value
         return cls(**{**data, "spec": AgentSpec.from_mapping(data["spec"])})
 
 

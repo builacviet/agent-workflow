@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from agent_workflow.application.exceptions import RuntimeContractError
 from agent_workflow.application.runtime.dtos import RuntimeRequest, RuntimeSpec
-from agent_workflow.contracts.agent_runtime import MAX_RESPONSE_CHARS
+from agent_workflow.contracts.agent_runtime import (
+    MAX_RESPONSE_CHARS,
+    AgentSpec,
+    ExecuteAgentResponse,
+    encode_response,
+)
 from agent_workflow.infrastructure.runtime.failure_diagnostics import (
     sanitize_stderr_tail,
 )
@@ -29,6 +36,58 @@ def test_validate_worker_receipt_empty_bytes_includes_byte_counts() -> None:
     message = str(exc_info.value)
     assert "invalid Codex receipt" in message
     assert "raw_bytes=0 stripped_chars=0" in message
+
+
+def test_validate_worker_receipt_accepts_v2_after_stdout_noise():
+    receipt = ExecuteAgentResponse(
+        2,
+        "0" * 32,
+        "a" * 40,
+        AgentSpec("codex", "openai", "gpt-6-luna", "high"),
+        "0.161.0",
+        0,
+        {"tokens": 12, "turns": 2, "tool_calls": 4},
+    )
+    raw = b"tool output with {not json}\n\n" + encode_response(receipt).encode() + b"\n"
+    result = validate_worker_receipt(_request(), raw, "0.161.0", "Codex")
+    assert result.declared_runtime_version == "0.161.0"
+
+
+def test_validate_worker_receipt_accepts_legacy_v1_json_line():
+    raw = (
+        b'{"version":1,"dispatch_id":"'
+        + b"0" * 32
+        + b'","input_sha":"'
+        + b"a" * 40
+        + b'","spec":{"runtime":"codex","provider":"openai",'
+        + b'"model":"gpt-6-luna","effort":"high"},'
+        + b'"declared_runtime_version":"0.161.0","exit_code":0}\n'
+    )
+    result = validate_worker_receipt(_request(), raw, "0.161.0", "Codex")
+    assert result.declared_runtime_version == "0.161.0"
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("dispatch_id", "1" * 32),
+        ("input_sha", "b" * 40),
+        ("spec", AgentSpec("codex", "openai", "different-model", "high")),
+    ],
+)
+def test_validate_worker_receipt_rejects_v2_provenance_mismatch(field, value):
+    receipt = ExecuteAgentResponse(
+        2,
+        "0" * 32,
+        "a" * 40,
+        AgentSpec("codex", "openai", "gpt-6-luna", "high"),
+        "0.161.0",
+        0,
+        {"tokens": 12},
+    )
+    raw = encode_response(replace(receipt, **{field: value})).encode()
+    with pytest.raises(RuntimeContractError, match="receipt differs from admission"):
+        validate_worker_receipt(_request(), raw, "0.161.0", "Codex")
 
 
 def test_validate_worker_receipt_telemetry_only_attaches_excerpt() -> None:

@@ -55,6 +55,7 @@ def test_fixed_flags_workspace_auth_and_bounded_output(execution):
     app = create_codex_execute_agent()
     process.assert_not_called()
     result = app.execute(request)
+    assert result.version == 2
     assert result.declared_runtime_version == "0.161.0"
     assert result.spec == request.spec
     args, kwargs = process.call_args

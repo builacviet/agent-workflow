@@ -538,12 +538,13 @@ def test_worker_cli_code_emits_telemetry_without_breaking_wire_output(
 
         def execute(self, request: ExecuteAgentRequest) -> ExecuteAgentResponse:
             return ExecuteAgentResponse(
-                version=WIRE_VERSION,
+                version=2,
                 dispatch_id=request.dispatch_id,
                 input_sha=request.input_sha,
                 spec=request.spec,
                 declared_runtime_version="1.5.28",
                 exit_code=0,
+                telemetry={"tokens": 405, "turns": 3, "tool_calls": 7},
             )
 
     monkeypatch.setattr(
@@ -566,7 +567,7 @@ def test_worker_cli_code_emits_telemetry_without_breaking_wire_output(
     assert exit_code == 0
     decoded = decode_response(stdout.getvalue().strip())
     assert decoded.dispatch_id == req.dispatch_id
-    assert stderr.getvalue().startswith("WFC_TELEMETRY:")
+    assert stderr.getvalue() == ""
     combined = (stdout.getvalue() + stderr.getvalue()).encode("utf-8")
     runtime_req = RuntimeRequest(
         dispatch_id=req.dispatch_id,
@@ -577,6 +578,7 @@ def test_worker_cli_code_emits_telemetry_without_breaking_wire_output(
     )
     result = validate_worker_receipt(runtime_req, combined, "1.5.28", "Agy")
     assert result.exit_code == 0
+    assert decoded.telemetry == {"tokens": 405, "turns": 3, "tool_calls": 7}
 
     with pytest.raises(RuntimeContractError):
         validate_worker_receipt(

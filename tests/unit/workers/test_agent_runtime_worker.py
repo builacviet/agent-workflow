@@ -71,7 +71,7 @@ def test_di_factory_constructs_without_execution():
 @pytest.mark.parametrize(
     "field,bad",
     [
-        ("version", 2),
+        ("version", 3),
         ("version", True),
         ("dispatch_id", "c" * 32),
         ("input_sha", "c" * 40),
