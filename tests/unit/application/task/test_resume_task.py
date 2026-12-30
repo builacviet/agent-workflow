@@ -127,6 +127,17 @@ def test_retry_publish_requests_publish_only_dispatch_without_changing_descripti
     assert repo.saved["added_allowed_write_paths"] == ()
 
 
+def test_retry_publish_is_allowed_before_first_published_head():
+    repo = _Repository(current_head_sha=None)
+
+    result = ResumeTaskUseCase(_Uow(), repo).execute(
+        ResumeTaskInput("T-1", "retry_publish", "retry initial publication")
+    )
+
+    assert result.status is WorkflowStatus.READY
+    assert repo.saved["resume_mode"] == "retry_publish"
+
+
 def test_resume_rejects_protected_scope_without_owner_confirmation():
     uow = _Uow()
     repo = _Repository()
