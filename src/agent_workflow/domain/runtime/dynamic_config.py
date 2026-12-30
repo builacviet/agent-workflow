@@ -19,7 +19,7 @@ _MAX_NAME_LENGTH = 100
 _MAX_TEXT_LENGTH = 200
 _MAX_ALLOWED_MODELS = 64
 
-_FAST_MODELS = ("gemini-4-hydrogen", "gemini-4-helium")
+_FAST_MODELS = ("gemini-4-hydrogen", "gemini-helium")
 _STANDARD_MODELS = ("gpt-6-luna", "gemini-4-hydrogen")
 _STRICT_MODELS = ("gemini-4-neon", "claude-opus-5-5", "gpt-6-luna")
 _EFFORT_SUFFIXES: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
