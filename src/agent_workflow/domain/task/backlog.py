@@ -67,6 +67,17 @@ def validate_repo_relative_path(path: str, field_name: str) -> str:
     normalized = path.rstrip("/")
     if not normalized or not normalized.strip():
         raise BusinessRuleError(f"{field_name} must be repository-relative")
+    if field_name == "allowed_write_paths":
+        # These entries act as directory prefixes downstream. Keep prefixes
+        # bounded and literal so a task cannot accidentally authorize a tree.
+        if any(token in normalized for token in ("*", "?", "[")):
+            raise BusinessRuleError(
+                "allowed_write_paths must use bounded literal paths"
+            )
+        if normalized == "." or ("/" not in normalized and "." not in normalized):
+            raise BusinessRuleError(
+                "allowed_write_paths must not authorize a repository root directory"
+            )
     return normalized
 
 

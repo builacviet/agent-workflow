@@ -25,6 +25,34 @@ def test_suggest_finds_reverse_import_and_test_patch_target(tmp_path: Path) -> N
     assert "tests/unit/test_budget.py" in result["suggested_context_paths"]["tests"]
 
 
+def test_suggest_separates_affected_wiring_candidates_from_context(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "src/agent_workflow/domain").mkdir(parents=True)
+    (tmp_path / "src/agent_workflow/composition").mkdir(parents=True)
+    (tmp_path / "src/agent_workflow/infrastructure/database/repositories").mkdir(
+        parents=True
+    )
+    (tmp_path / "src/agent_workflow/domain/core.py").write_text(
+        "VALUE = 1\n", encoding="utf-8"
+    )
+    (tmp_path / "src/agent_workflow/composition/core_deps.py").write_text(
+        "from agent_workflow.domain.core import VALUE\n", encoding="utf-8"
+    )
+    (
+        tmp_path / "src/agent_workflow/infrastructure/database/repositories/core.py"
+    ).write_text("from agent_workflow.domain.core import VALUE\n", encoding="utf-8")
+
+    result = MODULE.suggest(tmp_path, ["src/agent_workflow/domain/core.py"])
+
+    wiring = {item["path"] for item in result["suggested_wiring_paths"]}
+    assert wiring == {
+        "src/agent_workflow/composition/core_deps.py",
+        "src/agent_workflow/infrastructure/database/repositories/core.py",
+    }
+    assert not wiring.intersection(result["suggested_context_paths"]["source"])
+
+
 def test_suggest_marks_protected_direct_path_reference(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     (tmp_path / "tests").mkdir()

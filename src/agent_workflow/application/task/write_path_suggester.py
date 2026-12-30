@@ -193,19 +193,43 @@ def _suggest(
                 item["path"],
             )
         )
+    wiring_candidates = [
+        item
+        for item in groups["source"]
+        if (
+            (
+                item["path"].startswith("src/agent_workflow/composition/")
+                and item["path"].endswith("_deps.py")
+            )
+            or item["path"].endswith("/server.py")
+            or "/repositories/" in item["path"]
+        )
+    ]
+    wiring_paths = {item["path"] for item in wiring_candidates}
     source_limit = 20
-    groups["source"] = groups["source"][:source_limit]
+    groups["source"] = [
+        item for item in groups["source"] if item["path"] not in wiring_paths
+    ][:source_limit]
     source_paths = [item["path"] for item in groups["source"]]
     test_paths = [item["path"] for item in groups["tests"]]
     return {
         "targets": sorted(target_paths),
         "suggested_allowed_write_paths": primary,
         "suggested_context_paths": {"source": source_paths, "tests": test_paths},
+        # Keep wiring files distinct from read-only context so a task author
+        # can explicitly add the cross-layer files that an implementation may edit.
+        "suggested_wiring_paths": [
+            {"path": item["path"], "reasons": item["reasons"]}
+            for item in wiring_candidates
+        ],
         "references": groups,
         "protected_paths_touched": sorted(
             {
                 item["path"]
-                for item in primary + groups["source"] + groups["tests"]
+                for item in primary
+                + wiring_candidates
+                + groups["source"]
+                + groups["tests"]
                 if item["protected"]
             }
         ),

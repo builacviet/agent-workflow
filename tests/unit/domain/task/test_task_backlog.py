@@ -43,12 +43,29 @@ def test_repo_relative_paths_accept_valid_and_reject_traversal_or_absolute():
 
 def test_repo_relative_paths_strip_trailing_slashes_and_deduplicate():
     assert validate_repo_relative_paths(
-        ["src/agent_workflow/application/runtime/", "tests/", "tests"],
+        [
+            "src/agent_workflow/application/runtime/",
+            "tests/unit/",
+            "tests/unit",
+        ],
         "allowed_write_paths",
-    ) == ("src/agent_workflow/application/runtime", "tests")
+    ) == ("src/agent_workflow/application/runtime", "tests/unit")
 
     with pytest.raises(BusinessRuleError, match="repository-relative"):
         validate_repo_relative_paths(["/"], "allowed_write_paths")
+
+
+def test_allowed_write_paths_accept_bounded_prefixes_and_reject_broad_patterns():
+    assert validate_repo_relative_paths(
+        ["src/agent_workflow/interfaces/web_api/", "src/agent_workflow/composition"],
+        "allowed_write_paths",
+    ) == (
+        "src/agent_workflow/interfaces/web_api",
+        "src/agent_workflow/composition",
+    )
+    for broad in (".", "src", "*", "src/**", "src/agent_workflow/*"):
+        with pytest.raises(BusinessRuleError):
+            validate_repo_relative_paths([broad], "allowed_write_paths")
 
 
 def test_priority_rejects_bool_and_non_int():
