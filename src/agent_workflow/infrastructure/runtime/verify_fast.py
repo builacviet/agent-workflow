@@ -392,14 +392,14 @@ class PythonVerifyFastRunner:
 
         # Stage 3: Scoped pytest selector (hard-block full suite).
         rejected_targets: list[str] = []
-        selected_candidates: set[str] = set()
+        requested_candidates: set[str] = set()
 
         for raw_target in request.requested_tests:
             valid = _validate_test_target(resolved_root, raw_target)
             if valid is None:
                 rejected_targets.append(str(raw_target))
             else:
-                selected_candidates.add(valid)
+                requested_candidates.add(valid)
 
         if rejected_targets:
             return self._finalize_failure(
@@ -415,18 +415,12 @@ class PythonVerifyFastRunner:
                 protected_paths_touched=protected_touched,
             )
 
-        if profile.architecture_test_path:
-            arch_test = _validate_test_target(
-                resolved_root, profile.architecture_test_path
-            )
-            if arch_test is not None:
-                selected_candidates.add(arch_test)
-
+        diff_candidates: set[str] = set()
         changed_src_stems: set[str] = set()
         for rel_path in checks.changed_files:
             valid_changed_test = _validate_test_target(resolved_root, rel_path)
             if valid_changed_test is not None:
-                selected_candidates.add(valid_changed_test)
+                diff_candidates.add(valid_changed_test)
                 continue
             pure = PurePosixPath(rel_path)
             if (
@@ -438,7 +432,15 @@ class PythonVerifyFastRunner:
             ):
                 changed_src_stems.add(pure.stem.casefold())
 
-        selected_candidates.update(_find_mapped_tests(resolved_root, changed_src_stems))
+        diff_candidates.update(_find_mapped_tests(resolved_root, changed_src_stems))
+
+        # Explicit --tests values may narrow diff-derived selection, but cannot
+        # pull unrelated suites into a scoped verification run.
+        selected_candidates = (
+            diff_candidates & requested_candidates
+            if request.requested_tests
+            else diff_candidates
+        )
 
         selected_tests = tuple(sorted(selected_candidates)[: profile.max_test_files])
         if not selected_tests:

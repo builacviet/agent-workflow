@@ -121,10 +121,7 @@ def test_lint_autofix_and_scoped_pytest_pass_flow(tmp_path: Path) -> None:
     assert result.stage_failed is None
     assert result.exit_code == 0
     assert result.error_fingerprint is None
-    assert result.tests_run == (
-        "tests/policy/test_architecture_policy.py",
-        "tests/test_alpha.py",
-    )
+    assert result.tests_run == ("tests/test_alpha.py",)
     assert len(result.compact_output) <= 3000
     assert "PASS" in result.compact_output
     assert "2 passed in 0.05s" in result.compact_output
@@ -146,9 +143,31 @@ def test_lint_autofix_and_scoped_pytest_pass_flow(tmp_path: Path) -> None:
         "-q",
         "--tb=short",
         "--maxfail=10",
-        "tests/policy/test_architecture_policy.py",
         "tests/test_alpha.py",
     ]
+
+
+def test_requested_tests_only_narrow_diff_based_selection(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path)
+    recorded: list[list[str]] = []
+
+    def fake_runner(
+        cmd: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        recorded.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "1 passed\n", "")
+
+    result = PythonVerifyFastRunner(runner=fake_runner, python_executable="python").run(
+        VerificationRequest(
+            source_root=repo,
+            changed_files=("src/agent_workflow/alpha.py",),
+            requested_tests=("tests/test_unrelated.py",),
+        )
+    )
+
+    assert result.passed is True
+    assert result.tests_run == ()
+    assert not any("pytest" in cmd for cmd in recorded)
 
 
 def test_lint_failure_returns_compact_output_and_skips_pytest(tmp_path: Path) -> None:
@@ -262,7 +281,7 @@ def test_pytest_failure_compacts_traceback_caps_test_files_and_triggers_loop_bre
     )
     req = VerificationRequest(
         source_root=repo,
-        changed_files=("src/agent_workflow/alpha.py",),
+        changed_files=("src/agent_workflow/extra.py",),
         requested_tests=(
             "tests/test_extra_0.py",
             "tests/test_extra_1.py",

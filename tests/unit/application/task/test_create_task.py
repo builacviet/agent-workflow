@@ -190,12 +190,12 @@ def test_create_task_rejects_protected_paths_without_allow_protected_paths():
     repo = InMemoryBacklogRepo()
     create_uc = CreateTaskUseCase(uow, repo)
 
-    with pytest.raises(BusinessRuleError, match=r"docs/architecture\.md"):
+    with pytest.raises(BusinessRuleError, match=r"docs/roles"):
         create_uc.execute(
             _create_input(
                 allowed_write_paths=(
                     "src/agent_workflow/domain/states.py",
-                    "docs/architecture.md",
+                    "docs/roles/",
                 ),
                 allow_protected_paths=False,
             )
