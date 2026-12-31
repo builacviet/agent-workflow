@@ -418,7 +418,7 @@ def test_sanitize_test_failure_summary_redacts_secrets_env_and_dsn():
 
 
 def test_sanitize_test_failure_summary_preserves_full_short_summary_and_redacts_secrets():
-    assert DEFAULT_MAX_FAILURE_SUMMARY_CHARS == 6000
+    assert DEFAULT_MAX_FAILURE_SUMMARY_CHARS == 16000
     failure_count = 14
     noise_blocks = "\n".join(
         f"____ test_case_{idx:02d} ____\n"
@@ -454,6 +454,25 @@ def test_sanitize_test_failure_summary_preserves_full_short_summary_and_redacts_
     for idx in range(1, failure_count + 1):
         assert f"FAILED tests/unit/test_suite.py::test_case_{idx:02d}" in tiny
         assert f"topsecret{idx}" not in tiny
+
+
+def test_default_failure_summary_budget_retains_long_multi_failure_context():
+    summary_block = (
+        "================ short test summary info ================\n"
+        + "\n".join(
+            f"FAILED tests/unit/test_suite.py::test_case_{idx:02d} - AssertionError"
+            for idx in range(40)
+        )
+    )
+    raw = ("traceback context " + "x" * 7000 + "\n") + summary_block
+    exc = _make_test_failure(returncode=1, excerpt=raw)
+
+    summary = sanitize_test_failure_summary(exc, returncode=1)
+
+    assert len(summary) > 6000
+    assert len(summary) <= 16000
+    assert "traceback context" in summary
+    assert "FAILED tests/unit/test_suite.py::test_case_39" in summary
 
 
 def test_invalid_max_test_retries_rejected():

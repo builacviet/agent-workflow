@@ -505,7 +505,8 @@ def test_run_scoped_tests_uses_compact_pytest_flags_and_validates_targets(monkey
         )
         == 1
     )
-    assert err_buf.getvalue() == "invalid scoped test request\n"
+    assert "reason=unsafe_target rejected_targets=1" in err_buf.getvalue()
+    assert "--maxfail=1" not in err_buf.getvalue()
     assert len(calls) == 1
 
 
@@ -521,6 +522,7 @@ def test_run_scoped_tests_accepts_safe_node_ids_and_rejects_unsafe_node_ids(
     valid_targets = [
         "tests/unit/test_alpha.py::test_ok",
         "tests/unit/test_alpha.py::TestCls::test_case[a-1]",
+        "tests/unit/test_alpha.py::test_fn[overrides12-unknown claim]",
     ]
     assert (
         cli._run_scoped_tests(
@@ -560,5 +562,27 @@ def test_run_scoped_tests_accepts_safe_node_ids_and_rejects_unsafe_node_ids(
             )
             == 1
         )
-        assert err_buf.getvalue() == "invalid scoped test request\n"
+        assert err_buf.getvalue() == (
+            "invalid scoped test request: reason=unsafe_target rejected_targets=1\n"
+        )
+    err_buf = io.StringIO()
+    assert (
+        cli._run_scoped_tests(
+            stdin=io.StringIO(
+                json.dumps(
+                    {
+                        "targets": [
+                            "tests/unit/test_alpha.py::test_bad;id",
+                            "tests/unit/test_alpha.py::test_bad[../secret]",
+                        ]
+                    }
+                )
+            ),
+            stderr=err_buf,
+        )
+        == 1
+    )
+    assert err_buf.getvalue() == (
+        "invalid scoped test request: reason=unsafe_target rejected_targets=2\n"
+    )
     assert len(calls) == 1
