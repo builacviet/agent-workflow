@@ -16,11 +16,13 @@ from agent_workflow.application.review.use_cases.write_contracts import (
 from agent_workflow.application.shared.unit_of_work import IUnitOfWork
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.review.policy import (
+    NON_BLOCKING_FINDING_SEVERITIES,
     TaskFacts,
     effort_allowed,
     submission_allowed,
     verdict_allowed,
 )
+from agent_workflow.domain.states import WorkflowStatus
 
 
 class SubmitReviewUseCase:
@@ -110,7 +112,12 @@ class SubmitReviewUseCase:
                 submission.verdict,
                 repo.prior_findings(task.task_id),
                 resolutions,
-                [f.finding_id for f in submission.findings],
+                [
+                    f.finding_id
+                    for f in submission.findings
+                    if submission.verdict is not WorkflowStatus.APPROVED
+                    or f.severity not in NON_BLOCKING_FINDING_SEVERITIES
+                ],
             )
             actual, evidence = None, "unverified"
             if self.effort_verifier:
