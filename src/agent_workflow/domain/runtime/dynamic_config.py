@@ -21,6 +21,15 @@ _MAX_TEXT_LENGTH = 200
 _MAX_ALLOWED_MODELS = 64
 
 _EFFORT_SUFFIXES: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+_ROLE_EXCLUDED_AGENT_SUFFIXES: dict[str, tuple[str, ...]] = {
+    "dev": ("-review", "-reviewer"),
+    "reviewer": ("-dev", "-coder"),
+}
+
+
+def _agent_matches_role(agent_id: str, role: str) -> bool:
+    excluded_suffixes = _ROLE_EXCLUDED_AGENT_SUFFIXES.get(role, ())
+    return not agent_id.endswith(excluded_suffixes)
 
 
 def _model_effort_suffix(model: str) -> str | None:
@@ -113,6 +122,8 @@ def snapshot_phase_assignments(
         candidates = []
         for item in entries:
             for agent in enabled:
+                if not _agent_matches_role(agent.agent_id, role):
+                    continue
                 model = _model_match(
                     effective_agent_models(agent, runtime_models), item.preferred_model
                 )
