@@ -34,7 +34,11 @@ from agent_workflow.composition.web_api_deps import (
     TelegramSettingsStore,
 )
 from agent_workflow.domain.exceptions import BusinessRuleError
-from agent_workflow.domain.runtime.dynamic_config import AgentConfig, RoleRoutingConfig
+from agent_workflow.domain.runtime.dynamic_config import (
+    AgentConfig,
+    RoleRoutingConfig,
+    RoutingMatrixConfig,
+)
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.interfaces.web_api.app import create_web_api_app
 from agent_workflow.interfaces.web_api.sse import format_log_line
@@ -101,6 +105,27 @@ class _FakeWebApiBackend:
                 role="dev",
                 phase="code",
                 default_agent="codex",
+                updated_at=1000.0,
+            )
+        }
+        self.routing_matrix: dict[
+            tuple[str, str, str, str, str], RoutingMatrixConfig
+        ] = {
+            (
+                "dev",
+                "code",
+                "backend-py",
+                "standard",
+                "gemini-4-hydrogen",
+            ): RoutingMatrixConfig(
+                role="dev",
+                phase="code",
+                worker_profile="backend-py",
+                task_tier="standard",
+                preferred_model="gemini-4-hydrogen",
+                preferred_effort="medium",
+                priority=10,
+                quota_bucket="gemini",
                 updated_at=1000.0,
             )
         }
@@ -334,6 +359,7 @@ class _FakeWebApiBackend:
         return DynamicConfigSnapshot(
             agents=tuple(self.agents.values()),
             role_routing=tuple(self.routing.values()),
+            routing_matrix=tuple(self.routing_matrix.values()),
         )
 
     def upsert_agent(self, request: UpsertAgentConfigInput) -> AgentConfig:
@@ -370,6 +396,40 @@ class _FakeWebApiBackend:
         )
         self.routing[(request.role, request.phase)] = item
         return item
+
+    def upsert_routing_matrix(self, config: RoutingMatrixConfig) -> RoutingMatrixConfig:
+        stored = RoutingMatrixConfig(
+            role=config.role,
+            phase=config.phase,
+            worker_profile=config.worker_profile,
+            task_tier=config.task_tier,
+            preferred_model=config.preferred_model,
+            preferred_effort=config.preferred_effort,
+            priority=config.priority,
+            quota_bucket=config.quota_bucket,
+            updated_at=2000.0,
+        )
+        key = (
+            stored.role,
+            stored.phase,
+            stored.worker_profile,
+            stored.task_tier,
+            stored.preferred_model,
+        )
+        self.routing_matrix[key] = stored
+        return stored
+
+    def delete_routing_matrix(
+        self,
+        *,
+        role: str,
+        phase: str,
+        worker_profile: str,
+        task_tier: str,
+        preferred_model: str,
+    ) -> bool:
+        key = (role, phase, worker_profile, task_tier, preferred_model)
+        return self.routing_matrix.pop(key, None) is not None
 
     def get_telegram_settings(self) -> Any:
         return self.telegram_store.get_settings()
@@ -1175,6 +1235,8 @@ def test_postgres_web_api_backend_implements_all_required_methods() -> None:
         "upsert_agent",
         "delete_agent",
         "upsert_role_routing",
+        "upsert_routing_matrix",
+        "delete_routing_matrix",
         "get_telegram_settings",
         "update_telegram_settings",
         "send_telegram_test",
@@ -1216,3 +1278,113 @@ def test_postgres_web_api_backend_list_tasks_includes_terminal(monkeypatch) -> N
     assert backend.list_tasks(status=None) == ()
     assert len(captured) == 1
     assert getattr(captured[0], "include_terminal", None) is True
+
+
+def test_routing_matrix_crud_endpoints_happy_path_and_validation(
+    tmp_path: Path,
+) -> None:
+    client, _ = _make_client(tmp_path)
+    headers = _basic_auth_header("admin", "super-secret-password")
+
+    # Unauthenticated request fails closed
+    assert client.get("/api/routing-matrix").status_code == 401
+
+    # GET returns seeded matrix entries
+    res_get = client.get("/api/routing-matrix", headers=headers)
+    assert res_get.status_code == 200
+    entries = res_get.json()["routing_matrix"]
+    assert len(entries) == 1
+    assert entries[0]["preferred_model"] == "gemini-4-hydrogen"
+
+    # PUT creates a new entry
+    new_payload = {
+        "role": "reviewer",
+        "phase": "review",
+        "worker_profile": "backend-py",
+        "task_tier": "strict",
+        "preferred_model": "gpt-6-luna",
+        "preferred_effort": "high",
+        "priority": 5,
+        "quota_bucket": "openai",
+    }
+    res_put = client.put("/api/routing-matrix", headers=headers, json=new_payload)
+    assert res_put.status_code == 200
+    stored = res_put.json()["routing_matrix"]
+    assert stored["priority"] == 5
+    assert stored["preferred_effort"] == "high"
+
+    # PUT updates existing entry
+    res_update = client.put(
+        "/api/routing-matrix",
+        headers=headers,
+        json={**new_payload, "priority": 15, "preferred_effort": None},
+    )
+    assert res_update.status_code == 200
+    assert res_update.json()["routing_matrix"]["priority"] == 15
+    assert res_update.json()["routing_matrix"]["preferred_effort"] is None
+
+    # DELETE removes entry via JSON body
+    delete_key = {
+        "role": "reviewer",
+        "phase": "review",
+        "worker_profile": "backend-py",
+        "task_tier": "strict",
+        "preferred_model": "gpt-6-luna",
+    }
+    res_del = client.request(
+        "DELETE", "/api/routing-matrix", headers=headers, json=delete_key
+    )
+    assert res_del.status_code == 200
+    assert res_del.json()["deleted"] is True
+
+    # DELETE missing entry returns 404
+    res_del_missing = client.request(
+        "DELETE", "/api/routing-matrix", headers=headers, json=delete_key
+    )
+    assert res_del_missing.status_code == 404
+
+    # DELETE also supports query parameters
+    res_del_query = client.delete(
+        "/api/routing-matrix",
+        headers=headers,
+        params={
+            "role": "dev",
+            "phase": "code",
+            "worker_profile": "backend-py",
+            "task_tier": "standard",
+            "preferred_model": "gemini-4-hydrogen",
+        },
+    )
+    assert res_del_query.status_code == 200
+    assert (
+        client.get("/api/routing-matrix", headers=headers).json()["routing_matrix"]
+        == []
+    )
+
+    # Invalid inputs fail closed with 400
+    invalid_payloads = [
+        {**new_payload, "task_tier": "ultra"},
+        {**new_payload, "priority": -1},
+        {**new_payload, "priority": True},
+        {**new_payload, "role": "Invalid Role!"},
+        {**new_payload, "phase": "bad phase"},
+        {**new_payload, "worker_profile": "BAD_PROFILE"},
+        {**new_payload, "quota_bucket": "bad bucket"},
+        {**new_payload, "preferred_effort": "extreme"},
+        {**new_payload, "preferred_effort": ""},
+        {**new_payload, "extra_field": "nope"},
+    ]
+    for bad in invalid_payloads:
+        res_bad = client.put("/api/routing-matrix", headers=headers, json=bad)
+        assert res_bad.status_code == 400, (
+            f"Expected 400 for {bad!r}, got {res_bad.status_code}"
+        )
+
+    # Invalid DELETE fails closed with 400
+    res_bad_del = client.request(
+        "DELETE",
+        "/api/routing-matrix",
+        headers=headers,
+        json={**delete_key, "task_tier": "invalid"},
+    )
+    assert res_bad_del.status_code == 400

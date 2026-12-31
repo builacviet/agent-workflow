@@ -1097,3 +1097,77 @@ def test_list_routing_matrix_fails_closed_on_corrupted_domain_value():
         reader = PostgresDynamicConfigReader(session)
         with pytest.raises(CorruptedPersistenceDataError):
             reader.list_routing_matrix()
+
+
+def test_repository_upsert_and_delete_routing_matrix():
+    with _sqlite_session() as session:
+        repo = PostgresDynamicConfigRepository(session)
+
+        entry = RoutingMatrixConfig(
+            role="dev",
+            phase="code",
+            worker_profile="backend-py",
+            task_tier="standard",
+            preferred_model="gemini-4-hydrogen",
+            preferred_effort="medium",
+            priority=10,
+            quota_bucket="gemini",
+        )
+        created = repo.upsert_routing_matrix(entry, 100.0)
+        assert created.priority == 10
+        assert created.updated_at == 100.0
+
+        updated = repo.upsert_routing_matrix(
+            RoutingMatrixConfig(
+                role="dev",
+                phase="code",
+                worker_profile="backend-py",
+                task_tier="standard",
+                preferred_model="gemini-4-hydrogen",
+                preferred_effort="high",
+                priority=5,
+                quota_bucket="google",
+            ),
+            200.0,
+        )
+        assert updated.priority == 5
+        assert updated.preferred_effort == "high"
+        assert updated.quota_bucket == "google"
+        assert len(repo.list_routing_matrix()) == 1
+
+        with pytest.raises(BusinessRuleError):
+            repo.upsert_routing_matrix(
+                RoutingMatrixConfig(
+                    role="dev",
+                    phase="code",
+                    worker_profile="backend-py",
+                    task_tier="invalid",
+                    preferred_model="gemini-4-hydrogen",
+                    preferred_effort=None,
+                    priority=10,
+                    quota_bucket="gemini",
+                ),
+                300.0,
+            )
+
+        assert (
+            repo.delete_routing_matrix(
+                role="dev",
+                phase="code",
+                worker_profile="backend-py",
+                task_tier="standard",
+                preferred_model="gemini-4-hydrogen",
+            )
+            is True
+        )
+        assert (
+            repo.delete_routing_matrix(
+                role="dev",
+                phase="code",
+                worker_profile="backend-py",
+                task_tier="standard",
+                preferred_model="gemini-4-hydrogen",
+            )
+            is False
+        )
+        assert repo.list_routing_matrix() == ()

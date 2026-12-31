@@ -50,7 +50,11 @@ from agent_workflow.application.task.use_cases.reopen_blocked_task import (
 from agent_workflow.application.task.use_cases.resume_task import ResumeTaskUseCase
 from agent_workflow.application.task.use_cases.update_task import UpdateTaskUseCase
 from agent_workflow.domain.exceptions import BusinessRuleError
-from agent_workflow.domain.runtime.dynamic_config import AgentConfig, RoleRoutingConfig
+from agent_workflow.domain.runtime.dynamic_config import (
+    AgentConfig,
+    RoleRoutingConfig,
+    RoutingMatrixConfig,
+)
 from agent_workflow.infrastructure.config.yaml_loader import (
     ConfigurationError,
     load_yaml,
@@ -668,6 +672,38 @@ class PostgresWebApiBackend:
                 clock=time,
             )
             return use_case.execute(request)
+
+    def upsert_routing_matrix(self, config: RoutingMatrixConfig) -> RoutingMatrixConfig:
+        with self._factory.get_scoped_session() as session:
+            uow = SqlAlchemyUnitOfWork(session)
+            repository = PostgresDynamicConfigRepository(session)
+            with uow:
+                stored = repository.upsert_routing_matrix(config, time())
+                uow.commit()
+            return stored
+
+    def delete_routing_matrix(
+        self,
+        *,
+        role: str,
+        phase: str,
+        worker_profile: str,
+        task_tier: str,
+        preferred_model: str,
+    ) -> bool:
+        with self._factory.get_scoped_session() as session:
+            uow = SqlAlchemyUnitOfWork(session)
+            repository = PostgresDynamicConfigRepository(session)
+            with uow:
+                deleted = repository.delete_routing_matrix(
+                    role=role,
+                    phase=phase,
+                    worker_profile=worker_profile,
+                    task_tier=task_tier,
+                    preferred_model=preferred_model,
+                )
+                uow.commit()
+            return deleted
 
     def get_telegram_settings(self) -> TelegramSettings:
         return self._telegram_store.get_settings()

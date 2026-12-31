@@ -7,9 +7,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    model_validator,
+)
 
 from agent_workflow.application.runtime.dynamic_config_dtos import (
     UpsertAgentConfigInput,
@@ -27,7 +34,13 @@ from agent_workflow.contracts.error_codes import (
     WorkflowErrorCode,
     classify_error_detail,
 )
-from agent_workflow.domain.runtime.dynamic_config import AgentConfig, RoleRoutingConfig
+from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.domain.runtime.dynamic_config import (
+    AgentConfig,
+    RoleRoutingConfig,
+    RoutingMatrixConfig,
+    validate_routing_matrix_config,
+)
 from agent_workflow.observability.redaction import sanitize_log_text
 
 _ERROR_INFO_STATUSES = frozenset({"BLOCKED", "PRE_PUBLISH_BLOCKED", "ESCALATED"})
@@ -216,6 +229,75 @@ class UpsertRoleRoutingRequest(BaseModel):
         )
 
 
+class UpsertRoutingMatrixRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: str = Field(min_length=1, max_length=100)
+    phase: str = Field(min_length=1, max_length=100)
+    worker_profile: str = Field(min_length=1, max_length=100)
+    task_tier: Literal["fast", "standard", "strict"]
+    preferred_model: str = Field(min_length=1, max_length=200)
+    preferred_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    priority: StrictInt = Field(ge=0)
+    quota_bucket: str = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def _validate_domain_invariants(self) -> UpsertRoutingMatrixRequest:
+        try:
+            validate_routing_matrix_config(
+                role=self.role,
+                phase=self.phase,
+                worker_profile=self.worker_profile,
+                task_tier=self.task_tier,
+                preferred_model=self.preferred_model,
+                preferred_effort=self.preferred_effort,
+                priority=self.priority,
+                quota_bucket=self.quota_bucket,
+            )
+        except BusinessRuleError as exc:
+            raise ValueError(str(exc)) from None
+        return self
+
+    def to_domain(self) -> RoutingMatrixConfig:
+        return validate_routing_matrix_config(
+            role=self.role,
+            phase=self.phase,
+            worker_profile=self.worker_profile,
+            task_tier=self.task_tier,
+            preferred_model=self.preferred_model,
+            preferred_effort=self.preferred_effort,
+            priority=self.priority,
+            quota_bucket=self.quota_bucket,
+        )
+
+
+class DeleteRoutingMatrixRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: str = Field(min_length=1, max_length=100)
+    phase: str = Field(min_length=1, max_length=100)
+    worker_profile: str = Field(min_length=1, max_length=100)
+    task_tier: Literal["fast", "standard", "strict"]
+    preferred_model: str = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def _validate_domain_invariants(self) -> DeleteRoutingMatrixRequest:
+        try:
+            validate_routing_matrix_config(
+                role=self.role,
+                phase=self.phase,
+                worker_profile=self.worker_profile,
+                task_tier=self.task_tier,
+                preferred_model=self.preferred_model,
+                preferred_effort=None,
+                priority=0,
+                quota_bucket="default",
+            )
+        except BusinessRuleError as exc:
+            raise ValueError(str(exc)) from None
+        return self
+
+
 class UpdateTelegramSettingsRequest(BaseModel):
     """Non-secret Telegram configuration; rejects any token fields via extra='forbid'."""
 
@@ -367,6 +449,20 @@ def serialize_role_routing(routing: RoleRoutingConfig) -> dict[str, Any]:
         "phase": routing.phase,
         "default_agent": routing.default_agent,
         "updated_at": routing.updated_at,
+    }
+
+
+def serialize_routing_matrix(entry: RoutingMatrixConfig) -> dict[str, Any]:
+    return {
+        "role": entry.role,
+        "phase": entry.phase,
+        "worker_profile": entry.worker_profile,
+        "task_tier": entry.task_tier,
+        "preferred_model": entry.preferred_model,
+        "preferred_effort": entry.preferred_effort,
+        "priority": entry.priority,
+        "quota_bucket": entry.quota_bucket,
+        "updated_at": entry.updated_at,
     }
 
 

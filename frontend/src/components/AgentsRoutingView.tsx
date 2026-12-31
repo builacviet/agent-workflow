@@ -1,14 +1,24 @@
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
 import {
   deleteAgent,
+  getStoredAuthToken,
   listAgentCatalog,
   listAgents,
   listRoleRouting,
   upsertAgent,
   upsertRoleRouting,
 } from '../api/client';
-import type { AgentCatalogEntry, AgentConfig, RoleRoutingConfig } from '../types/api';
+import type {
+  AgentCatalogEntry,
+  AgentConfig,
+  DeleteRoutingMatrixPayload,
+  EffortLevel,
+  RoleRoutingConfig,
+  RoutingMatrixEntry,
+  TaskTier,
+  UpsertRoutingMatrixPayload,
+} from '../types/api';
 
 interface AgentDraft {
   agent_id: string;
@@ -32,6 +42,80 @@ function toDraft(agent: AgentConfig): AgentDraft {
   };
 }
 
+interface RoutingMatrixDraft {
+  key: string;
+  original_preferred_model: string;
+  role: string;
+  phase: string;
+  worker_profile: string;
+  task_tier: TaskTier;
+  preferred_model: string;
+  preferred_effort: EffortLevel | '';
+  priority: string;
+  quota_bucket: string;
+}
+
+function matrixKey(entry: {
+  role: string;
+  phase: string;
+  worker_profile: string;
+  task_tier: string;
+  preferred_model: string;
+}): string {
+  return `${entry.role}:${entry.phase}:${entry.worker_profile}:${entry.task_tier}:${entry.preferred_model}`;
+}
+
+function toMatrixDraft(entry: RoutingMatrixEntry): RoutingMatrixDraft {
+  return {
+    key: matrixKey(entry),
+    original_preferred_model: entry.preferred_model,
+    role: entry.role,
+    phase: entry.phase,
+    worker_profile: entry.worker_profile,
+    task_tier: entry.task_tier,
+    preferred_model: entry.preferred_model,
+    preferred_effort: entry.preferred_effort ?? '',
+    priority: String(entry.priority),
+    quota_bucket: entry.quota_bucket,
+  };
+}
+
+async function requestRoutingMatrix<T>(
+  path: string,
+  init: RequestInit = {},
+): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+  };
+  const token = getStoredAuthToken();
+  if (token) {
+    headers.Authorization = `Basic ${token}`;
+  }
+  const response = await fetch(path, {
+    ...init,
+    headers,
+    credentials: 'same-origin',
+  });
+  const text = await response.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+  }
+  if (!response.ok) {
+    const detail =
+      parsed && typeof parsed === 'object' && 'detail' in parsed
+        ? String((parsed as { detail: unknown }).detail)
+        : response.statusText || `HTTP ${response.status}`;
+    throw new Error(detail);
+  }
+  return parsed as T;
+}
+
 export function AgentsRoutingView() {
   const [catalog, setCatalog] = useState<AgentCatalogEntry[]>([]);
   const [agents, setAgents] = useState<AgentDraft[]>([]);
@@ -41,6 +125,30 @@ export function AgentsRoutingView() {
   const [notice, setNotice] = useState('');
   const [savingAgentId, setSavingAgentId] = useState<string | null>(null);
   const [savingRoutingKey, setSavingRoutingKey] = useState<string | null>(null);
+  const [matrixEntries, setMatrixEntries] = useState<RoutingMatrixDraft[]>([]);
+  const [savingMatrixKey, setSavingMatrixKey] = useState<string | null>(null);
+  const [filterRolePhase, setFilterRolePhase] = useState('all');
+  const [filterProfile, setFilterProfile] = useState('all');
+  const [filterTier, setFilterTier] = useState<'all' | TaskTier>('all');
+  const [newMatrixEntry, setNewMatrixEntry] = useState<{
+    role: string;
+    phase: string;
+    worker_profile: string;
+    task_tier: TaskTier;
+    preferred_model: string;
+    preferred_effort: EffortLevel | '';
+    priority: string;
+    quota_bucket: string;
+  }>({
+    role: 'dev',
+    phase: 'code',
+    worker_profile: 'backend-py',
+    task_tier: 'standard',
+    preferred_model: '',
+    preferred_effort: 'medium',
+    priority: '10',
+    quota_bucket: 'gemini',
+  });
 
   // Add Agent form state
   const [showAddAgent, setShowAddAgent] = useState(false);
@@ -65,14 +173,18 @@ export function AgentsRoutingView() {
     setLoading(true);
     setError('');
     try {
-      const [agentList, routingList, catalogList] = await Promise.all([
+      const [agentList, routingList, catalogList, matrixData] = await Promise.all([
         listAgents(),
         listRoleRouting(),
         listAgentCatalog(),
+        requestRoutingMatrix<{ routing_matrix: RoutingMatrixEntry[] }>(
+          '/api/routing-matrix',
+        ),
       ]);
       setAgents(agentList.map(toDraft));
       setRoutings(routingList);
       setCatalog(catalogList);
+      setMatrixEntries(matrixData.routing_matrix.map(toMatrixDraft));
     } catch (err) {
       setError((err as Error).message || 'Failed to load agents & routing.');
     } finally {
@@ -208,6 +320,186 @@ export function AgentsRoutingView() {
     }
     await handleSaveRouting(newRouting);
     setNewRouting({ role: 'dev', phase: 'dev.code', default_agent: '' });
+  };
+
+  const rolePhaseOptions = useMemo(
+    () =>
+      Array.from(new Set(matrixEntries.map((e) => `${e.role}/${e.phase}`))).sort(),
+    [matrixEntries],
+  );
+
+  const profileOptions = useMemo(
+    () => Array.from(new Set(matrixEntries.map((e) => e.worker_profile))).sort(),
+    [matrixEntries],
+  );
+
+  const filteredMatrixEntries = useMemo(
+    () =>
+      matrixEntries.filter((entry) => {
+        if (
+          filterRolePhase !== 'all' &&
+          `${entry.role}/${entry.phase}` !== filterRolePhase
+        ) {
+          return false;
+        }
+        if (
+          filterProfile !== 'all' &&
+          entry.worker_profile !== filterProfile
+        ) {
+          return false;
+        }
+        if (filterTier !== 'all' && entry.task_tier !== filterTier) {
+          return false;
+        }
+        return true;
+      }),
+    [matrixEntries, filterRolePhase, filterProfile, filterTier],
+  );
+
+  const handleMatrixField = <K extends keyof RoutingMatrixDraft>(
+    key: string,
+    field: K,
+    value: RoutingMatrixDraft[K],
+  ) => {
+    setMatrixEntries((prev) =>
+      prev.map((item) => (item.key === key ? { ...item, [field]: value } : item)),
+    );
+  };
+
+  const handleSaveMatrixEntry = async (draft: RoutingMatrixDraft) => {
+    const priorityNum = Number.parseInt(draft.priority, 10);
+    if (!Number.isInteger(priorityNum) || priorityNum < 0) {
+      setError('Priority must be a non-negative integer.');
+      return;
+    }
+    if (!draft.preferred_model.trim() || !draft.quota_bucket.trim()) {
+      setError('Preferred model and quota bucket are required.');
+      return;
+    }
+    setError('');
+    setNotice('');
+    setSavingMatrixKey(draft.key);
+    try {
+      const payload: UpsertRoutingMatrixPayload = {
+        role: draft.role.trim(),
+        phase: draft.phase.trim(),
+        worker_profile: draft.worker_profile.trim(),
+        task_tier: draft.task_tier,
+        preferred_model: draft.preferred_model.trim(),
+        preferred_effort: draft.preferred_effort || null,
+        priority: priorityNum,
+        quota_bucket: draft.quota_bucket.trim(),
+      };
+      await requestRoutingMatrix<{ routing_matrix: RoutingMatrixEntry }>(
+        '/api/routing-matrix',
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        },
+      );
+      if (
+        draft.original_preferred_model &&
+        draft.original_preferred_model !== payload.preferred_model
+      ) {
+        const delPayload: DeleteRoutingMatrixPayload = {
+          role: payload.role,
+          phase: payload.phase,
+          worker_profile: payload.worker_profile,
+          task_tier: payload.task_tier,
+          preferred_model: draft.original_preferred_model,
+        };
+        await requestRoutingMatrix('/api/routing-matrix', {
+          method: 'DELETE',
+          body: JSON.stringify(delPayload),
+        });
+      }
+      setNotice(
+        `Saved routing matrix entry ${payload.role}/${payload.phase} (${payload.worker_profile}, ${payload.task_tier}, ${payload.preferred_model}).`,
+      );
+      await loadData();
+    } catch (err) {
+      setError((err as Error).message || 'Failed to save routing matrix entry.');
+    } finally {
+      setSavingMatrixKey(null);
+    }
+  };
+
+  const handleDeleteMatrixEntry = async (draft: RoutingMatrixDraft) => {
+    setError('');
+    setNotice('');
+    setSavingMatrixKey(draft.key);
+    try {
+      const payload: DeleteRoutingMatrixPayload = {
+        role: draft.role,
+        phase: draft.phase,
+        worker_profile: draft.worker_profile,
+        task_tier: draft.task_tier,
+        preferred_model: draft.original_preferred_model,
+      };
+      await requestRoutingMatrix('/api/routing-matrix', {
+        method: 'DELETE',
+        body: JSON.stringify(payload),
+      });
+      setNotice(
+        `Deleted routing matrix entry ${draft.role}/${draft.phase} (${draft.original_preferred_model}).`,
+      );
+      await loadData();
+    } catch (err) {
+      setError(
+        (err as Error).message || 'Failed to delete routing matrix entry.',
+      );
+    } finally {
+      setSavingMatrixKey(null);
+    }
+  };
+
+  const handleCreateMatrixEntry = async (e: FormEvent) => {
+    e.preventDefault();
+    const priorityNum = Number.parseInt(newMatrixEntry.priority, 10);
+    if (
+      !newMatrixEntry.role.trim() ||
+      !newMatrixEntry.phase.trim() ||
+      !newMatrixEntry.worker_profile.trim() ||
+      !newMatrixEntry.preferred_model.trim() ||
+      !newMatrixEntry.quota_bucket.trim()
+    ) {
+      setError(
+        'Role, phase, worker profile, preferred model, and quota bucket are required.',
+      );
+      return;
+    }
+    if (!Number.isInteger(priorityNum) || priorityNum < 0) {
+      setError('Priority must be a non-negative integer.');
+      return;
+    }
+    setError('');
+    setNotice('');
+    setSavingMatrixKey('new');
+    try {
+      const payload: UpsertRoutingMatrixPayload = {
+        role: newMatrixEntry.role.trim(),
+        phase: newMatrixEntry.phase.trim(),
+        worker_profile: newMatrixEntry.worker_profile.trim(),
+        task_tier: newMatrixEntry.task_tier,
+        preferred_model: newMatrixEntry.preferred_model.trim(),
+        preferred_effort: newMatrixEntry.preferred_effort || null,
+        priority: priorityNum,
+        quota_bucket: newMatrixEntry.quota_bucket.trim(),
+      };
+      await requestRoutingMatrix('/api/routing-matrix', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      setNotice(
+        `Added routing matrix entry ${payload.role}/${payload.phase} (${payload.preferred_model}).`,
+      );
+      setNewMatrixEntry((prev) => ({ ...prev, preferred_model: '' }));
+      await loadData();
+    } catch (err) {
+      setError((err as Error).message || 'Failed to add routing matrix entry.');
+    } finally {
+      setSavingMatrixKey(null);
+    }
   };
 
   return (
@@ -612,6 +904,309 @@ export function AgentsRoutingView() {
             >
               <Plus className="h-3 w-3" />
               <span>Add Routing</span>
+            </button>
+          </form>
+        </section>
+
+        {/* Routing Matrix Section */}
+        <section className="overflow-hidden rounded-lg border border-[#E5E7EB] bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB] px-4 py-3">
+            <div>
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
+                Routing Matrix ({filteredMatrixEntries.length}
+                {filteredMatrixEntries.length !== matrixEntries.length
+                  ? ` / ${matrixEntries.length}`
+                  : ''}
+                )
+              </h2>
+              <p className="mt-0.5 text-[11px] text-[#6B7280]">
+                Entries sharing the same priority rotate deterministically by{' '}
+                <code className="rounded bg-[#F7F8FA] px-1 font-mono text-[#111827]">
+                  task_id
+                </code>
+                , while lower priority numbers are always preferred first.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Filter by role and phase"
+                value={filterRolePhase}
+                onChange={(e) => setFilterRolePhase(e.target.value)}
+                className="rounded border border-[#E5E7EB] bg-white px-2 py-1 text-xs text-[#111827]"
+              >
+                <option value="all">All Role / Phase</option>
+                {rolePhaseOptions.map((rp) => (
+                  <option key={rp} value={rp}>
+                    {rp}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter by worker profile"
+                value={filterProfile}
+                onChange={(e) => setFilterProfile(e.target.value)}
+                className="rounded border border-[#E5E7EB] bg-white px-2 py-1 text-xs text-[#111827]"
+              >
+                <option value="all">All Profiles</option>
+                {profileOptions.map((prof) => (
+                  <option key={prof} value={prof}>
+                    {prof}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter by task tier"
+                value={filterTier}
+                onChange={(e) =>
+                  setFilterTier(e.target.value as 'all' | TaskTier)
+                }
+                className="rounded border border-[#E5E7EB] bg-white px-2 py-1 text-xs text-[#111827]"
+              >
+                <option value="all">All Tiers</option>
+                <option value="fast">fast</option>
+                <option value="standard">standard</option>
+                <option value="strict">strict</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#E5E7EB] bg-[#F7F8FA] text-[11px] font-medium text-[#6B7280]">
+                  <th className="px-4 py-2.5">Role / Phase</th>
+                  <th className="px-4 py-2.5">Profile</th>
+                  <th className="px-4 py-2.5">Tier</th>
+                  <th className="px-4 py-2.5">Preferred Model</th>
+                  <th className="px-4 py-2.5">Effort</th>
+                  <th className="px-4 py-2.5">Priority</th>
+                  <th className="px-4 py-2.5">Quota Bucket</th>
+                  <th className="px-4 py-2.5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E7EB]">
+                {filteredMatrixEntries.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={8}
+                      className="px-4 py-6 text-center text-xs text-[#6B7280]"
+                    >
+                      No routing matrix entries match the current filters.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredMatrixEntries.map((entry) => (
+                    <tr key={entry.key} className="hover:bg-[#F7F8FA]/60">
+                      <td className="px-4 py-2.5 font-mono font-medium text-[#111827]">
+                        {entry.role}/{entry.phase}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-[#6B7280]">
+                        {entry.worker_profile}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-[#6B7280]">
+                        {entry.task_tier}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <input
+                          type="text"
+                          value={entry.preferred_model}
+                          onChange={(e) =>
+                            handleMatrixField(
+                              entry.key,
+                              'preferred_model',
+                              e.target.value,
+                            )
+                          }
+                          className="w-40 rounded border border-[#E5E7EB] bg-white px-2 py-1 font-mono text-xs text-[#111827] focus:border-[#111827] focus:outline-none"
+                        />
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <select
+                          value={entry.preferred_effort}
+                          onChange={(e) =>
+                            handleMatrixField(
+                              entry.key,
+                              'preferred_effort',
+                              e.target.value as EffortLevel | '',
+                            )
+                          }
+                          className="rounded border border-[#E5E7EB] bg-white px-2 py-1 text-xs text-[#111827] focus:border-[#111827] focus:outline-none"
+                        >
+                          <option value="">(default)</option>
+                          <option value="low">low</option>
+                          <option value="medium">medium</option>
+                          <option value="high">high</option>
+                          <option value="xhigh">xhigh</option>
+                          <option value="max">max</option>
+                        </select>
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <input
+                          type="number"
+                          min={0}
+                          value={entry.priority}
+                          onChange={(e) =>
+                            handleMatrixField(
+                              entry.key,
+                              'priority',
+                              e.target.value,
+                            )
+                          }
+                          className="w-16 rounded border border-[#E5E7EB] bg-white px-2 py-1 font-mono text-xs text-[#111827] focus:border-[#111827] focus:outline-none"
+                        />
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <input
+                          type="text"
+                          value={entry.quota_bucket}
+                          onChange={(e) =>
+                            handleMatrixField(
+                              entry.key,
+                              'quota_bucket',
+                              e.target.value,
+                            )
+                          }
+                          className="w-28 rounded border border-[#E5E7EB] bg-white px-2 py-1 font-mono text-xs text-[#111827] focus:border-[#111827] focus:outline-none"
+                        />
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={savingMatrixKey === entry.key}
+                            onClick={() => void handleSaveMatrixEntry(entry)}
+                            className="inline-flex items-center gap-1 rounded border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs font-medium text-[#111827] hover:bg-[#F7F8FA] disabled:opacity-50"
+                          >
+                            <Save className="h-3 w-3" />
+                            <span>
+                              {savingMatrixKey === entry.key ? 'Saving' : 'Save'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingMatrixKey === entry.key}
+                            onClick={() => void handleDeleteMatrixEntry(entry)}
+                            className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <form
+            onSubmit={handleCreateMatrixEntry}
+            className="flex flex-wrap items-center gap-2 border-t border-[#E5E7EB] bg-[#F7F8FA] px-4 py-3"
+          >
+            <input
+              type="text"
+              placeholder="role (e.g. dev)"
+              value={newMatrixEntry.role}
+              onChange={(e) =>
+                setNewMatrixEntry((p) => ({ ...p, role: e.target.value }))
+              }
+              className="w-24 rounded border border-[#E5E7EB] bg-white px-2 py-1 text-xs"
+            />
+            <input
+              type="text"
+              placeholder="phase (e.g. code)"
+              value={newMatrixEntry.phase}
+              onChange={(e) =>
+                setNewMatrixEntry((p) => ({ ...p, phase: e.target.value }))
+              }
+              className="w-24 rounded border border-[#E5E7EB] bg-white px-2 py-1 text-xs"
+            />
+            <input
+              type="text"
+              placeholder="worker_profile"
+              value={newMatrixEntry.worker_profile}
+              onChange={(e) =>
+                setNewMatrixEntry((p) => ({
+                  ...p,
+                  worker_profile: e.target.value,
+                }))
+              }
+              className="w-28 rounded border border-[#E5E7EB] bg-white px-2 py-1 text-xs"
+            />
+            <select
+              value={newMatrixEntry.task_tier}
+              onChange={(e) =>
+                setNewMatrixEntry((p) => ({
+                  ...p,
+                  task_tier: e.target.value as TaskTier,
+                }))
+              }
+              className="rounded border border-[#E5E7EB] bg-white px-2 py-1 text-xs"
+            >
+              <option value="fast">fast</option>
+              <option value="standard">standard</option>
+              <option value="strict">strict</option>
+            </select>
+            <input
+              type="text"
+              placeholder="preferred_model"
+              value={newMatrixEntry.preferred_model}
+              onChange={(e) =>
+                setNewMatrixEntry((p) => ({
+                  ...p,
+                  preferred_model: e.target.value,
+                }))
+              }
+              className="w-40 rounded border border-[#E5E7EB] bg-white px-2 py-1 text-xs"
+            />
+            <select
+              value={newMatrixEntry.preferred_effort}
+              onChange={(e) =>
+                setNewMatrixEntry((p) => ({
+                  ...p,
+                  preferred_effort: e.target.value as EffortLevel | '',
+                }))
+              }
+              className="rounded border border-[#E5E7EB] bg-white px-2 py-1 text-xs"
+            >
+              <option value="">(default)</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="xhigh">xhigh</option>
+              <option value="max">max</option>
+            </select>
+            <input
+              type="number"
+              min={0}
+              placeholder="priority"
+              value={newMatrixEntry.priority}
+              onChange={(e) =>
+                setNewMatrixEntry((p) => ({ ...p, priority: e.target.value }))
+              }
+              className="w-16 rounded border border-[#E5E7EB] bg-white px-2 py-1 text-xs"
+            />
+            <input
+              type="text"
+              placeholder="quota_bucket"
+              value={newMatrixEntry.quota_bucket}
+              onChange={(e) =>
+                setNewMatrixEntry((p) => ({
+                  ...p,
+                  quota_bucket: e.target.value,
+                }))
+              }
+              className="w-28 rounded border border-[#E5E7EB] bg-white px-2 py-1 text-xs"
+            />
+            <button
+              type="submit"
+              disabled={savingMatrixKey === 'new'}
+              className="inline-flex items-center gap-1 rounded bg-[#111827] px-3 py-1 text-xs font-medium text-white hover:bg-black disabled:opacity-50"
+            >
+              <Plus className="h-3 w-3" />
+              <span>{savingMatrixKey === 'new' ? 'Adding' : 'Add Entry'}</span>
             </button>
           </form>
         </section>

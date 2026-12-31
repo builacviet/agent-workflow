@@ -35,19 +35,26 @@ from agent_workflow.application.task.backlog_dtos import (
     UpdateTaskInput,
 )
 from agent_workflow.domain.exceptions import BusinessRuleError, DomainError
-from agent_workflow.domain.runtime.dynamic_config import AgentConfig, RoleRoutingConfig
+from agent_workflow.domain.runtime.dynamic_config import (
+    AgentConfig,
+    RoleRoutingConfig,
+    RoutingMatrixConfig,
+)
 from agent_workflow.interfaces.web_api.auth import AdminBasicAuthMiddleware
 from agent_workflow.interfaces.web_api.phases import aggregate_phase_telemetry
 from agent_workflow.interfaces.web_api.schemas import (
     CreateTaskRequest,
+    DeleteRoutingMatrixRequest,
     ReopenTaskRequest,
     ResumeTaskRequest,
     UpdateTaskRequest,
     UpdateTelegramSettingsRequest,
     UpsertAgentRequest,
     UpsertRoleRoutingRequest,
+    UpsertRoutingMatrixRequest,
     serialize_agent,
     serialize_role_routing,
+    serialize_routing_matrix,
     serialize_task_detail,
     serialize_task_summary,
     serialize_telegram_settings,
@@ -95,6 +102,20 @@ class IWebApiBackend(Protocol):
     def upsert_role_routing(
         self, request: UpsertRoleRoutingInput
     ) -> RoleRoutingConfig: ...
+
+    def upsert_routing_matrix(
+        self, config: RoutingMatrixConfig
+    ) -> RoutingMatrixConfig: ...
+
+    def delete_routing_matrix(
+        self,
+        *,
+        role: str,
+        phase: str,
+        worker_profile: str,
+        task_tier: str,
+        preferred_model: str,
+    ) -> bool: ...
 
     def get_telegram_settings(self) -> Any: ...
 
@@ -392,6 +413,59 @@ def create_web_api_app(
         except Exception as exc:
             return _handle_exception(exc)
 
+    async def list_routing_matrix(_request: Request) -> Response:
+        try:
+            snapshot = backend.get_dynamic_config()
+            return JSONResponse(
+                {
+                    "routing_matrix": [
+                        serialize_routing_matrix(item)
+                        for item in snapshot.routing_matrix
+                    ]
+                }
+            )
+        except Exception as exc:
+            return _handle_exception(exc)
+
+    async def upsert_routing_matrix(request: Request) -> Response:
+        try:
+            payload = await _parse_json_body(request)
+            model = UpsertRoutingMatrixRequest.model_validate(payload)
+            stored = backend.upsert_routing_matrix(model.to_domain())
+            return JSONResponse({"routing_matrix": serialize_routing_matrix(stored)})
+        except Exception as exc:
+            return _handle_exception(exc)
+
+    async def delete_routing_matrix(request: Request) -> Response:
+        try:
+            raw_body = await request.body()
+            if raw_body.strip():
+                payload = await _parse_json_body(request)
+            else:
+                payload = dict(request.query_params)
+            model = DeleteRoutingMatrixRequest.model_validate(payload)
+            deleted = backend.delete_routing_matrix(
+                role=model.role,
+                phase=model.phase,
+                worker_profile=model.worker_profile,
+                task_tier=model.task_tier,
+                preferred_model=model.preferred_model,
+            )
+            if not deleted:
+                return _json_error(404, "unknown routing_matrix entry")
+            return JSONResponse(
+                {
+                    "deleted": True,
+                    "role": model.role,
+                    "phase": model.phase,
+                    "worker_profile": model.worker_profile,
+                    "task_tier": model.task_tier,
+                    "preferred_model": model.preferred_model,
+                }
+            )
+        except Exception as exc:
+            return _handle_exception(exc)
+
     async def get_telegram_settings(_request: Request) -> Response:
         try:
             settings = backend.get_telegram_settings()
@@ -502,6 +576,9 @@ def create_web_api_app(
         Route("/api/agents/{agent_id}", delete_agent, methods=["DELETE"]),
         Route("/api/role-routing", list_role_routing, methods=["GET"]),
         Route("/api/role-routing", upsert_role_routing, methods=["PUT"]),
+        Route("/api/routing-matrix", list_routing_matrix, methods=["GET"]),
+        Route("/api/routing-matrix", upsert_routing_matrix, methods=["PUT"]),
+        Route("/api/routing-matrix", delete_routing_matrix, methods=["DELETE"]),
         Route("/api/settings/telegram", get_telegram_settings, methods=["GET"]),
         Route("/api/settings/telegram", update_telegram_settings, methods=["PUT"]),
         Route("/api/settings/telegram/test", test_telegram_settings, methods=["POST"]),
