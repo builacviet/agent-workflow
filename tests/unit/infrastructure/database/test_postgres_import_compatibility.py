@@ -20,6 +20,7 @@ def test_canonical_mappings_share_one_registry() -> None:
         "ReviewAttempt",
         "ReviewFinding",
         "RoleRoutingRow",
+        "RoutingMatrixRow",
         "Task",
         "TaskDependency",
         "TaskEvent",

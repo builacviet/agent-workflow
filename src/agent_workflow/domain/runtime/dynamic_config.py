@@ -5,6 +5,7 @@ Dependencies: Canonical domain exceptions and task backlog phase assignment type
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -19,9 +20,6 @@ _MAX_NAME_LENGTH = 100
 _MAX_TEXT_LENGTH = 200
 _MAX_ALLOWED_MODELS = 64
 
-_FAST_MODELS = ("gemini-4-hydrogen", "gemini-helium")
-_STANDARD_MODELS = ("gpt-6-luna", "gemini-4-hydrogen")
-_STRICT_MODELS = ("gemini-4-neon", "claude-opus-5-5", "gpt-6-luna")
 _EFFORT_SUFFIXES: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 
 
@@ -69,89 +67,104 @@ def snapshot_phase_assignments(
     allowed_write_paths: tuple[str, ...],
     agents: tuple[AgentConfig, ...],
     role_routing: tuple[RoleRoutingConfig, ...],
+    routing_matrix: tuple["RoutingMatrixConfig", ...] = (),
+    worker_profile: str = "backend-py",
+    rotation_key: str | None = None,
 ) -> dict[str, PhaseAssignment]:
     """Choose enabled coder/reviewer agents and snapshot their effective runtime settings."""
     tier = routing_tier(risk_level, allowed_write_paths)
-    model_preferences = {
-        "fast": _FAST_MODELS,
-        "standard": _STANDARD_MODELS,
-        "strict": _STRICT_MODELS,
-    }[tier]
-    enabled = tuple(agent for agent in agents if agent.enabled)
-    coder: AgentConfig | None = None
-    selected_model: str | None = None
-    for model_prefix in model_preferences:
-        coder = next(
-            (agent for agent in enabled if _model_match(agent, model_prefix)), None
-        )
-        if coder is not None:
-            selected_model = _model_match(coder, model_prefix)
-            break
-
-    routing = {(item.role, item.phase): item.default_agent for item in role_routing}
-    configured_coder = next(
-        (agent for agent in enabled if agent.agent_id == routing.get(("dev", "code"))),
-        None,
-    )
-    if configured_coder is not None:
-        configured_model = next(
+    matrix = tuple(
+        sorted(
             (
-                model
-                for model_prefix in model_preferences
-                if (model := _model_match(configured_coder, model_prefix)) is not None
+                item
+                for item in routing_matrix
+                if item.task_tier == tier and item.worker_profile == worker_profile
             ),
-            None,
+            key=lambda item: item.priority,
         )
-        if configured_model is not None:
-            coder = configured_coder
-            selected_model = configured_model
-    if coder is None:
-        for model_prefix in model_preferences:
-            coder = next(
-                (agent for agent in enabled if _model_match(agent, model_prefix)), None
-            )
-            if coder is not None:
-                selected_model = _model_match(coder, model_prefix)
-                break
-        if coder is None:
-            default_id = routing.get(("dev", "code"))
-            coder = next(
-                (agent for agent in enabled if agent.agent_id == default_id), None
-            )
-            if coder is None:
-                raise BusinessRuleError("missing enabled default agent for dev.code")
-            selected_model = coder.default_model
-
-    coder_model = selected_model or coder.default_model
-    desired_coder_effort = (
-        "high"
-        if tier in ("standard", "strict") and coder.provider == "openai"
-        else ("medium" if tier == "standard" else coder.default_effort)
     )
+    if not matrix:
+        raise BusinessRuleError(
+            f"no routing matrix candidates for profile={worker_profile!r}, tier={tier!r}"
+        )
+    enabled = tuple(agent for agent in agents if agent.enabled)
+    routing = {(item.role, item.phase): item.default_agent for item in role_routing}
+
+    def choose(
+        role: str,
+        phase: str,
+        *,
+        prefer_distinct_quota: str | None = None,
+        exclude_provider: str | None = None,
+    ):
+        entries = tuple(
+            item for item in matrix if (item.role, item.phase) == (role, phase)
+        )
+        preferred = routing.get((role, phase))
+        candidates = []
+        for item in entries:
+            for agent in enabled:
+                model = _model_match(agent, item.preferred_model)
+                if model is None or (
+                    exclude_provider and agent.provider == exclude_provider
+                ):
+                    continue
+                candidates.append(
+                    (
+                        0
+                        if prefer_distinct_quota is None
+                        or item.quota_bucket != prefer_distinct_quota
+                        else 1,
+                        item.priority,
+                        0 if agent.agent_id == preferred else 1,
+                        agent.agent_id,
+                        item,
+                        agent,
+                        model,
+                    )
+                )
+        if not candidates:
+            if role == "reviewer" and tier == "strict" and exclude_provider:
+                raise BusinessRuleError(
+                    "strict tier requires a cross-provider reviewer"
+                )
+            if role == "dev" and phase == "code":
+                raise BusinessRuleError("missing enabled default agent for dev.code")
+            raise BusinessRuleError(
+                f"no enabled routing candidate for {role}.{phase} profile={worker_profile!r} tier={tier!r}"
+            )
+        candidates.sort(key=lambda value: value[:4])
+        if rotation_key:
+            best_quota_rank = candidates[0][0]
+            best_priority = candidates[0][1]
+            tier_pool = [
+                candidate
+                for candidate in candidates
+                if candidate[0] == best_quota_rank and candidate[1] == best_priority
+            ]
+            digest = hashlib.sha256(
+                f"{rotation_key}:{role}:{phase}:{tier}".encode("utf-8")
+            ).digest()
+            selected = tier_pool[int.from_bytes(digest[:8], "big") % len(tier_pool)]
+        else:
+            selected = candidates[0]
+        _, _, _, _, item, agent, model = selected
+        return agent, model, item
+
+    coder, coder_model, coder_route = choose("dev", "code")
+    desired_coder_effort = coder_route.preferred_effort
     coder_assignment = PhaseAssignment(
         agent=coder.agent_id,
         provider=coder.provider,
         model=coder_model,
         effort=_resolve_compatible_effort(coder_model, desired_coder_effort),
     )
-    reviewer_default = routing.get(("reviewer", "review"))
-    reviewer_candidates = tuple(
-        agent for agent in enabled if agent.provider != coder.provider
+    reviewer, reviewer_model, reviewer_route = choose(
+        "reviewer",
+        "review",
+        prefer_distinct_quota=coder_route.quota_bucket,
+        exclude_provider=coder.provider if tier == "strict" else None,
     )
-    reviewer = next(
-        (agent for agent in reviewer_candidates if agent.agent_id == reviewer_default),
-        None,
-    )
-    if reviewer is None and tier in ("standard", "strict"):
-        reviewer = next(iter(reviewer_candidates), None)
-    if reviewer is None:
-        reviewer = next(
-            (agent for agent in enabled if agent.agent_id == reviewer_default), None
-        )
-    if reviewer is None and tier == "strict" and not reviewer_candidates:
-        raise BusinessRuleError("strict tier requires a cross-provider reviewer")
-    if reviewer is None:
-        raise BusinessRuleError("missing enabled default agent for reviewer.review")
     if tier == "strict" and reviewer.provider == coder.provider:
         raise BusinessRuleError("strict tier requires a cross-provider reviewer")
 
@@ -160,9 +173,9 @@ def snapshot_phase_assignments(
         "reviewer.review": PhaseAssignment(
             agent=reviewer.agent_id,
             provider=reviewer.provider,
-            model=reviewer.default_model,
+            model=reviewer_model,
             effort=_resolve_compatible_effort(
-                reviewer.default_model, reviewer.default_effort
+                reviewer_model, reviewer_route.preferred_effort
             ),
         ),
     }
@@ -186,6 +199,51 @@ class RoleRoutingConfig:
     phase: str
     default_agent: str
     updated_at: float = 0.0
+
+
+@dataclass(frozen=True)
+class RoutingMatrixConfig:
+    role: str
+    phase: str
+    worker_profile: str
+    task_tier: str
+    preferred_model: str
+    preferred_effort: str | None
+    priority: int
+    quota_bucket: str
+    updated_at: float = 0.0
+
+
+def validate_routing_matrix_config(
+    *,
+    role: object,
+    phase: object,
+    worker_profile: object,
+    task_tier: object,
+    preferred_model: object,
+    preferred_effort: object,
+    priority: object,
+    quota_bucket: object,
+    updated_at: float = 0.0,
+) -> RoutingMatrixConfig:
+    valid_role = _validate_slug(role, "role")
+    valid_phase = _validate_slug(phase, "phase")
+    valid_profile = _validate_slug(worker_profile, "worker_profile")
+    if task_tier not in ("fast", "standard", "strict"):
+        raise BusinessRuleError("task_tier must be fast, standard, or strict")
+    if type(priority) is not int or priority < 0:
+        raise BusinessRuleError("priority must be a nonnegative integer")
+    return RoutingMatrixConfig(
+        role=valid_role,
+        phase=valid_phase,
+        worker_profile=valid_profile,
+        task_tier=task_tier,
+        preferred_model=_validate_required_text(preferred_model, "preferred_model"),
+        preferred_effort=_validate_optional_text(preferred_effort, "preferred_effort"),
+        priority=priority,
+        quota_bucket=_validate_slug(quota_bucket, "quota_bucket"),
+        updated_at=updated_at,
+    )
 
 
 def _validate_slug(value: object, field_name: str) -> str:

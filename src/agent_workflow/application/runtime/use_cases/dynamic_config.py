@@ -36,6 +36,7 @@ class GetDynamicConfigUseCase:
         return DynamicConfigSnapshot(
             agents=self._reader.list_agents(),
             role_routing=self._reader.list_role_routing(),
+            routing_matrix=self._reader.list_routing_matrix(),
         )
 
 

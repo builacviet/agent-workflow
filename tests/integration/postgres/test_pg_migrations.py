@@ -60,6 +60,7 @@ def test_postgres_baseline_tables_and_version():
             "publication_intents",
             "agents",
             "role_routing",
+            "routing_matrix",
         }
         assert set(inspector.get_table_names(schema="public")) == expected | {
             "alembic_version"
@@ -99,7 +100,7 @@ def test_postgres_baseline_tables_and_version():
                 conn.execute(
                     sa.text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "pg02o_dispatch_error_code"
+                == "pg02p_data_driven_routing_matrix"
             )
     finally:
         engine.dispose()
@@ -784,7 +785,8 @@ def test_queued_dependency_promotion_migration_matches_model_and_factory():
     )
     graph = ScriptDirectory.from_config(config)
     assert all(len(rev.revision) <= 32 for rev in graph.walk_revisions())
-    assert graph.get_current_head() == EXPECTED_REVISION == "pg02o_dispatch_error_code"
+    assert graph.get_current_head() == "pg02p_data_driven_routing_matrix"
+    assert EXPECTED_REVISION == "pg02p_data_driven_routing_matrix"
     revision = graph.get_revision("pg02j_queued_promotion")
     status_revision = graph.get_revision("pg02m_ready_status")
     current_revision = graph.get_revision("pg02n_ready_null_base_sha")
@@ -821,7 +823,8 @@ def test_dynamic_agent_config_migration_matches_model_and_factory():
         "script_location", str(Path(__file__).resolve().parents[3] / "alembic")
     )
     graph = ScriptDirectory.from_config(config)
-    assert graph.get_current_head() == EXPECTED_REVISION == "pg02o_dispatch_error_code"
+    assert graph.get_current_head() == "pg02p_data_driven_routing_matrix"
+    assert EXPECTED_REVISION == "pg02p_data_driven_routing_matrix"
     revision = graph.get_revision("pg02k_dynamic_agent_config")
     assert revision is not None
     assert revision.down_revision == "pg02j_queued_promotion"
@@ -1032,6 +1035,50 @@ def test_dispatch_error_code_migration_and_check_constraint():
                 )
             }
             assert "error_code" not in cols
+            transaction.rollback()
+    finally:
+        engine.dispose()
+
+
+def test_data_driven_routing_matrix_migration_linear_chain_and_roundtrip():
+    import uuid
+
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+
+    root = Path(__file__).resolve().parents[3]
+    config = Config()
+    config.set_main_option("script_location", str(root / "alembic"))
+    graph = ScriptDirectory.from_config(config)
+    revision = graph.get_revision("pg02p_data_driven_routing_matrix")
+    assert graph.get_heads() == ["pg02p_data_driven_routing_matrix"]
+    assert revision.down_revision == "pg02o_dispatch_error_code"
+
+    schema = "pg02p_" + uuid.uuid4().hex
+    engine = _test_engine()
+    assert engine.url.database in {"workflow_test", "workflow_ci"}
+    try:
+        with engine.connect() as conn, conn.begin() as transaction:
+            conn.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
+            conn.execute(sa.text(f'SET LOCAL search_path TO "{schema}"'))
+
+            with Operations.context(MigrationContext.configure(conn)):
+                revision.module.upgrade()
+
+            tables = set(sa.inspect(conn).get_table_names(schema=schema))
+            assert "routing_matrix" in tables
+            seed_count = conn.execute(
+                sa.text("SELECT COUNT(*) FROM routing_matrix")
+            ).scalar_one()
+            assert seed_count > 0
+
+            with Operations.context(MigrationContext.configure(conn)):
+                revision.module.downgrade()
+
+            tables_after = set(sa.inspect(conn).get_table_names(schema=schema))
+            assert "routing_matrix" not in tables_after
             transaction.rollback()
     finally:
         engine.dispose()

@@ -16,12 +16,15 @@ from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
     RoleRoutingConfig,
+    RoutingMatrixConfig,
     validate_agent_config,
     validate_role_routing,
+    validate_routing_matrix_config,
 )
 from agent_workflow.infrastructure.database.models import (
     AgentConfigRow,
     RoleRoutingRow,
+    RoutingMatrixRow,
 )
 
 
@@ -108,3 +111,35 @@ class PostgresDynamicConfigReader:
     def get_role_routing(self, role: str, phase: str) -> RoleRoutingConfig | None:
         row = self._session.get(RoleRoutingRow, (role, phase))
         return decode_role_routing_row(row) if row is not None else None
+
+    def list_routing_matrix(self) -> tuple[RoutingMatrixConfig, ...]:
+        rows = (
+            self._session.execute(
+                select(RoutingMatrixRow).order_by(
+                    RoutingMatrixRow.priority,
+                    RoutingMatrixRow.role,
+                    RoutingMatrixRow.phase,
+                )
+            )
+            .scalars()
+            .all()
+        )
+        try:
+            return tuple(
+                validate_routing_matrix_config(
+                    role=row.role,
+                    phase=row.phase,
+                    worker_profile=row.worker_profile,
+                    task_tier=row.task_tier,
+                    preferred_model=row.preferred_model,
+                    preferred_effort=row.preferred_effort,
+                    priority=row.priority,
+                    quota_bucket=row.quota_bucket,
+                    updated_at=float(row.updated_at),
+                )
+                for row in rows
+            )
+        except (TypeError, ValueError, BusinessRuleError):
+            raise CorruptedPersistenceDataError(
+                "invalid persisted routing matrix"
+            ) from None

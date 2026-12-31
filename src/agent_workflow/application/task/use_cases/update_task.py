@@ -294,6 +294,7 @@ class UpdateTaskUseCase:
                     self._agent_config_reader,
                     risk_level=risk_level,
                     allowed_write_paths=allowed_write_paths,
+                    rotation_key=task_id,
                 )
 
             now = self._clock()

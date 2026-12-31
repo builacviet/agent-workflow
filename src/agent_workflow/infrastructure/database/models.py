@@ -348,3 +348,28 @@ class RoleRoutingRow(Base):
         ForeignKey("agents.agent_id"), nullable=False
     )
     updated_at: Mapped[float] = mapped_column(Float(precision=53), nullable=False)
+
+
+class RoutingMatrixRow(Base):
+    __tablename__ = "routing_matrix"
+    __table_args__ = (
+        CheckConstraint("priority >= 0", name="routing_matrix_priority_nonnegative"),
+        UniqueConstraint(
+            "role",
+            "phase",
+            "worker_profile",
+            "task_tier",
+            "priority",
+            name="routing_matrix_priority_unique",
+        ),
+    )
+
+    role: Mapped[str] = mapped_column(Text, primary_key=True)
+    phase: Mapped[str] = mapped_column(Text, primary_key=True)
+    worker_profile: Mapped[str] = mapped_column(Text, primary_key=True)
+    task_tier: Mapped[str] = mapped_column(Text, primary_key=True)
+    preferred_model: Mapped[str] = mapped_column(Text, primary_key=True)
+    preferred_effort: Mapped[str | None] = mapped_column(Text)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False)
+    quota_bucket: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[float] = mapped_column(Float(precision=53), nullable=False)

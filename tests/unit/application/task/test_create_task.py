@@ -15,6 +15,7 @@ from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
     RoleRoutingConfig,
+    RoutingMatrixConfig,
     validate_agent_config,
 )
 from agent_workflow.domain.states import WorkflowStatus
@@ -99,6 +100,25 @@ class FakeDynamicConfigReader:
             RoleRoutingConfig("dev", "code", "agy-dev"),
             RoleRoutingConfig("reviewer", "review", "codex-review"),
         )
+        self.matrix = tuple(
+            RoutingMatrixConfig(
+                role, phase, "backend-py", tier, model, "medium", priority, bucket
+            )
+            for role, phase, tier, model, priority, bucket in (
+                ("dev", "code", "fast", "gemini", 10, "gemini"),
+                ("dev", "code", "fast", "gpt-6-luna", 20, "openai"),
+                ("dev", "code", "standard", "gemini", 10, "gemini"),
+                ("dev", "code", "standard", "gpt-6-luna", 20, "openai"),
+                ("dev", "code", "strict", "gemini", 10, "gemini"),
+                ("dev", "code", "strict", "gpt-6-luna", 20, "openai"),
+                ("reviewer", "review", "fast", "gpt-6-luna", 10, "openai"),
+                ("reviewer", "review", "fast", "gemini", 20, "gemini"),
+                ("reviewer", "review", "standard", "gpt-6-luna", 10, "openai"),
+                ("reviewer", "review", "standard", "gemini", 20, "gemini"),
+                ("reviewer", "review", "strict", "gpt-6-luna", 10, "openai"),
+                ("reviewer", "review", "strict", "gemini", 20, "gemini"),
+            )
+        )
 
     def list_agents(self) -> tuple[AgentConfig, ...]:
         return tuple(self.agents.values())
@@ -112,6 +132,9 @@ class FakeDynamicConfigReader:
 
     def list_role_routing(self) -> tuple[RoleRoutingConfig, ...]:
         return self.routing
+
+    def list_routing_matrix(self) -> tuple[RoutingMatrixConfig, ...]:
+        return self.matrix
 
 
 def _agent(
@@ -549,3 +572,59 @@ def test_independent_authorized_task_without_base_sha_is_queued():
     assert result.status == WorkflowStatus.READY
     assert result.base_sha is None
     assert repo.events[-1][-1] == "TASK_AUTHORIZED"
+
+
+def test_strict_tier_resolves_none_providers_from_db_before_cross_provider_check():
+    reader = FakeDynamicConfigReader(
+        (
+            _agent("agy-dev", "google", "gemini-4-neon"),
+            _agent("codex-review", "openai", "gpt-6-luna"),
+        )
+    )
+
+    result = CreateTaskUseCase(
+        FakeUoW(), InMemoryBacklogRepo(), agent_config_reader=reader
+    ).execute(
+        _create_input(
+            phase_assignments={
+                "dev.code": PhaseAssignment("agy-dev", None, "gemini-4-neon", "medium"),
+                "reviewer.review": PhaseAssignment(
+                    "codex-review", None, "gpt-6-luna", "medium"
+                ),
+            },
+            risk_level="high",
+            branch="task/strict-none-provider",
+            base_sha=BASE_SHA,
+            authorize=True,
+        )
+    )
+
+    assert result.phase_assignments["dev.code"].provider == "google"
+    assert result.phase_assignments["reviewer.review"].provider == "openai"
+
+    with pytest.raises(BusinessRuleError, match="cross-provider reviewer"):
+        CreateTaskUseCase(
+            FakeUoW(),
+            InMemoryBacklogRepo(),
+            agent_config_reader=FakeDynamicConfigReader(
+                (
+                    _agent("agy-dev", "google", "gemini-4-neon"),
+                    _agent("agy-review", "google", "gemini-4-neon"),
+                )
+            ),
+        ).execute(
+            _create_input(
+                phase_assignments={
+                    "dev.code": PhaseAssignment(
+                        "agy-dev", None, "gemini-4-neon", "medium"
+                    ),
+                    "reviewer.review": PhaseAssignment(
+                        "agy-review", None, "gemini-4-neon", "medium"
+                    ),
+                },
+                risk_level="high",
+                branch="task/strict-same-provider",
+                base_sha=BASE_SHA,
+                authorize=True,
+            )
+        )

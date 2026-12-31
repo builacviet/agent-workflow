@@ -8,7 +8,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol
 
-from agent_workflow.domain.runtime.dynamic_config import AgentConfig, RoleRoutingConfig
+from agent_workflow.domain.runtime.dynamic_config import (
+    AgentConfig,
+    RoleRoutingConfig,
+    RoutingMatrixConfig,
+)
 
 
 class IDynamicConfigReader(Protocol):
@@ -22,6 +26,8 @@ class IDynamicConfigReader(Protocol):
 
     def get_role_routing(self, role: str, phase: str) -> RoleRoutingConfig | None: ...
 
+    def list_routing_matrix(self) -> tuple[RoutingMatrixConfig, ...]: ...
+
 
 class IDynamicConfigRepository(Protocol):
     def get_agent(self, agent_id: str) -> AgentConfig | None: ...
@@ -29,6 +35,8 @@ class IDynamicConfigRepository(Protocol):
     def list_agents(self) -> tuple[AgentConfig, ...]: ...
 
     def list_role_routing(self) -> tuple[RoleRoutingConfig, ...]: ...
+
+    def list_routing_matrix(self) -> tuple[RoutingMatrixConfig, ...]: ...
 
     def upsert_agent(self, config: AgentConfig, now: float) -> AgentConfig: ...
 
