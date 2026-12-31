@@ -480,10 +480,11 @@ def _select_scoped_test_targets(
             targets.update(
                 _map_changed_sources_to_tests(source_dir, source_root, changed_paths)
             )
-        for raw_path in (*write_paths, *context_paths):
-            path = _normalize_candidate_relpath(raw_path)
-            if path is not None and _is_valid_test_target_relpath(path):
-                _add_if_valid_test_target(targets, source_dir, source_root, path)
+        if not targets:
+            for raw_path in (*write_paths, *context_paths):
+                path = _normalize_candidate_relpath(raw_path)
+                if path is not None and _is_valid_test_target_relpath(path):
+                    _add_if_valid_test_target(targets, source_dir, source_root, path)
     else:
         for raw_path in (*write_paths, *context_paths, *mapped_test_paths):
             path = _normalize_candidate_relpath(raw_path)
