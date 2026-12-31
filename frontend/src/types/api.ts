@@ -163,6 +163,40 @@ export interface UpsertRoleRoutingPayload {
   default_agent: string;
 }
 
+export type TaskTier = 'fast' | 'standard' | 'strict';
+export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export interface RoutingMatrixEntry {
+  role: string;
+  phase: string;
+  worker_profile: string;
+  task_tier: TaskTier;
+  preferred_model: string;
+  preferred_effort: EffortLevel | null;
+  priority: number;
+  quota_bucket: string;
+  updated_at: number;
+}
+
+export interface UpsertRoutingMatrixPayload {
+  role: string;
+  phase: string;
+  worker_profile: string;
+  task_tier: TaskTier;
+  preferred_model: string;
+  preferred_effort: EffortLevel | null;
+  priority: number;
+  quota_bucket: string;
+}
+
+export interface DeleteRoutingMatrixPayload {
+  role: string;
+  phase: string;
+  worker_profile: string;
+  task_tier: TaskTier;
+  preferred_model: string;
+}
+
 export interface TelegramSettings {
   enabled: boolean;
   chat_id: string;
