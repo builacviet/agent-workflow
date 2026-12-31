@@ -572,3 +572,59 @@ def test_independent_authorized_task_without_base_sha_is_queued():
     assert result.status == WorkflowStatus.READY
     assert result.base_sha is None
     assert repo.events[-1][-1] == "TASK_AUTHORIZED"
+
+
+def test_strict_tier_resolves_none_providers_from_db_before_cross_provider_check():
+    reader = FakeDynamicConfigReader(
+        (
+            _agent("agy-dev", "google", "gemini-4-neon"),
+            _agent("codex-review", "openai", "gpt-6-luna"),
+        )
+    )
+
+    result = CreateTaskUseCase(
+        FakeUoW(), InMemoryBacklogRepo(), agent_config_reader=reader
+    ).execute(
+        _create_input(
+            phase_assignments={
+                "dev.code": PhaseAssignment("agy-dev", None, "gemini-4-neon", "medium"),
+                "reviewer.review": PhaseAssignment(
+                    "codex-review", None, "gpt-6-luna", "medium"
+                ),
+            },
+            risk_level="high",
+            branch="task/strict-none-provider",
+            base_sha=BASE_SHA,
+            authorize=True,
+        )
+    )
+
+    assert result.phase_assignments["dev.code"].provider == "google"
+    assert result.phase_assignments["reviewer.review"].provider == "openai"
+
+    with pytest.raises(BusinessRuleError, match="cross-provider reviewer"):
+        CreateTaskUseCase(
+            FakeUoW(),
+            InMemoryBacklogRepo(),
+            agent_config_reader=FakeDynamicConfigReader(
+                (
+                    _agent("agy-dev", "google", "gemini-4-neon"),
+                    _agent("agy-review", "google", "gemini-4-neon"),
+                )
+            ),
+        ).execute(
+            _create_input(
+                phase_assignments={
+                    "dev.code": PhaseAssignment(
+                        "agy-dev", None, "gemini-4-neon", "medium"
+                    ),
+                    "reviewer.review": PhaseAssignment(
+                        "agy-review", None, "gemini-4-neon", "medium"
+                    ),
+                },
+                risk_level="high",
+                branch="task/strict-same-provider",
+                base_sha=BASE_SHA,
+                authorize=True,
+            )
+        )

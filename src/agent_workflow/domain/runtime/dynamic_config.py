@@ -5,6 +5,7 @@ Dependencies: Canonical domain exceptions and task backlog phase assignment type
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -68,6 +69,7 @@ def snapshot_phase_assignments(
     role_routing: tuple[RoleRoutingConfig, ...],
     routing_matrix: tuple["RoutingMatrixConfig", ...] = (),
     worker_profile: str = "backend-py",
+    rotation_key: str | None = None,
 ) -> dict[str, PhaseAssignment]:
     """Choose enabled coder/reviewer agents and snapshot their effective runtime settings."""
     tier = routing_tier(risk_level, allowed_write_paths)
@@ -131,7 +133,22 @@ def snapshot_phase_assignments(
             raise BusinessRuleError(
                 f"no enabled routing candidate for {role}.{phase} profile={worker_profile!r} tier={tier!r}"
             )
-        _, _, _, _, item, agent, model = min(candidates, key=lambda value: value[:4])
+        candidates.sort(key=lambda value: value[:4])
+        if rotation_key:
+            best_quota_rank = candidates[0][0]
+            best_priority = candidates[0][1]
+            tier_pool = [
+                candidate
+                for candidate in candidates
+                if candidate[0] == best_quota_rank and candidate[1] == best_priority
+            ]
+            digest = hashlib.sha256(
+                f"{rotation_key}:{role}:{phase}:{tier}".encode("utf-8")
+            ).digest()
+            selected = tier_pool[int.from_bytes(digest[:8], "big") % len(tier_pool)]
+        else:
+            selected = candidates[0]
+        _, _, _, _, item, agent, model = selected
         return agent, model, item
 
     coder, coder_model, coder_route = choose("dev", "code")

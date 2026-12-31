@@ -864,3 +864,236 @@ def test_snapshot_phase_assignments_never_pairs_suffix_with_conflicting_effort()
     )
     assert strict_agy_reviewer["reviewer.review"].model == "gemini-4-hydrogen-low"
     assert strict_agy_reviewer["reviewer.review"].effort == "low"
+
+
+def test_routing_matrix_excludes_disabled_agents_and_fails_closed():
+    disabled_primary = AgentConfig(
+        agent_id="agy-dev",
+        runtime="agy",
+        provider="google",
+        default_model="gemini-4-hydrogen",
+        default_effort="medium",
+        allowed_models=("gemini-4-hydrogen",),
+        enabled=False,
+    )
+    fallback_dev = AgentConfig(
+        agent_id="agy-fallback",
+        runtime="agy",
+        provider="google",
+        default_model="gemini-helium",
+        default_effort="medium",
+        allowed_models=("gemini-helium",),
+        enabled=True,
+    )
+    reviewer = AgentConfig(
+        agent_id="codex-review",
+        runtime="codex",
+        provider="openai",
+        default_model="gpt-6-luna",
+        default_effort="medium",
+        allowed_models=("gpt-6-luna",),
+        enabled=True,
+    )
+    matrix = (
+        RoutingMatrixConfig(
+            "dev",
+            "code",
+            "backend-py",
+            "fast",
+            "gemini-4-hydrogen",
+            "medium",
+            10,
+            "gemini",
+        ),
+        RoutingMatrixConfig(
+            "dev", "code", "backend-py", "fast", "gemini-helium", "medium", 20, "gemini"
+        ),
+        RoutingMatrixConfig(
+            "reviewer",
+            "review",
+            "backend-py",
+            "fast",
+            "gpt-6-luna",
+            "medium",
+            10,
+            "openai",
+        ),
+    )
+
+    result = snapshot_phase_assignments(
+        risk_level="low",
+        allowed_write_paths=("src/example.py",),
+        agents=(disabled_primary, fallback_dev, reviewer),
+        role_routing=(),
+        routing_matrix=matrix,
+    )
+    assert result["dev.code"].agent == "agy-fallback"
+    assert result["dev.code"].model == "gemini-helium"
+
+    with pytest.raises(BusinessRuleError, match="missing enabled default agent"):
+        snapshot_phase_assignments(
+            risk_level="low",
+            allowed_write_paths=("src/example.py",),
+            agents=(
+                disabled_primary,
+                AgentConfig(
+                    agent_id="agy-fallback",
+                    runtime="agy",
+                    provider="google",
+                    default_model="gemini-helium",
+                    default_effort="medium",
+                    allowed_models=("gemini-helium",),
+                    enabled=False,
+                ),
+                reviewer,
+            ),
+            role_routing=(),
+            routing_matrix=matrix,
+        )
+
+
+def test_routing_matrix_prefers_distinct_quota_bucket_and_rotates_deterministically():
+    agy_gemini = AgentConfig(
+        agent_id="agy-gemini",
+        runtime="agy",
+        provider="google",
+        default_model="gemini-4-neon",
+        default_effort="medium",
+        allowed_models=("gemini-4-neon",),
+        enabled=True,
+    )
+    agy_claude = AgentConfig(
+        agent_id="agy-claude",
+        runtime="agy",
+        provider="google",
+        default_model="claude-opus-5-5",
+        default_effort="medium",
+        allowed_models=("claude-opus-5-5",),
+        enabled=True,
+    )
+    codex = AgentConfig(
+        agent_id="codex-dev",
+        runtime="codex",
+        provider="openai",
+        default_model="gpt-6-luna",
+        default_effort="high",
+        allowed_models=("gpt-6-luna",),
+        enabled=True,
+    )
+    standard_matrix = (
+        RoutingMatrixConfig(
+            "dev",
+            "code",
+            "backend-py",
+            "standard",
+            "gemini-4-neon",
+            "medium",
+            10,
+            "gemini",
+        ),
+        RoutingMatrixConfig(
+            "dev", "code", "backend-py", "standard", "gpt-6-luna", "high", 10, "openai"
+        ),
+        RoutingMatrixConfig(
+            "reviewer",
+            "review",
+            "backend-py",
+            "standard",
+            "gemini-4-neon",
+            "medium",
+            10,
+            "gemini",
+        ),
+        RoutingMatrixConfig(
+            "reviewer",
+            "review",
+            "backend-py",
+            "standard",
+            "claude-opus-5-5",
+            "medium",
+            20,
+            "claude",
+        ),
+    )
+
+    # Same provider='google' on agy, distinct quota_bucket ('gemini' vs 'claude') is preferred.
+    chosen_standard = snapshot_phase_assignments(
+        risk_level="medium",
+        allowed_write_paths=("src/example.py",),
+        agents=(agy_gemini, agy_claude),
+        role_routing=(),
+        routing_matrix=standard_matrix,
+    )
+    assert chosen_standard["dev.code"].agent == "agy-gemini"
+    assert chosen_standard["reviewer.review"].agent == "agy-claude"
+    assert chosen_standard["reviewer.review"].provider == "google"
+
+    # Strict tier enforces distinct provider even when quota_bucket differs.
+    strict_matrix = (
+        RoutingMatrixConfig(
+            "dev",
+            "code",
+            "backend-py",
+            "strict",
+            "gemini-4-neon",
+            "medium",
+            10,
+            "gemini",
+        ),
+        RoutingMatrixConfig(
+            "reviewer",
+            "review",
+            "backend-py",
+            "strict",
+            "claude-opus-5-5",
+            "medium",
+            10,
+            "claude",
+        ),
+    )
+    with pytest.raises(BusinessRuleError, match="cross-provider reviewer"):
+        snapshot_phase_assignments(
+            risk_level="high",
+            allowed_write_paths=("src/example.py",),
+            agents=(agy_gemini, agy_claude),
+            role_routing=(),
+            routing_matrix=strict_matrix,
+        )
+
+    # Deterministic rotation distributes selections across eligible candidates.
+    selected_agents = {
+        snapshot_phase_assignments(
+            risk_level="medium",
+            allowed_write_paths=("src/example.py",),
+            agents=(agy_gemini, agy_claude, codex),
+            role_routing=(),
+            routing_matrix=standard_matrix,
+            rotation_key=f"TASK-{idx}",
+        )["dev.code"].agent
+        for idx in range(20)
+    }
+    assert selected_agents == {"agy-gemini", "codex-dev"}
+
+
+def test_list_routing_matrix_fails_closed_on_corrupted_domain_value():
+    from agent_workflow.infrastructure.database.models import RoutingMatrixRow
+
+    with _sqlite_session() as session:
+        session.add(
+            RoutingMatrixRow(
+                role="dev",
+                phase="code",
+                worker_profile="backend-py",
+                task_tier="invalid-tier",
+                preferred_model="gemini-4-hydrogen",
+                preferred_effort="medium",
+                priority=10,
+                quota_bucket="gemini",
+                updated_at=1.0,
+            )
+        )
+        session.commit()
+
+        reader = PostgresDynamicConfigReader(session)
+        with pytest.raises(CorruptedPersistenceDataError):
+            reader.list_routing_matrix()

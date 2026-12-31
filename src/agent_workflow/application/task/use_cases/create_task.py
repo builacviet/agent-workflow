@@ -132,6 +132,7 @@ def snapshot_authorized_phase_assignments(
     *,
     risk_level: str,
     allowed_write_paths: tuple[str, ...],
+    rotation_key: str | None = None,
 ) -> dict[str, PhaseAssignment]:
     """Fill missing phase assignments at authorization using current dynamic config."""
     if agent_config_reader is None:
@@ -142,6 +143,7 @@ def snapshot_authorized_phase_assignments(
         agents=agent_config_reader.list_agents(),
         role_routing=agent_config_reader.list_role_routing(),
         routing_matrix=agent_config_reader.list_routing_matrix(),
+        rotation_key=rotation_key,
     )
     assignments = {**defaults, **phase_assignments}
     agents_by_id = agent_config_reader.get_agents_by_ids(
@@ -278,6 +280,7 @@ class CreateTaskUseCase:
                     self._agent_config_reader,
                     risk_level=risk_level,
                     allowed_write_paths=allowed_write_paths,
+                    rotation_key=task_id,
                 )
             validate_task_phase_assignments_against_db(
                 phase_assignments, self._agent_config_reader

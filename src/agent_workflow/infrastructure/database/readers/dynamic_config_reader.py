@@ -135,11 +135,11 @@ class PostgresDynamicConfigReader:
                     preferred_effort=row.preferred_effort,
                     priority=row.priority,
                     quota_bucket=row.quota_bucket,
-                    updated_at=row.updated_at,
+                    updated_at=float(row.updated_at),
                 )
                 for row in rows
             )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, BusinessRuleError):
             raise CorruptedPersistenceDataError(
                 "invalid persisted routing matrix"
             ) from None

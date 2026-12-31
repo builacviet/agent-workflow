@@ -5,7 +5,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "pg02p_data_driven_routing_matrix"
-down_revision = ("pg02o_dispatch_error_code", "pg02n_ready_null_base_sha")
+down_revision = "pg02o_dispatch_error_code"
 branch_labels = None
 depends_on = None
 

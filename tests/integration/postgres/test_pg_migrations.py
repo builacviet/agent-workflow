@@ -1038,3 +1038,47 @@ def test_dispatch_error_code_migration_and_check_constraint():
             transaction.rollback()
     finally:
         engine.dispose()
+
+
+def test_data_driven_routing_matrix_migration_linear_chain_and_roundtrip():
+    import uuid
+
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+
+    root = Path(__file__).resolve().parents[3]
+    config = Config()
+    config.set_main_option("script_location", str(root / "alembic"))
+    graph = ScriptDirectory.from_config(config)
+    revision = graph.get_revision("pg02p_data_driven_routing_matrix")
+    assert graph.get_heads() == ["pg02p_data_driven_routing_matrix"]
+    assert revision.down_revision == "pg02o_dispatch_error_code"
+
+    schema = "pg02p_" + uuid.uuid4().hex
+    engine = _test_engine()
+    assert engine.url.database in {"workflow_test", "workflow_ci"}
+    try:
+        with engine.connect() as conn, conn.begin() as transaction:
+            conn.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
+            conn.execute(sa.text(f'SET LOCAL search_path TO "{schema}"'))
+
+            with Operations.context(MigrationContext.configure(conn)):
+                revision.module.upgrade()
+
+            tables = set(sa.inspect(conn).get_table_names(schema=schema))
+            assert "routing_matrix" in tables
+            seed_count = conn.execute(
+                sa.text("SELECT COUNT(*) FROM routing_matrix")
+            ).scalar_one()
+            assert seed_count > 0
+
+            with Operations.context(MigrationContext.configure(conn)):
+                revision.module.downgrade()
+
+            tables_after = set(sa.inspect(conn).get_table_names(schema=schema))
+            assert "routing_matrix" not in tables_after
+            transaction.rollback()
+    finally:
+        engine.dispose()

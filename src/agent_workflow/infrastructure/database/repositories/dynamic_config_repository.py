@@ -9,7 +9,11 @@ import json
 
 from sqlalchemy.orm import Session
 
-from agent_workflow.domain.runtime.dynamic_config import AgentConfig, RoleRoutingConfig
+from agent_workflow.domain.runtime.dynamic_config import (
+    AgentConfig,
+    RoleRoutingConfig,
+    RoutingMatrixConfig,
+)
 from agent_workflow.infrastructure.database.models import (
     AgentConfigRow,
     RoleRoutingRow,
@@ -39,7 +43,7 @@ class PostgresDynamicConfigRepository:
     def list_role_routing(self) -> tuple[RoleRoutingConfig, ...]:
         return self._reader.list_role_routing()
 
-    def list_routing_matrix(self):
+    def list_routing_matrix(self) -> tuple[RoutingMatrixConfig, ...]:
         return self._reader.list_routing_matrix()
 
     def upsert_agent(self, config: AgentConfig, now: float) -> AgentConfig:
