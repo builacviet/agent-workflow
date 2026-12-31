@@ -58,6 +58,7 @@ from agent_workflow.application.techlead.use_cases.verify_github_identity import
 from agent_workflow.application.techlead.use_cases.verify_notion_identity import (
     VerifyNotionIdentityUseCase,
 )
+from agent_workflow.contracts.error_codes import classify_error_detail
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.protected_paths import is_protected_path
 from agent_workflow.domain.states import WorkflowStatus
@@ -587,8 +588,6 @@ def register_tools(
             "log_tail": [],
         }
         if include_diagnostics:
-            from agent_workflow.contracts.error_codes import classify_error_detail
-
             snapshot["error_info"] = (
                 asdict(classify_error_detail(""))
                 if task.status

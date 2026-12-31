@@ -3,6 +3,7 @@ Responsibility: Configure the MCP transport and register tools with their provid
 Dependencies: MCP SDK, Composition dependency providers and MCP tool adapters.
 """
 
+import json
 import os
 import re
 from datetime import datetime, timezone
@@ -190,8 +191,6 @@ def build_mcp_server() -> FastMCP:
         if isinstance(tools, dict)
         else []
     )
-    import json
-
     TELEMETRY.set_schema_bytes(
         len(json.dumps(schema, default=str, separators=(",", ":")).encode())
     )
