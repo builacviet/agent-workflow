@@ -31,6 +31,7 @@ Status is expressed by each section. Reference documents that mix current and ol
 | [`docs/guides/techlead-operating-procedure.md`](guides/techlead-operating-procedure.md) | Compatibility entrypoint and section links to roles/tech-lead.md | Old inbound links only |
 | [`docs/handoff.md`](handoff.md) | Compatibility entrypoint to handoff template and archive | Old inbound links only |
 | [`docs/guides/local-worktrees.md`](guides/local-worktrees.md) | Manual isolated Git worktrees | Worktree setup |
+| [`docs/guides/manual-development-fallback.md`](guides/manual-development-fallback.md) | 4-step manual fallback workflow, current model/tier & `routing_matrix` guidance, and `error_code` diagnostics | Explicit manual DEVELOPMENT fallback outside `--watch` |
 | [`docs/guides/controller-configuration.md`](guides/controller-configuration.md) | Controller YAML/configuration guide | Configuration work |
 | [`docs/guides/dispatch-recovery.md`](guides/dispatch-recovery.md) | Uncertain dispatch recovery and historical evidence | Recovery; verify current source |
 | [`docs/guides/mcp-techlead-integrations.md`](guides/mcp-techlead-integrations.md) | Tech Lead integration and identity guidance | Connector setup/troubleshooting |
