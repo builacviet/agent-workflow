@@ -75,6 +75,11 @@ def submission_allowed(
     return False
 
 
+NON_BLOCKING_FINDING_SEVERITIES: frozenset[str] = frozenset(
+    {"low", "minor", "suggestion"}
+)
+
+
 def verdict_allowed(
     round_number: int,
     verdict: str,

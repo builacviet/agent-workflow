@@ -324,3 +324,59 @@ def test_typed_submission_snapshots_prior_resolutions():
     assert submitted.prior_resolutions == {"F": "FIXED"}
     with pytest.raises(TypeError):
         submitted.prior_resolutions["F"] = "NOT_VERIFIED"
+
+
+@pytest.mark.parametrize("severity", ["low", "minor", "suggestion"])
+def test_approved_submission_allows_non_blocking_findings(severity):
+    uow = MagicMock(spec=IUnitOfWork)
+    repo = Mock()
+    repo.lock_task.return_value = replace(TASK, status=WorkflowStatus.IN_REVIEW)
+    repo.has_successful_ci.return_value = True
+    repo.prior_findings.return_value = set()
+    repo.find_claim.return_value = ClaimFacts(
+        "token", "lead", HEAD, 101, "ACTIVE", None
+    )
+    case = SubmitReviewUseCase(
+        uow, repo, clock=lambda: 100.0, token=lambda: "t", require_ci=True
+    )
+
+    result = case.execute(
+        SubmitReviewInput(
+            submission(
+                verdict=WorkflowStatus.APPROVED,
+                findings=(replace(FINDING, severity=severity),),
+            ),
+            "lead",
+        )
+    )
+
+    assert result.verdict == WorkflowStatus.APPROVED.value
+    uow.commit.assert_called_once()
+
+
+@pytest.mark.parametrize("severity", ["medium", "high", "critical"])
+def test_approved_submission_rejects_blocking_findings(severity):
+    uow = MagicMock(spec=IUnitOfWork)
+    repo = Mock()
+    repo.lock_task.return_value = replace(TASK, status=WorkflowStatus.IN_REVIEW)
+    repo.has_successful_ci.return_value = True
+    repo.prior_findings.return_value = set()
+    repo.find_claim.return_value = ClaimFacts(
+        "token", "lead", HEAD, 101, "ACTIVE", None
+    )
+    case = SubmitReviewUseCase(
+        uow, repo, clock=lambda: 100.0, token=lambda: "t", require_ci=True
+    )
+
+    with pytest.raises(BusinessRuleError, match="approval requires no new findings"):
+        case.execute(
+            SubmitReviewInput(
+                submission(
+                    verdict=WorkflowStatus.APPROVED,
+                    findings=(replace(FINDING, severity=severity),),
+                ),
+                "lead",
+            )
+        )
+
+    uow.commit.assert_not_called()

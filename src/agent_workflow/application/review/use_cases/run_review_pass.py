@@ -56,7 +56,10 @@ from agent_workflow.application.review.use_cases.write_contracts import (
 from agent_workflow.application.runtime.dtos import RuntimeSpec
 from agent_workflow.application.runtime.prompts import load_and_format_instructions
 from agent_workflow.domain.exceptions import BusinessRuleError
-from agent_workflow.domain.review.policy import verdict_allowed
+from agent_workflow.domain.review.policy import (
+    NON_BLOCKING_FINDING_SEVERITIES,
+    verdict_allowed,
+)
 from agent_workflow.domain.states import WorkflowStatus
 
 logger = logging.getLogger(__name__)
@@ -246,7 +249,7 @@ def validate_verdict_payload(
             finding.finding_id
             for finding in findings
             if verdict is not WorkflowStatus.APPROVED
-            or finding.severity not in {"low", "minor", "suggestion"}
+            or finding.severity not in NON_BLOCKING_FINDING_SEVERITIES
         ],
     )
     return verdict, summary, findings, resolutions
