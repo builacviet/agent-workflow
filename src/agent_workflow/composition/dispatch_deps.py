@@ -6,6 +6,7 @@ Dependencies: Application Dispatch and runtime services, PostgreSQL and Worker a
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from functools import partial
 from typing import Protocol
 
@@ -50,6 +51,10 @@ from agent_workflow.composition.review_deps import create_get_review_context_use
 from agent_workflow.composition.task_handoff_deps import PostgresHandoffProvider
 from agent_workflow.composition.worker_deps import create_runtime_adapters
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
+from agent_workflow.domain.runtime.dynamic_config import RuntimeModelConfig
+from agent_workflow.infrastructure.database.readers.dynamic_config_reader import (
+    PostgresDynamicConfigReader,
+)
 from agent_workflow.infrastructure.database.repositories.dispatch_ledger import (
     PostgresDispatchLedger,
 )
@@ -133,7 +138,14 @@ def _resolve_runtime_allowed_models(
     config: WorkerSettings,
     app_config: AppConfig,
     runtime: str,
+    runtime_models: tuple[RuntimeModelConfig, ...] = (),
 ) -> tuple[str, ...] | None:
+    if runtime_models:
+        return tuple(
+            item.model
+            for item in runtime_models
+            if item.runtime == runtime and item.enabled
+        )
     models: list[str] = []
     seen: set[str] = set()
 
@@ -162,16 +174,38 @@ def _resolve_runtime_allowed_models(
 def _build_runtime_registry(
     config: WorkerSettings,
     app_config: AppConfig,
+    runtime_models: tuple[RuntimeModelConfig, ...] = (),
+    *,
+    registry_provider: Callable[[], RuntimeRegistry] | None = None,
 ) -> RuntimeRegistry:
     plugins: list[IAgentRuntimePlugin] = []
     for runtime, plugin_factory in _RUNTIME_PLUGIN_FACTORIES.items():
         image_id = _resolve_runtime_image_id(config, app_config, runtime)
         if image_id is not None:
-            models = _resolve_runtime_allowed_models(config, app_config, runtime)
-            plugins.append(plugin_factory(image_id, allowed_models=models))
-    if not plugins:
+            models = _resolve_runtime_allowed_models(
+                config, app_config, runtime, runtime_models
+            )
+            # An empty runtime catalog never falls back to the offline plugin defaults.
+            if runtime_models and not models:
+                continue
+            plugin = plugin_factory(image_id, allowed_models=models)
+            if runtime_models:
+                allowed = {
+                    (item.provider, item.model, effort)
+                    for item in runtime_models
+                    if item.enabled and item.runtime == runtime
+                    for effort in (None, *item.supported_efforts)
+                }
+                combinations = plugin.manifest.supported_combinations & allowed
+                if not combinations:
+                    continue
+                plugin.manifest = replace(
+                    plugin.manifest, supported_combinations=combinations
+                )
+            plugins.append(plugin)
+    if not plugins and not runtime_models:
         plugins.append(CodexCLIPlugin(config.agent_runtime_image_id))
-    return RuntimeRegistry(tuple(plugins))
+    return RuntimeRegistry(tuple(plugins), registry_provider=registry_provider)
 
 
 @contextmanager
@@ -196,6 +230,17 @@ def compose_dispatch_execution(
     validate_dispatch_worker_config(config, registry)
     owner_notifier = load_optional_owner_notifier(environ)
     with PostgresFactory.open(app_config) as factory:
+
+        def current_registry() -> RuntimeRegistry:
+            with factory.get_scoped_session() as session:
+                models = PostgresDynamicConfigReader(session).list_runtime_models()
+            if not models:
+                raise RuntimeAdmissionError("runtime model catalog is empty")
+            return _build_runtime_registry(config, app_config, models)
+
+        registry = _build_runtime_registry(
+            config, app_config, registry_provider=current_registry
+        )
         if isinstance(owner_notifier, NoOpOwnerNotifier):
             use_case = create_dispatch_use_case(
                 config, factory, registry=registry, app_config=app_config

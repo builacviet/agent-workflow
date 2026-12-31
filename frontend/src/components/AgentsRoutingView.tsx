@@ -2,6 +2,9 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
 import {
   deleteAgent,
+  deleteRuntimeModel,
+  listRuntimeModels,
+  upsertRuntimeModel,
   getStoredAuthToken,
   listAgentCatalog,
   listAgents,
@@ -12,6 +15,8 @@ import {
 import type {
   AgentCatalogEntry,
   AgentConfig,
+  RuntimeModelConfig,
+  UpsertRuntimeModelPayload,
   DeleteRoutingMatrixPayload,
   EffortLevel,
   RoleRoutingConfig,
@@ -117,6 +122,7 @@ async function requestRoutingMatrix<T>(
 }
 
 export function AgentsRoutingView() {
+  const [runtimeModels, setRuntimeModels] = useState<RuntimeModelConfig[]>([]);
   const [catalog, setCatalog] = useState<AgentCatalogEntry[]>([]);
   const [agents, setAgents] = useState<AgentDraft[]>([]);
   const [routings, setRoutings] = useState<RoleRoutingConfig[]>([]);
@@ -173,14 +179,16 @@ export function AgentsRoutingView() {
     setLoading(true);
     setError('');
     try {
-      const [agentList, routingList, catalogList, matrixData] = await Promise.all([
+      const [agentList, routingList, catalogList, matrixData, modelList] = await Promise.all([
         listAgents(),
         listRoleRouting(),
         listAgentCatalog(),
         requestRoutingMatrix<{ routing_matrix: RoutingMatrixEntry[] }>(
           '/api/routing-matrix',
         ),
+        listRuntimeModels(),
       ]);
+      setRuntimeModels(modelList);
       setAgents(agentList.map(toDraft));
       setRoutings(routingList);
       setCatalog(catalogList);
@@ -615,7 +623,7 @@ export function AgentsRoutingView() {
               />
               <input
                 type="text"
-                placeholder="allowed_models (comma-separated)"
+                placeholder="Allowed models (blank = inherit enabled catalog)"
                 value={newAgent.allowed_models_text}
                 onChange={(e) =>
                   setNewAgent((p) => ({
@@ -762,6 +770,8 @@ export function AgentsRoutingView() {
                       <td className="px-4 py-2.5">
                         <input
                           type="text"
+                          placeholder="Blank = inherit enabled catalog"
+                          aria-label={`Allowed models for ${agent.agent_id}`}
                           value={agent.allowed_models_text}
                           onChange={(e) =>
                             handleAgentField(
@@ -770,7 +780,6 @@ export function AgentsRoutingView() {
                               e.target.value,
                             )
                           }
-                          placeholder="model-a, model-b"
                           className="w-56 rounded border border-[#E5E7EB] bg-white px-2 py-1 font-mono text-xs text-[#111827] focus:border-[#111827] focus:outline-none"
                         />
                       </td>
@@ -807,6 +816,8 @@ export function AgentsRoutingView() {
             </table>
           </div>
         </section>
+
+        <RuntimeModelsEditor models={runtimeModels} onReload={loadData} />
 
         {/* Role Routing Table */}
         <section className="overflow-hidden rounded-lg border border-[#E5E7EB] bg-white">
@@ -1212,5 +1223,98 @@ export function AgentsRoutingView() {
         </section>
       </div>
     </div>
+  );
+}
+
+
+type RuntimeModelDraft = UpsertRuntimeModelPayload & { effortsText: string };
+const emptyRuntimeModel: RuntimeModelDraft = {
+  runtime: 'codex', model: '', provider: 'openai', quota_bucket: 'openai',
+  supported_efforts: [], effortsText: 'low, medium, high, xhigh', enabled: true,
+};
+
+function RuntimeModelsEditor({ models, onReload }: {
+  models: RuntimeModelConfig[];
+  onReload: () => Promise<void>;
+}) {
+  const [drafts, setDrafts] = useState<RuntimeModelDraft[]>([]);
+  const [newModel, setNewModel] = useState<RuntimeModelDraft>({ ...emptyRuntimeModel });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  useEffect(() => {
+    setDrafts(models.map((model) => ({ ...model, effortsText: model.supported_efforts.join(', ') })));
+  }, [models]);
+
+  const save = async (draft: RuntimeModelDraft, creating = false) => {
+    setError(''); setNotice(''); setBusy(true);
+    try {
+      const efforts = draft.effortsText.split(',').map((effort) => effort.trim()).filter(Boolean);
+      const levels: string[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+      if (efforts.some((effort) => !levels.includes(effort)) || new Set(efforts).size !== efforts.length) {
+        throw new Error('Efforts must be unique values: low, medium, high, xhigh, max. Leave blank for no effort support.');
+      }
+      await upsertRuntimeModel({ runtime: draft.runtime.trim(), model: draft.model.trim(),
+        provider: draft.provider.trim(), quota_bucket: draft.quota_bucket.trim(),
+        supported_efforts: efforts as EffortLevel[], enabled: draft.enabled });
+      if (creating) setNewModel({ ...emptyRuntimeModel });
+      setNotice(`Saved ${draft.runtime} / ${draft.model}.`);
+      await onReload();
+    } catch (err) { setError((err as Error).message || 'Failed to save runtime model.'); }
+    finally { setBusy(false); }
+  };
+  const remove = async (draft: RuntimeModelDraft) => {
+    if (!window.confirm(`Delete ${draft.runtime} / ${draft.model}? Existing assignments using this model may be blocked.`)) return;
+    setError(''); setNotice(''); setBusy(true);
+    try {
+      await deleteRuntimeModel(draft.runtime, draft.model);
+      setNotice(`Deleted ${draft.runtime} / ${draft.model}.`);
+      await onReload();
+    } catch (err) { setError((err as Error).message || 'Failed to delete runtime model.'); }
+    finally { setBusy(false); }
+  };
+  const fields = (draft: RuntimeModelDraft, update: (next: RuntimeModelDraft) => void, creating: boolean) => (
+    <>
+      {(['runtime', 'model', 'provider', 'quota_bucket', 'effortsText'] as const).map((field) => (
+        <td key={field} className="px-3 py-2">
+          <input aria-label={`${field} for ${creating ? 'new runtime model' : `${draft.runtime}/${draft.model}`}`}
+            placeholder={field === 'effortsText' ? 'Blank = no efforts' : field}
+            value={draft[field]} disabled={busy || (!creating && (field === 'runtime' || field === 'model'))}
+            onChange={(e) => update({ ...draft, [field]: e.target.value })}
+            className="w-full min-w-24 rounded border border-[#E5E7EB] px-2 py-1 font-mono text-xs disabled:bg-[#F7F8FA]" />
+        </td>
+      ))}
+      <td className="px-3 py-2"><input type="checkbox" aria-label={`Enabled for ${creating ? 'new runtime model' : `${draft.runtime}/${draft.model}`}`}
+        checked={draft.enabled} disabled={busy} onChange={(e) => update({ ...draft, enabled: e.target.checked })} /></td>
+    </>
+  );
+  return (
+    <section className="overflow-hidden rounded-lg border border-[#E5E7EB] bg-white">
+      <div className="border-b border-[#E5E7EB] px-4 py-3">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">Runtime Models ({models.length})</h2>
+        <p className="mt-1 text-xs text-[#6B7280]">Agents with blank Allowed Models inherit enabled entries for their runtime and provider. Explicit lists restrict this catalog.</p>
+      </div>
+      {error && <p role="alert" className="px-4 py-2 text-xs text-red-700">{error}</p>}
+      {notice && <p role="status" className="px-4 py-2 text-xs text-green-700">{notice}</p>}
+      <div className="overflow-x-auto"><table className="w-full text-left text-xs">
+        <thead className="bg-[#F7F8FA] text-[#6B7280]"><tr>
+          {['Runtime', 'Model', 'Provider', 'Quota Bucket', 'Efforts (comma-separated)', 'Enabled', 'Actions'].map((label) => <th key={label} className="px-3 py-2">{label}</th>)}
+        </tr></thead>
+        <tbody className="divide-y divide-[#E5E7EB]">
+          {drafts.length === 0 && <tr><td colSpan={7} className="px-4 py-5 text-[#6B7280]">No runtime models configured.</td></tr>}
+          {drafts.map((draft, index) => <tr key={`${draft.runtime}:${draft.model}`}>
+            {fields(draft, (next) => setDrafts((prev) => prev.map((item, i) => i === index ? next : item)), false)}
+            <td className="whitespace-nowrap px-3 py-2">
+              <button type="button" disabled={busy} onClick={() => void save(draft)} className="mr-2 rounded border px-2 py-1 disabled:opacity-50">Save</button>
+              <button type="button" disabled={busy} onClick={() => void remove(draft)} className="rounded border border-red-200 px-2 py-1 text-red-700 disabled:opacity-50">Delete</button>
+            </td>
+          </tr>)}
+          <tr className="bg-[#F7F8FA]">{fields(newModel, setNewModel, true)}
+            <td className="px-3 py-2"><button type="button" disabled={busy || !newModel.runtime.trim() || !newModel.model.trim() || !newModel.provider.trim() || !newModel.quota_bucket.trim()}
+              onClick={() => void save(newModel, true)} className="whitespace-nowrap rounded bg-[#111827] px-3 py-1 text-white disabled:opacity-50">Add Model</button></td>
+          </tr>
+        </tbody>
+      </table></div>
+    </section>
   );
 }

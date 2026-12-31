@@ -1,6 +1,8 @@
 import type {
   AgentCatalogEntry,
   AgentConfig,
+  RuntimeModelConfig,
+  UpsertRuntimeModelPayload,
   CreateTaskPayload,
   RoleRoutingConfig,
   TaskDetail,
@@ -460,4 +462,21 @@ export function subscribeTaskLogs(
     onEvent: (payload) => onLog(payload),
     onConnectionChange,
   });
+}
+
+
+export async function listRuntimeModels(): Promise<RuntimeModelConfig[]> {
+  const data = await requestJson<{ runtime_models: RuntimeModelConfig[] }>('/api/runtime-models');
+  return data.runtime_models;
+}
+
+export async function upsertRuntimeModel(payload: UpsertRuntimeModelPayload): Promise<RuntimeModelConfig> {
+  const data = await requestJson<{ runtime_model: RuntimeModelConfig }>('/api/runtime-models', {
+    method: 'PUT', body: JSON.stringify(payload),
+  });
+  return data.runtime_model;
+}
+
+export async function deleteRuntimeModel(runtime: string, model: string): Promise<void> {
+  await requestJson('/api/runtime-models', { method: 'DELETE', body: JSON.stringify({ runtime, model }) });
 }

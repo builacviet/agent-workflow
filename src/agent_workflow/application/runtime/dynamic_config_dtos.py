@@ -11,6 +11,7 @@ from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
     RoleRoutingConfig,
     RoutingMatrixConfig,
+    RuntimeModelConfig,
 )
 
 
@@ -19,6 +20,7 @@ class DynamicConfigSnapshot:
     agents: tuple[AgentConfig, ...]
     role_routing: tuple[RoleRoutingConfig, ...]
     routing_matrix: tuple[RoutingMatrixConfig, ...] = ()
+    runtime_models: tuple[RuntimeModelConfig, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -27,7 +29,7 @@ class UpsertAgentConfigInput:
     runtime: str
     provider: str
     default_model: str
-    allowed_models: tuple[str, ...]
+    allowed_models: tuple[str, ...] = ()
     default_effort: str | None = None
     enabled: bool = True
 
@@ -37,3 +39,13 @@ class UpsertRoleRoutingInput:
     role: str
     phase: str
     default_agent: str
+
+
+@dataclass(frozen=True)
+class UpsertRuntimeModelInput:
+    runtime: str
+    model: str
+    provider: str
+    quota_bucket: str
+    supported_efforts: tuple[str, ...]
+    enabled: bool = True

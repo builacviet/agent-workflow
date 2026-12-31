@@ -22,6 +22,9 @@ from agent_workflow.infrastructure.runtime.plugin_helpers import (
 )
 
 CODEX_SUPPORTED_MODELS = (
+    "gpt-6.3-astra",
+    "gpt-6.2-sol",
+    "gpt-6.1-terra",
     "gpt-6.1-sol",
     "gpt-6-astra",
     "gpt-6-sol",

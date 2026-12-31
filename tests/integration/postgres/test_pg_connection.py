@@ -105,7 +105,7 @@ def test_missing_version_table_fails_closed(fake_engine):
 def test_open_uses_bounded_timeout_and_checks_revision(monkeypatch, fake_engine):
     engine = fake_engine
     engine.connect.return_value.__enter__.return_value.execute.return_value.scalars.return_value.all.return_value = [
-        "pg02p_data_driven_routing_matrix"
+        "pg02q_runtime_models_catalog"
     ]
     create = MagicMock(return_value=engine)
     monkeypatch.setattr(session_factory, "create_engine", create)
@@ -119,9 +119,7 @@ def test_transaction_commit_rollback_and_close():
     with engine.begin() as conn:
         conn.execute(text("CREATE TABLE alembic_version (version_num text)"))
         conn.execute(
-            text(
-                "INSERT INTO alembic_version VALUES ('pg02p_data_driven_routing_matrix')"
-            )
+            text("INSERT INTO alembic_version VALUES ('pg02q_runtime_models_catalog')")
         )
         conn.execute(text("CREATE TABLE items (value integer)"))
     factory = PostgresFactory(engine)

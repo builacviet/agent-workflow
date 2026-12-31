@@ -253,3 +253,16 @@ export interface TaskPhasesResponse {
   total_duration_ms: number;
   total_tokens: number;
 }
+
+
+export interface RuntimeModelConfig {
+  runtime: string;
+  model: string;
+  provider: string;
+  quota_bucket: string;
+  supported_efforts: EffortLevel[];
+  enabled: boolean;
+  updated_at: number;
+}
+
+export type UpsertRuntimeModelPayload = Omit<RuntimeModelConfig, 'updated_at'>;

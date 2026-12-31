@@ -30,9 +30,11 @@ from agent_workflow.application.runtime.dynamic_config_dtos import (
 )
 from agent_workflow.application.runtime.use_cases.dynamic_config import (
     DeleteAgentConfigUseCase,
+    DeleteRuntimeModelUseCase,
     GetDynamicConfigUseCase,
     UpsertAgentConfigUseCase,
     UpsertRoleRoutingUseCase,
+    UpsertRuntimeModelUseCase,
 )
 from agent_workflow.application.task.backlog_dtos import (
     CreateTaskInput,
@@ -672,6 +674,22 @@ class PostgresWebApiBackend:
                 clock=time,
             )
             return use_case.execute(request)
+
+    @contextmanager
+    def upsert_runtime_model_use_case(self) -> Iterator[UpsertRuntimeModelUseCase]:
+        with self._factory.get_scoped_session() as session:
+            yield UpsertRuntimeModelUseCase(
+                SqlAlchemyUnitOfWork(session),
+                PostgresDynamicConfigRepository(session),
+                clock=time,
+            )
+
+    @contextmanager
+    def delete_runtime_model_use_case(self) -> Iterator[DeleteRuntimeModelUseCase]:
+        with self._factory.get_scoped_session() as session:
+            yield DeleteRuntimeModelUseCase(
+                SqlAlchemyUnitOfWork(session), PostgresDynamicConfigRepository(session)
+            )
 
     def upsert_routing_matrix(self, config: RoutingMatrixConfig) -> RoutingMatrixConfig:
         with self._factory.get_scoped_session() as session:

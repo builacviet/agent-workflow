@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
 from typing import Any, Protocol
 
 from pydantic import ValidationError
@@ -27,6 +28,10 @@ from agent_workflow.application.runtime.dynamic_config_dtos import (
     UpsertAgentConfigInput,
     UpsertRoleRoutingInput,
 )
+from agent_workflow.application.runtime.use_cases.dynamic_config import (
+    DeleteRuntimeModelUseCase,
+    UpsertRuntimeModelUseCase,
+)
 from agent_workflow.application.task.backlog_dtos import (
     CreateTaskInput,
     ReopenBlockedTaskInput,
@@ -45,6 +50,7 @@ from agent_workflow.interfaces.web_api.phases import aggregate_phase_telemetry
 from agent_workflow.interfaces.web_api.schemas import (
     CreateTaskRequest,
     DeleteRoutingMatrixRequest,
+    DeleteRuntimeModelRequest,
     ReopenTaskRequest,
     ResumeTaskRequest,
     UpdateTaskRequest,
@@ -52,9 +58,11 @@ from agent_workflow.interfaces.web_api.schemas import (
     UpsertAgentRequest,
     UpsertRoleRoutingRequest,
     UpsertRoutingMatrixRequest,
+    UpsertRuntimeModelRequest,
     serialize_agent,
     serialize_role_routing,
     serialize_routing_matrix,
+    serialize_runtime_model,
     serialize_task_detail,
     serialize_task_summary,
     serialize_telegram_settings,
@@ -102,6 +110,14 @@ class IWebApiBackend(Protocol):
     def upsert_role_routing(
         self, request: UpsertRoleRoutingInput
     ) -> RoleRoutingConfig: ...
+
+    def upsert_runtime_model_use_case(
+        self,
+    ) -> AbstractContextManager[UpsertRuntimeModelUseCase]: ...
+
+    def delete_runtime_model_use_case(
+        self,
+    ) -> AbstractContextManager[DeleteRuntimeModelUseCase]: ...
 
     def upsert_routing_matrix(
         self, config: RoutingMatrixConfig
@@ -413,6 +429,49 @@ def create_web_api_app(
         except Exception as exc:
             return _handle_exception(exc)
 
+    async def list_runtime_models(_request: Request) -> Response:
+        try:
+            snapshot = backend.get_dynamic_config()
+            return JSONResponse(
+                {
+                    "runtime_models": [
+                        serialize_runtime_model(item)
+                        for item in snapshot.runtime_models
+                    ]
+                }
+            )
+        except Exception as exc:
+            return _handle_exception(exc)
+
+    async def upsert_runtime_model(request: Request) -> Response:
+        try:
+            payload = await _parse_json_body(request)
+            model = UpsertRuntimeModelRequest.model_validate(payload)
+            with backend.upsert_runtime_model_use_case() as use_case:
+                stored = use_case.execute(model.to_use_case_input())
+            return JSONResponse({"runtime_model": serialize_runtime_model(stored)})
+        except Exception as exc:
+            return _handle_exception(exc)
+
+    async def delete_runtime_model(request: Request) -> Response:
+        try:
+            raw_body = await request.body()
+            payload = (
+                await _parse_json_body(request)
+                if raw_body.strip()
+                else dict(request.query_params)
+            )
+            model = DeleteRuntimeModelRequest.model_validate(payload)
+            with backend.delete_runtime_model_use_case() as use_case:
+                deleted = use_case.execute(runtime=model.runtime, model=model.model)
+            if not deleted:
+                return _json_error(404, "unknown runtime model")
+            return JSONResponse(
+                {"deleted": True, "runtime": model.runtime, "model": model.model}
+            )
+        except Exception as exc:
+            return _handle_exception(exc)
+
     async def list_routing_matrix(_request: Request) -> Response:
         try:
             snapshot = backend.get_dynamic_config()
@@ -576,6 +635,9 @@ def create_web_api_app(
         Route("/api/agents/{agent_id}", delete_agent, methods=["DELETE"]),
         Route("/api/role-routing", list_role_routing, methods=["GET"]),
         Route("/api/role-routing", upsert_role_routing, methods=["PUT"]),
+        Route("/api/runtime-models", list_runtime_models, methods=["GET"]),
+        Route("/api/runtime-models", upsert_runtime_model, methods=["PUT"]),
+        Route("/api/runtime-models", delete_runtime_model, methods=["DELETE"]),
         Route("/api/routing-matrix", list_routing_matrix, methods=["GET"]),
         Route("/api/routing-matrix", upsert_routing_matrix, methods=["PUT"]),
         Route("/api/routing-matrix", delete_routing_matrix, methods=["DELETE"]),

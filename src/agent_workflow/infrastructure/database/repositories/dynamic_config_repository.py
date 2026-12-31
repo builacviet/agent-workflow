@@ -13,17 +13,20 @@ from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
     RoleRoutingConfig,
     RoutingMatrixConfig,
+    RuntimeModelConfig,
     validate_routing_matrix_config,
 )
 from agent_workflow.infrastructure.database.models import (
     AgentConfigRow,
     RoleRoutingRow,
     RoutingMatrixRow,
+    RuntimeModelRow,
 )
 from agent_workflow.infrastructure.database.readers.dynamic_config_reader import (
     PostgresDynamicConfigReader,
     decode_agent_row,
     decode_role_routing_row,
+    decode_runtime_model_row,
 )
 
 
@@ -183,6 +186,34 @@ class PostgresDynamicConfigRepository:
                 validated.preferred_model,
             ),
         )
+        if row is None:
+            return False
+        self._session.delete(row)
+        self._session.flush()
+        return True
+
+    def list_runtime_models(self) -> tuple[RuntimeModelConfig, ...]:
+        return self._reader.list_runtime_models()
+
+    def upsert_runtime_model(
+        self, config: RuntimeModelConfig, now: float
+    ) -> RuntimeModelConfig:
+        row = self._session.get(RuntimeModelRow, (config.runtime, config.model))
+        if row is None:
+            row = RuntimeModelRow(runtime=config.runtime, model=config.model)
+            self._session.add(row)
+        row.provider = config.provider
+        row.quota_bucket = config.quota_bucket
+        row.supported_efforts = json.dumps(
+            list(config.supported_efforts), separators=(",", ":"), allow_nan=False
+        )
+        row.enabled = config.enabled
+        row.updated_at = now
+        self._session.flush()
+        return decode_runtime_model_row(row)
+
+    def delete_runtime_model(self, runtime: str, model: str) -> bool:
+        row = self._session.get(RuntimeModelRow, (runtime, model))
         if row is None:
             return False
         self._session.delete(row)

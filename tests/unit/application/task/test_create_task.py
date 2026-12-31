@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 
 import pytest
 
@@ -16,6 +17,7 @@ from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
     RoleRoutingConfig,
     RoutingMatrixConfig,
+    RuntimeModelConfig,
     validate_agent_config,
 )
 from agent_workflow.domain.states import WorkflowStatus
@@ -95,6 +97,7 @@ class InMemoryBacklogRepo:
 
 class FakeDynamicConfigReader:
     def __init__(self, agents: tuple[AgentConfig, ...]) -> None:
+        self.runtime_models = ()
         self.agents = {agent.agent_id: agent for agent in agents}
         self.routing = (
             RoleRoutingConfig("dev", "code", "agy-dev"),
@@ -132,6 +135,9 @@ class FakeDynamicConfigReader:
 
     def list_role_routing(self) -> tuple[RoleRoutingConfig, ...]:
         return self.routing
+
+    def list_runtime_models(self):
+        return self.runtime_models
 
     def list_routing_matrix(self) -> tuple[RoutingMatrixConfig, ...]:
         return self.matrix
@@ -628,3 +634,62 @@ def test_strict_tier_resolves_none_providers_from_db_before_cross_provider_check
                 authorize=True,
             )
         )
+
+
+def test_create_authorization_inherits_runtime_models_and_rejects_disabled_model():
+    reader = FakeDynamicConfigReader(
+        (
+            replace(_agent("agy-dev", "google", "gemini-helium"), allowed_models=()),
+            replace(
+                _agent("codex-review", "openai", "gpt-6.3-astra"), allowed_models=()
+            ),
+        )
+    )
+    reader.runtime_models = (
+        RuntimeModelConfig("agy", "gemini-helium", "google", "gemini", ("medium",)),
+        RuntimeModelConfig("codex", "gpt-6.3-astra", "openai", "openai", ("medium",)),
+    )
+    reader.matrix = (
+        RoutingMatrixConfig(
+            "dev",
+            "code",
+            "backend-py",
+            "standard",
+            "gemini-helium",
+            "medium",
+            10,
+            "gemini",
+        ),
+        RoutingMatrixConfig(
+            "reviewer",
+            "review",
+            "backend-py",
+            "standard",
+            "gpt-6.3-astra",
+            "medium",
+            10,
+            "openai",
+        ),
+    )
+    uow, repo = FakeUoW(), InMemoryBacklogRepo()
+    use_case = CreateTaskUseCase(uow, repo, agent_config_reader=reader)
+    result = use_case.execute(
+        _create_input(task_id="CATALOG-OK", branch="task/catalog-ok", authorize=True)
+    )
+    assert result.phase_assignments["dev.code"].model == "gemini-helium"
+    assert result.phase_assignments["reviewer.review"].model == "gpt-6.3-astra"
+    reader.runtime_models = (
+        replace(reader.runtime_models[0], enabled=False),
+        reader.runtime_models[1],
+    )
+    commits = uow.committed
+    with pytest.raises(BusinessRuleError):
+        use_case.execute(
+            _create_input(
+                task_id="CATALOG-DISABLED",
+                branch="task/catalog-disabled",
+                authorize=True,
+            )
+        )
+    assert uow.committed == commits
+    assert "CATALOG-DISABLED" not in repo.tasks

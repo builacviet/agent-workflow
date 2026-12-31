@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from contextlib import contextmanager
+from dataclasses import FrozenInstanceError, replace
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -22,11 +25,14 @@ from agent_workflow.application.review.use_cases.get_review_context import (
 from agent_workflow.application.runtime.dynamic_config_dtos import (
     UpsertAgentConfigInput,
     UpsertRoleRoutingInput,
+    UpsertRuntimeModelInput,
 )
 from agent_workflow.application.runtime.use_cases.dynamic_config import (
+    DeleteRuntimeModelUseCase,
     GetDynamicConfigUseCase,
     UpsertAgentConfigUseCase,
     UpsertRoleRoutingUseCase,
+    UpsertRuntimeModelUseCase,
 )
 from agent_workflow.application.task.backlog_dtos import (
     CreateTaskInput,
@@ -39,10 +45,13 @@ from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
     RoleRoutingConfig,
     RoutingMatrixConfig,
+    RuntimeModelConfig,
+    effective_agent_models,
     snapshot_phase_assignments,
     validate_agent_config,
     validate_phase_assignments_against_agents,
     validate_role_routing,
+    validate_runtime_model_config,
 )
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.backlog import PhaseAssignment
@@ -57,6 +66,7 @@ from agent_workflow.infrastructure.database.models import (
     Base,
     RoleRoutingRow,
     RoutingMatrixRow,
+    RuntimeModelRow,
     Task,
     TaskDependency,
 )
@@ -97,6 +107,7 @@ def _sqlite_session():
             AgentConfigRow.__table__,
             RoleRoutingRow.__table__,
             RoutingMatrixRow.__table__,
+            RuntimeModelRow.__table__,
         ],
     )
     with engine.begin() as conn:
@@ -212,16 +223,16 @@ def test_domain_validate_agent_config_and_role_routing_rejects_invalid():
     assert cfg.agent_id == "agy-review"
     assert cfg.allowed_models == ("gemini-4-neon-medium", "gemini-4-neon-high")
 
-    with pytest.raises(BusinessRuleError, match="allowed_models must not be empty"):
-        validate_agent_config(
-            agent_id="agy-review",
-            runtime="agy",
-            provider="google",
-            default_model="gemini-4-neon-medium",
-            default_effort=None,
-            allowed_models=(),
-            enabled=True,
-        )
+    inherited = validate_agent_config(
+        agent_id="agy-review",
+        runtime="agy",
+        provider="google",
+        default_model="gemini-4-neon-medium",
+        default_effort=None,
+        allowed_models=(),
+        enabled=True,
+    )
+    assert inherited.allowed_models == ()
 
     with pytest.raises(
         BusinessRuleError, match="default_model must be in allowed_models"
@@ -1171,3 +1182,374 @@ def test_repository_upsert_and_delete_routing_matrix():
             is False
         )
         assert repo.list_routing_matrix() == ()
+
+
+def _runtime_model(**overrides) -> RuntimeModelConfig:
+    values = dict(
+        runtime="codex",
+        model="gpt-6.3-astra",
+        provider="openai",
+        quota_bucket="openai",
+        supported_efforts=("low", "medium", "high", "xhigh"),
+        enabled=True,
+    )
+    return validate_runtime_model_config(**(values | overrides))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"runtime": ""},
+        {"runtime": " codex"},
+        {"runtime": "Codex"},
+        {"runtime": "a" * 101},
+        {"provider": "open ai"},
+        {"provider": None},
+        {"quota_bucket": "../openai"},
+        {"model": ""},
+        {"model": "gpt/6"},
+        {"model": "gpt-6\n"},
+        {"model": "a" * 201},
+        {"supported_efforts": "high"},
+        {"supported_efforts": {}},
+        {"supported_efforts": ["unknown"]},
+        {"supported_efforts": ["high", "high"]},
+        {"supported_efforts": [None]},
+        {"enabled": 1},
+    ],
+)
+def test_runtime_model_validation_rejects_bad_values_before_writes(overrides):
+    with pytest.raises(BusinessRuleError):
+        _runtime_model(**overrides)
+    repository, uow = Mock(), Mock()
+    request = UpsertRuntimeModelInput(
+        **(
+            dict(
+                runtime="codex",
+                model="gpt-6.3-astra",
+                provider="openai",
+                quota_bucket="openai",
+                supported_efforts=("high",),
+            )
+            | overrides
+        )
+    )
+    with pytest.raises(BusinessRuleError):
+        UpsertRuntimeModelUseCase(uow, repository).execute(request)
+    repository.upsert_runtime_model.assert_not_called()
+    uow.commit.assert_not_called()
+    assert not uow.mock_calls
+
+
+def test_runtime_models_are_immutable_and_support_empty_efforts():
+    efforts = ["medium"]
+    model = _runtime_model(supported_efforts=efforts)
+    efforts.append("high")
+    assert model.supported_efforts == ("medium",)
+    with pytest.raises(FrozenInstanceError):
+        model.enabled = False
+    assert (
+        _runtime_model(runtime="gemini", supported_efforts=()).supported_efforts == ()
+    )
+
+
+def test_runtime_model_crud_use_cases_and_snapshot():
+    with _sqlite_session() as session:
+        repository = PostgresDynamicConfigRepository(session)
+        uow = _SqliteUoW(session)
+        upsert = UpsertRuntimeModelUseCase(uow, repository, clock=lambda: 12.5)
+        with pytest.raises(InvalidApplicationRequestError):
+            upsert.execute({})
+        request = UpsertRuntimeModelInput(
+            "codex", "gpt-6.3-astra", "openai", "openai", ("high",)
+        )
+        stored = upsert.execute(request)
+        assert stored.updated_at == 12.5
+        snapshot = GetDynamicConfigUseCase(
+            PostgresDynamicConfigReader(session)
+        ).execute()
+        assert snapshot.runtime_models == (stored,)
+        updated = upsert.execute(replace(request, supported_efforts=(), enabled=False))
+        assert not updated.enabled
+        assert repository.list_runtime_models() == (updated,)
+        delete = DeleteRuntimeModelUseCase(uow, repository)
+        assert delete.execute("codex", "gpt-6.3-astra")
+        assert not delete.execute("codex", "gpt-6.3-astra")
+        assert repository.list_runtime_models() == ()
+    repository, uow = Mock(), Mock()
+    with pytest.raises(BusinessRuleError):
+        DeleteRuntimeModelUseCase(uow, repository).execute("codex", "../invalid")
+    assert not repository.mock_calls
+    assert not uow.mock_calls
+
+
+@pytest.mark.parametrize(
+    "raw_efforts",
+    ['{"high":true}', "null", '["bogus"]', '["high", "high"]', "not-json"],
+)
+def test_runtime_model_reader_fails_closed_on_corrupt_efforts(raw_efforts):
+    with _sqlite_session() as session:
+        session.add(
+            RuntimeModelRow(
+                runtime="codex",
+                model="gpt-6.3-astra",
+                provider="openai",
+                quota_bucket="openai",
+                supported_efforts=raw_efforts,
+                enabled=True,
+                updated_at=0.0,
+            )
+        )
+        session.commit()
+        with pytest.raises(CorruptedPersistenceDataError, match="runtime model"):
+            PostgresDynamicConfigReader(session).list_runtime_models()
+
+
+def test_runtime_model_inheritance_restrictions_and_assignment_validation():
+    model = _runtime_model()
+    other = _runtime_model(model="gpt-6.2-sol")
+    agent = AgentConfig("codex-dev", "codex", "openai", model.model, "high", (), True)
+    catalog = (
+        model,
+        other,
+        _runtime_model(model="gpt-6.1-terra", enabled=False),
+        _runtime_model(runtime="agy", provider="google", model="gemini-helium"),
+    )
+    assert effective_agent_models(agent, catalog) == (model.model, other.model)
+    assert effective_agent_models(
+        replace(agent, allowed_models=(other.model,)), catalog
+    ) == (other.model,)
+    assert effective_agent_models(agent, ()) == ()
+    assignment = {
+        "dev.code": PhaseAssignment(agent.agent_id, "openai", other.model, "high")
+    }
+    validate_phase_assignments_against_agents(
+        assignment, {agent.agent_id: agent}, catalog
+    )
+    for bad in (
+        replace(other, enabled=False),
+        replace(other, provider="google"),
+        replace(other, runtime="agy"),
+    ):
+        with pytest.raises(BusinessRuleError, match="allowed_models"):
+            validate_phase_assignments_against_agents(
+                assignment, {agent.agent_id: agent}, (model, bad)
+            )
+    with pytest.raises(BusinessRuleError, match="unsupported effort"):
+        validate_phase_assignments_against_agents(
+            assignment,
+            {agent.agent_id: agent},
+            (replace(other, supported_efforts=("low",)),),
+        )
+
+
+def test_routing_matrix_uses_inherited_catalog_efforts_and_quota():
+    coder_model = _runtime_model()
+    reviewer_model = _runtime_model(
+        runtime="agy", provider="google", model="gemini-helium", quota_bucket="gemini"
+    )
+    coder = AgentConfig(
+        "codex-dev", "codex", "openai", coder_model.model, "high", (), True
+    )
+    reviewer = AgentConfig(
+        "agy-review", "agy", "google", reviewer_model.model, "high", (), True
+    )
+    matrix = (
+        RoutingMatrixConfig(
+            "dev",
+            "code",
+            "backend-py",
+            "strict",
+            coder_model.model,
+            "high",
+            10,
+            "openai",
+        ),
+        RoutingMatrixConfig(
+            "reviewer",
+            "review",
+            "backend-py",
+            "strict",
+            reviewer_model.model,
+            "high",
+            10,
+            "gemini",
+        ),
+    )
+    kwargs = dict(
+        risk_level="high",
+        allowed_write_paths=(),
+        agents=(coder, reviewer),
+        role_routing=(),
+        routing_matrix=matrix,
+    )
+    result = snapshot_phase_assignments(
+        **kwargs, runtime_models=(coder_model, reviewer_model)
+    )
+    assert result["dev.code"].model == coder_model.model
+    assert result["reviewer.review"].provider == "google"
+    for bad in (
+        replace(coder_model, enabled=False),
+        replace(coder_model, quota_bucket="other"),
+        replace(coder_model, supported_efforts=("low",)),
+    ):
+        with pytest.raises(BusinessRuleError):
+            snapshot_phase_assignments(**kwargs, runtime_models=(bad, reviewer_model))
+
+
+def test_dynamic_overlay_allows_new_model_when_default_is_retired():
+    model = _runtime_model()
+    db_agent = AgentConfig(
+        "agy-dev", "codex", "openai", "retired-default", "high", (), True
+    )
+    yaml_agent = _yaml_agent(
+        runtime="codex",
+        provider="openai",
+        model="retired-default",
+        effort="high",
+        allowed_models=("retired-default",),
+        allowed_providers=("openai",),
+    )
+    agents, _ = apply_dynamic_config_overrides(
+        (yaml_agent,), (), (db_agent,), (), (model,)
+    )
+    assert agents[0].allowed_models == (model.model,)
+    spec = resolve_phase_runtime_spec(
+        spec_json=json.dumps(
+            {
+                "phase_assignments": {
+                    "dev.code": {
+                        "agent": "agy-dev",
+                        "model": model.model,
+                        "effort": "high",
+                    }
+                }
+            }
+        ),
+        agents=agents,
+    )
+    assert spec.model == model.model
+    with pytest.raises(RuntimeAdmissionError, match="allowed_models"):
+        resolve_phase_runtime_spec(
+            spec_json=json.dumps(
+                {"phase_assignments": {"dev.code": {"agent": "agy-dev"}}}
+            ),
+            agents=agents,
+        )
+
+
+def test_runtime_models_migration_seed_and_downgrade_on_disposable_sqlite(monkeypatch):
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import inspect
+
+    path = (
+        Path(__file__).resolve().parents[4]
+        / "alembic/versions/pg02q_runtime_models_catalog.py"
+    )
+    spec = importlib.util.spec_from_file_location("runtime_models_migration", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    assert migration.down_revision == "pg02p_data_driven_routing_matrix"
+    engine = create_engine("sqlite://")
+    try:
+        with engine.begin() as conn:
+            monkeypatch.setattr(
+                migration, "op", Operations(MigrationContext.configure(conn))
+            )
+            migration.upgrade()
+            rows = (
+                conn.execute(
+                    text(
+                        "SELECT runtime, model, provider, quota_bucket, supported_efforts, enabled FROM runtime_models"
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            assert len(rows) == 16
+            assert sum(row["runtime"] == "codex" for row in rows) == 7
+            assert sum(row["runtime"] == "agy" for row in rows) == 6
+            assert sum(row["runtime"] == "gemini" for row in rows) == 3
+            assert {row["model"] for row in rows if row["runtime"] == "codex"} == {
+                "gpt-6.3-astra",
+                "gpt-6.2-sol",
+                "gpt-6.1-terra",
+                "gpt-6-luna",
+                "gpt-6-astra",
+                "gpt-6.1-sol",
+                "gpt-6-sol",
+            }
+            for row in rows:
+                assert row["enabled"]
+                assert row["provider"] == (
+                    "openai" if row["runtime"] == "codex" else "google"
+                )
+                efforts = json.loads(row["supported_efforts"])
+                assert (
+                    efforts
+                    == (
+                        {
+                            "codex": ["low", "medium", "high", "xhigh"],
+                            "agy": ["low", "medium", "high", "xhigh", "max"],
+                            "gemini": [],
+                        }[row["runtime"]]
+                    )
+                )
+                assert row["quota_bucket"] == (
+                    "openai"
+                    if row["runtime"] == "codex"
+                    else "claude"
+                    if row["model"].startswith("claude")
+                    else "gemini"
+                )
+            assert inspect(conn).get_pk_constraint("runtime_models")[
+                "constrained_columns"
+            ] == ["runtime", "model"]
+            assert len(inspect(conn).get_check_constraints("runtime_models")) == 5
+            migration.downgrade()
+            assert "runtime_models" not in inspect(conn).get_table_names()
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "field", ["runtime", "model", "provider", "quota_bucket", "supported_efforts"]
+)
+def test_runtime_model_nonempty_constraints_reject_blank_values(field):
+    from sqlalchemy.exc import IntegrityError
+
+    values = dict(
+        runtime="codex",
+        model="gpt-6.3-astra",
+        provider="openai",
+        quota_bucket="openai",
+        supported_efforts='["high"]',
+        enabled=True,
+        updated_at=0.0,
+    )
+    values[field] = " "
+    with _sqlite_session() as session:
+        session.add(RuntimeModelRow(**values))
+        with pytest.raises(IntegrityError):
+            session.flush()
+        session.rollback()
+
+
+@pytest.mark.parametrize("field", ["runtime", "model", "provider", "quota_bucket"])
+def test_runtime_model_reader_rejects_persisted_invalid_slug(field):
+    values = dict(
+        runtime="codex",
+        model="gpt-6.3-astra",
+        provider="openai",
+        quota_bucket="openai",
+        supported_efforts='["high"]',
+        enabled=True,
+        updated_at=0.0,
+    )
+    values[field] = "invalid value"
+    with _sqlite_session() as session:
+        session.add(RuntimeModelRow(**values))
+        session.commit()
+        with pytest.raises(CorruptedPersistenceDataError):
+            PostgresDynamicConfigReader(session).list_runtime_models()

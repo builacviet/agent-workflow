@@ -5,7 +5,7 @@ Dependencies: Application runtime contracts and the built-in Codex adapter.
 
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 
 from agent_workflow.application.exceptions import (
@@ -27,6 +27,8 @@ from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
     RoleRoutingConfig,
+    RuntimeModelConfig,
+    effective_agent_models,
 )
 from agent_workflow.domain.task.backlog import validate_phase_assignments
 from agent_workflow.infrastructure.config.controller_settings import (
@@ -132,6 +134,7 @@ def apply_dynamic_config_overrides(
     yaml_roles: tuple[RoleSettings, ...],
     db_agents: tuple[AgentConfig, ...],
     db_roles: tuple[RoleRoutingConfig, ...],
+    runtime_models: tuple[RuntimeModelConfig, ...] = (),
 ) -> tuple[tuple[AgentSettings, ...], tuple[RoleSettings, ...]]:
     """Overlay DB dynamic config onto YAML agents and roles, failing closed on invalid DB state."""
     agents_by_id: dict[str, AgentSettings] = {agent.id: agent for agent in yaml_agents}
@@ -150,16 +153,36 @@ def apply_dynamic_config_overrides(
                 provider=db_agent.provider,
                 default_model=db_agent.default_model,
                 default_effort=db_agent.default_effort,
-                allowed_models=db_agent.allowed_models,
+                # Validate transport settings independently of a retired default model.
+                allowed_models=None
+                if runtime_models
+                else (db_agent.allowed_models or None),
                 allowed_providers=yaml_agent.allowed_providers,
                 enabled=db_agent.enabled,
                 image=yaml_agent.image,
                 credential=yaml_agent.credential,
+            ).model_copy(
+                update={
+                    "allowed_models": effective_agent_models(db_agent, runtime_models)
+                }
             )
         except ValueError as exc:
             raise RuntimeAdmissionError(
                 f"invalid dynamic agent override for {db_agent.agent_id!r}: {exc}"
             ) from None
+
+    if runtime_models:
+        for agent_id, agent in tuple(agents_by_id.items()):
+            if any(item.agent_id == agent_id for item in db_agents):
+                continue
+            models = tuple(
+                item.model
+                for item in runtime_models
+                if item.enabled
+                and (item.runtime, item.provider) == (agent.runtime, agent.provider)
+                and (not agent.allowed_models or item.model in agent.allowed_models)
+            )
+            agents_by_id[agent_id] = agent.model_copy(update={"allowed_models": models})
 
     roles_by_key: dict[tuple[str, str], RoleSettings] = {
         (role.id, role.phase): role for role in yaml_roles
@@ -250,7 +273,13 @@ def spec_allowed_by_agents(
 
 
 class RuntimeRegistry:
-    def __init__(self, plugins: tuple[IAgentRuntimePlugin, ...]) -> None:
+    def __init__(
+        self,
+        plugins: tuple[IAgentRuntimePlugin, ...],
+        *,
+        registry_provider: Callable[[], "RuntimeRegistry"] | None = None,
+    ) -> None:
+        self._registry_provider = registry_provider
         self._plugins: dict[str, tuple[RuntimeManifest, IAgentRuntimePlugin]] = {}
         for plugin in plugins:
             manifest = getattr(plugin, "manifest", None)
@@ -304,6 +333,13 @@ class RuntimeRegistry:
             raise RuntimeAdmissionError("invalid runtime selection")
         if (role, phase) != ("dev", "code"):
             raise RuntimeAdmissionError("runtime plugins require the Dev code phase")
+        if self._registry_provider is not None:
+            return self._registry_provider()._resolve_selection(
+                spec,
+                role=role,
+                phase=phase,
+                required_capabilities=required_capabilities,
+            )
         registration = self._plugins.get(spec.runtime)
         if registration is None:
             raise RuntimeAdmissionError("unsupported runtime")

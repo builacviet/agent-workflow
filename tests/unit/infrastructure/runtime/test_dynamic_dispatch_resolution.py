@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
+from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
@@ -279,3 +280,80 @@ def test_resolve_task_runtime_spec_fallback_and_catalog_overrides():
                 agents,
                 _make_assignment({"phase_assignments": {"dev.code": bad_assignment}}),
             )
+
+
+def test_runtime_registry_loads_new_catalog_models_and_respects_disabled_efforts():
+    from agent_workflow.app_config import AppConfig
+    from agent_workflow.composition.dispatch_deps import (
+        _build_runtime_registry,
+        _resolve_runtime_allowed_models,
+    )
+    from agent_workflow.domain.runtime.dynamic_config import (
+        validate_runtime_model_config,
+    )
+
+    config, app_config = _worker_settings(), AppConfig.from_env({})
+    model = validate_runtime_model_config(
+        runtime="codex",
+        model="gpt-future-model",
+        provider="openai",
+        quota_bucket="openai",
+        supported_efforts=("high",),
+    )
+    assert _resolve_runtime_allowed_models(config, app_config, "codex", (model,)) == (
+        model.model,
+    )
+    registry = _build_runtime_registry(config, app_config, (model,))
+    spec = RuntimeSpec("codex", "openai", model.model, "high")
+    kwargs = dict(role="dev", phase="code", required_capabilities=frozenset())
+    registry.validate_selection(spec, **kwargs)
+    from agent_workflow.application.runtime.dtos import RuntimeRequest
+
+    plan = registry.plan(RuntimeRequest(spec, "dev", "code", "a" * 32, "a" * 40))
+    assert ("WFC_PLUGIN_MODEL", model.model) in plan.env
+    with pytest.raises(RuntimeAdmissionError):
+        registry.validate_selection(replace(spec, effort="low"), **kwargs)
+    with pytest.raises(RuntimeAdmissionError):
+        registry.validate_selection(replace(spec, model=config.model), **kwargs)
+    for blocked in (
+        replace(model, enabled=False),
+        replace(model, provider="google"),
+        replace(model, runtime="agy"),
+    ):
+        with pytest.raises(RuntimeAdmissionError):
+            _build_runtime_registry(config, app_config, (blocked,)).validate_selection(
+                spec, **kwargs
+            )
+
+
+def test_runtime_registry_refresh_observes_catalog_changes_without_restart():
+    from agent_workflow.app_config import AppConfig
+    from agent_workflow.composition.dispatch_deps import _build_runtime_registry
+    from agent_workflow.domain.runtime.dynamic_config import (
+        validate_runtime_model_config,
+    )
+
+    config, app_config = _worker_settings(), AppConfig.from_env({})
+    entry = validate_runtime_model_config(
+        runtime="codex",
+        model="gpt-hot-loaded",
+        provider="openai",
+        quota_bucket="openai",
+        supported_efforts=("high",),
+    )
+    catalog = [entry]
+
+    def provider():
+        return _build_runtime_registry(config, app_config, tuple(catalog))
+
+    registry = _build_runtime_registry(config, app_config, registry_provider=provider)
+    spec = RuntimeSpec("codex", "openai", entry.model, "high")
+    kwargs = dict(role="dev", phase="code", required_capabilities=frozenset())
+    registry.validate_selection(spec, **kwargs)
+    catalog[0] = replace(entry, enabled=False)
+    with pytest.raises(RuntimeAdmissionError):
+        registry.validate_selection(spec, **kwargs)
+    catalog[0] = replace(entry, supported_efforts=("low",))
+    with pytest.raises(RuntimeAdmissionError):
+        registry.validate_selection(spec, **kwargs)
+    registry.validate_selection(replace(spec, effort="low"), **kwargs)

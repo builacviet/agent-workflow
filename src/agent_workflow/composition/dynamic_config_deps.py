@@ -70,4 +70,5 @@ def load_effective_agents_and_roles(
         app_config.roles,
         snapshot.agents,
         snapshot.role_routing,
+        snapshot.runtime_models,
     )

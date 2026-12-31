@@ -21,6 +21,7 @@ from pydantic import (
 from agent_workflow.application.runtime.dynamic_config_dtos import (
     UpsertAgentConfigInput,
     UpsertRoleRoutingInput,
+    UpsertRuntimeModelInput,
 )
 from agent_workflow.application.task.backlog_dtos import (
     UNSET,
@@ -39,7 +40,9 @@ from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
     RoleRoutingConfig,
     RoutingMatrixConfig,
+    RuntimeModelConfig,
     validate_routing_matrix_config,
+    validate_runtime_model_config,
 )
 from agent_workflow.observability.redaction import sanitize_log_text
 
@@ -198,7 +201,7 @@ class UpsertAgentRequest(BaseModel):
     runtime: str = Field(min_length=1, max_length=64)
     provider: str = Field(min_length=1, max_length=64)
     default_model: str = Field(min_length=1, max_length=128)
-    allowed_models: list[str]
+    allowed_models: list[str] = Field(default_factory=list, max_length=64)
     default_effort: str | None = None
     enabled: StrictBool = True
 
@@ -472,4 +475,68 @@ def serialize_telegram_settings(settings: Any) -> dict[str, Any]:
         "chat_id": str(settings.chat_id),
         "events": list(settings.events),
         "bot_token_status": str(settings.bot_token_status),
+    }
+
+
+class UpsertRuntimeModelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    runtime: str = Field(min_length=1, max_length=100)
+    model: str = Field(min_length=1, max_length=200)
+    provider: str = Field(min_length=1, max_length=100)
+    quota_bucket: str = Field(min_length=1, max_length=100)
+    supported_efforts: list[Literal["low", "medium", "high", "xhigh", "max"]] = Field(
+        max_length=5
+    )
+    enabled: StrictBool = True
+
+    @model_validator(mode="after")
+    def _validate_domain_invariants(self) -> UpsertRuntimeModelRequest:
+        try:
+            validate_runtime_model_config(**self.model_dump())
+        except BusinessRuleError as exc:
+            raise ValueError(str(exc)) from None
+        return self
+
+    def to_use_case_input(self) -> UpsertRuntimeModelInput:
+        return UpsertRuntimeModelInput(
+            runtime=self.runtime,
+            model=self.model,
+            provider=self.provider,
+            quota_bucket=self.quota_bucket,
+            supported_efforts=tuple(self.supported_efforts),
+            enabled=self.enabled,
+        )
+
+
+class DeleteRuntimeModelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    runtime: str = Field(min_length=1, max_length=100)
+    model: str = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def _validate_domain_invariants(self) -> DeleteRuntimeModelRequest:
+        try:
+            validate_runtime_model_config(
+                runtime=self.runtime,
+                model=self.model,
+                provider="default",
+                quota_bucket="default",
+                supported_efforts=(),
+            )
+        except BusinessRuleError as exc:
+            raise ValueError(str(exc)) from None
+        return self
+
+
+def serialize_runtime_model(entry: RuntimeModelConfig) -> dict[str, Any]:
+    return {
+        "runtime": entry.runtime,
+        "model": entry.model,
+        "provider": entry.provider,
+        "quota_bucket": entry.quota_bucket,
+        "supported_efforts": list(entry.supported_efforts),
+        "enabled": entry.enabled,
+        "updated_at": entry.updated_at,
     }
