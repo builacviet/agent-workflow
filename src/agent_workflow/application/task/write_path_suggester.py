@@ -122,10 +122,11 @@ def _references(
     for value in string_values:
         normalized = value.replace("\\", "/")
         basename = normalized.rsplit("/", 1)[-1]
-        if basename in target_names or (
-            "/" in normalized
-            and any(target and target in normalized for target in target_paths)
-        ):
+        qualified_path_match = "/" in normalized and any(
+            target and target in normalized for target in target_paths
+        )
+        bare_name_match = "/" not in normalized and basename in target_names
+        if qualified_path_match or bare_name_match:
             hits.add("direct_path_or_filename")
     return hits
 
@@ -155,6 +156,10 @@ def _suggest(
         if target
         and Path(target).name not in _IGNORED_BARE_NAMES
         and Path(target).suffix != ""
+        and (
+            not (target.startswith("src/") and target.endswith(".py"))
+            or target.startswith(("tests/", "scripts/"))
+        )
     }
     groups: dict[str, list[dict[str, object]]] = {"source": [], "tests": []}
     scan_groups = (("src", "source", scan_source), ("tests", "tests", scan_tests))

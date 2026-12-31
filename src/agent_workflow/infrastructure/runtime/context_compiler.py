@@ -19,6 +19,7 @@ from agent_workflow.application.runtime.context_brief import (
     SymbolSignature,
     WorkerBrief,
 )
+from agent_workflow.application.runtime.isolated_test import matches_stem_boundary
 from agent_workflow.infrastructure.review.bundle_builder import (
     PROTECTED_EXACT_PATHS,
     PROTECTED_PREFIXES,
@@ -438,8 +439,9 @@ class AstWorkerContextCompiler:
                 is_test_file = scanned_rel.startswith("tests/")
                 if is_test_file and context_stems:
                     filename_lower = PurePosixPath(scanned_rel).name.casefold()
-                    if filename_lower.startswith("test_") and any(
-                        stem in filename_lower for stem in context_stems
+                    if any(
+                        matches_stem_boundary(filename_lower, stem)
+                        for stem in context_stems
                     ):
                         mapped_tests.add(scanned_rel)
 

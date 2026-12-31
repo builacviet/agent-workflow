@@ -54,6 +54,13 @@ def _validate_positive_int(value: int, name: str) -> None:
         raise ValueError(f"{name} must be a positive integer")
 
 
+def matches_stem_boundary(filename_lower: str, stem: str) -> bool:
+    """Match ``test_<stem>.py`` and ``test_<stem>_*.py`` filenames."""
+    return filename_lower == f"test_{stem}.py" or (
+        filename_lower.startswith(f"test_{stem}_") and filename_lower.endswith(".py")
+    )
+
+
 @dataclass(frozen=True)
 class VerificationProfile:
     """Stack-agnostic configuration for scoped isolated verification."""
