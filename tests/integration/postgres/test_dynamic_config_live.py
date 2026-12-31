@@ -6,6 +6,7 @@ import os
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 
 import pytest
 
@@ -16,11 +17,14 @@ from agent_workflow.app_config import AppConfig  # noqa: E402
 from agent_workflow.application.runtime.dynamic_config_dtos import (  # noqa: E402
     UpsertAgentConfigInput,
     UpsertRoleRoutingInput,
+    UpsertRuntimeModelInput,
 )
 from agent_workflow.application.runtime.use_cases.dynamic_config import (  # noqa: E402
+    DeleteRuntimeModelUseCase,
     GetDynamicConfigUseCase,
     UpsertAgentConfigUseCase,
     UpsertRoleRoutingUseCase,
+    UpsertRuntimeModelUseCase,
 )
 from agent_workflow.application.task.backlog_dtos import (  # noqa: E402
     CreateTaskInput,
@@ -28,15 +32,18 @@ from agent_workflow.application.task.backlog_dtos import (  # noqa: E402
 )
 from agent_workflow.application.task.use_cases.create_task import (  # noqa: E402
     CreateTaskUseCase,
+    validate_task_phase_assignments_against_db,
 )
 from agent_workflow.application.task.use_cases.update_task import (  # noqa: E402
     UpdateTaskUseCase,
 )
 from agent_workflow.domain.exceptions import BusinessRuleError  # noqa: E402
+from agent_workflow.domain.task.backlog import PhaseAssignment  # noqa: E402
 from agent_workflow.domain.workflow_identity import REPOSITORY  # noqa: E402
 from agent_workflow.infrastructure.database.models import (  # noqa: E402
     AgentConfigRow,
     RoleRoutingRow,
+    RuntimeModelRow,
     Task,
     TaskEvent,
 )
@@ -88,9 +95,9 @@ def test_pg16_dynamic_config_roundtrip_and_task_validation():
                         agent_id=agent_id,
                         runtime="agy",
                         provider="google",
-                        default_model="gemini-4-neon-medium",
+                        default_model="gemini-4-neon",
                         default_effort="medium",
-                        allowed_models=("gemini-4-neon-medium",),
+                        allowed_models=("gemini-4-neon",),
                         enabled=True,
                     )
                 )
@@ -169,7 +176,7 @@ def test_pg16_dynamic_config_roundtrip_and_task_validation():
                             "reviewer.review": {
                                 "agent": agent_id,
                                 "provider": "google",
-                                "model": "gemini-4-neon-medium",
+                                "model": "gemini-4-neon",
                                 "effort": "medium",
                             }
                         },
@@ -210,4 +217,77 @@ def test_pg16_dynamic_config_roundtrip_and_task_validation():
                 )
                 connection.execute(
                     delete(AgentConfigRow).where(AgentConfigRow.agent_id == agent_id)
+                )
+
+
+def test_pg16_runtime_model_crud_and_inherited_agent_admission():
+    suffix = uuid.uuid4().hex[:8]
+    agent_id = f"codex-catalog-live-{suffix}"
+    request = UpsertRuntimeModelInput(
+        "codex", f"gpt-live-{suffix}", "openai", "openai", ("medium", "high")
+    )
+    assignment = {
+        "dev.code": PhaseAssignment(agent_id, "openai", request.model, "high")
+    }
+    with _live_factory() as factory:
+        try:
+            with factory.get_scoped_session() as session:
+                created = UpsertRuntimeModelUseCase(
+                    SqlAlchemyUnitOfWork(session),
+                    PostgresDynamicConfigRepository(session),
+                    clock=lambda: 2000.0,
+                ).execute(request)
+                assert created.updated_at == 2000.0
+            with factory.get_scoped_session() as session:
+                UpsertAgentConfigUseCase(
+                    SqlAlchemyUnitOfWork(session),
+                    PostgresDynamicConfigRepository(session),
+                ).execute(
+                    UpsertAgentConfigInput(
+                        agent_id,
+                        "codex",
+                        "openai",
+                        request.model,
+                        default_effort="medium",
+                    )
+                )
+            with factory.get_scoped_session() as session:
+                reader = PostgresDynamicConfigReader(session)
+                snapshot = GetDynamicConfigUseCase(reader).execute()
+                assert created in snapshot.runtime_models
+                assert reader.get_agent(agent_id).allowed_models == ()
+                validate_task_phase_assignments_against_db(assignment, reader)
+            with factory.get_scoped_session() as session:
+                disabled = UpsertRuntimeModelUseCase(
+                    SqlAlchemyUnitOfWork(session),
+                    PostgresDynamicConfigRepository(session),
+                ).execute(replace(request, enabled=False))
+                assert disabled.enabled is False
+            with factory.get_scoped_session() as session:
+                with pytest.raises(BusinessRuleError, match="not in allowed_models"):
+                    validate_task_phase_assignments_against_db(
+                        assignment, PostgresDynamicConfigReader(session)
+                    )
+            with factory.get_scoped_session() as session:
+                assert DeleteRuntimeModelUseCase(
+                    SqlAlchemyUnitOfWork(session),
+                    PostgresDynamicConfigRepository(session),
+                ).execute(request.runtime, request.model)
+            with factory.get_scoped_session() as session:
+                assert not any(
+                    item.model == request.model
+                    for item in PostgresDynamicConfigReader(
+                        session
+                    ).list_runtime_models()
+                )
+        finally:
+            with factory.transaction() as connection:
+                connection.execute(
+                    delete(AgentConfigRow).where(AgentConfigRow.agent_id == agent_id)
+                )
+                connection.execute(
+                    delete(RuntimeModelRow).where(
+                        RuntimeModelRow.runtime == request.runtime,
+                        RuntimeModelRow.model == request.model,
+                    )
                 )

@@ -55,7 +55,7 @@ python -m pytest tests/unit/infrastructure/runtime/test_dynamic_config.py tests/
 | Additional compatibility check: `python -m pytest tests/integration/postgres/test_pg_connection.py tests/unit/infrastructure/test_agy_plugin.py tests/unit/infrastructure/test_gemini_plugin.py -q --tb=short --basetemp=.../sh-cfg-4-compat-8` | PASS, exit 0; 53 passed, 1 skipped. The skipped test requires live PostgreSQL. |
 | `npx tsc --noEmit` in `frontend` | PASS, exit 0. |
 | `npm run build` in `frontend` | PASS, exit 0; Vite produced the production bundle. |
-| `git diff --check`; exact changed-path comparison against the task allowlist | PASS; 28 changed/new paths, all explicitly authorized. No policy tests or instructions were modified. |
+| `git diff --check`; exact changed-path comparison against the task allowlist | PASS for the original 28 paths; Owner subsequently approved the two PostgreSQL test paths listed in the CI follow-up below. No policy tests or instructions were modified. |
 | `python -m agent_workflow.interfaces.cli.verify_fast --root . --tests <six affected unit test files> --no-autofix` | Exit 1 at scope validation: `protected_paths_touched: alembic/versions/pg02q_runtime_models_catalog.py`. The CLI has no option to carry the task's existing HIGH migration approval. No gate was changed or suppressed; the task-approved direct pytest/Ruff commands above were executed instead. |
 | Live PG16 migration/adapter checks, deployed Controller/worker execution, interactive UI | NOT VERIFIED locally. |
 | GitHub PR/CI | Tracked in the Draft PR description for its exact implementation HEAD. No CI result is claimed in this pre-publication file. |
@@ -69,7 +69,7 @@ The exact smoke-test functions loaded from approved baseline `bf0f9d1` were exec
 ## Checked self-review
 
 - [x] AC / regression / compatibility: inspected; catalog behavior and legacy explicit restrictions have local regression coverage. Verification limits are recorded above.
-- [x] Scope / HIGH authorization: all changed paths are explicitly authorized by the direct task; migration/revision/API admission approvals were supplied. No RELATED expansion.
+- [x] Scope / HIGH authorization: original paths are authorized by the direct task; migration/revision/API admission approvals were supplied. Subsequent Owner scope amendments for test updates are listed below.
 - [x] Architecture / PostgreSQL: immutable typed values, pure Domain validation, parameterized persistence, and caller-owned UoW writes. New Composition providers yield scoped use cases; Interfaces invoke them. No transaction/isolation/lifecycle changes.
 - [x] Validation / security: invalid direct commands do not enter a write scope; invalid stored catalog values fail closed; existing Admin authentication protects all new endpoints; runtime manifests remain bounded by plugin provider/effort capabilities and catalog enablement.
 - [x] External effects: local verification plus explicitly authorized task-branch publication through the verified Coder App. No merge, live DB migration, or deployment.
@@ -82,3 +82,15 @@ The exact smoke-test functions loaded from approved baseline `bf0f9d1` were exec
 3. Verify catalog CRUD and model admission against PostgreSQL 16 and the deployed Controller. Retain `role_routing` and the current YAML schema until SH-CFG-5.
 
 Status: **IMPLEMENTED / DRAFT_PUBLICATION_REQUESTED**; the Draft PR description records the observed publication and CI state. Local Windows smoke-test limitations and live PG16 verification are distinguished above.
+
+
+## CI follow-up on Draft PR #380
+
+- Initial published implementation HEAD: `25a5b59fec2aab75d835eb2a5ef850f9c7c5d530`; synthetic PR merge SHA `8b26289d7bfd32715601f163b62228cb9d04ad9a`.
+- Initial CI: [run 52933520818](https://github.com/builacviet/agent-workflow/actions/runs/52933520818), `pull_request`. Frontend and Compose smoke passed. PostgreSQL integration reported 5 failed / 335 passed / 1 skipped. Full pytest reported 17 failed / 3162 passed / 183 skipped, with 39 subtests passed.
+- Owner explicitly approved adding `tests/integration/postgres/test_pg_migrations.py` and `tests/integration/postgres/test_dynamic_config_live.py` to the write scope and pushing corrections into the same Draft PR.
+- Updated schema/current-head expectations and the legacy Agy fixture to the seeded canonical model. Added PG16 catalog seed/constraint/downgrade and CRUD/inherited-admission coverage; retained negative validation and isolated-test cleanup.
+- Corrected dispatch composition to retain the identical registry object across local-only preflight and execution, with lazy catalog reads after opening the factory. A focused regression checks shared identity and rejects stale offline defaults after catalog activation. No admission rule or lifecycle assertion was relaxed.
+- Local follow-up: PostgreSQL migration/dynamic-config files: **7 passed, 15 skipped**, exit 0 (no disposable PG_TEST_DSN locally). Dynamic config, dispatch resolution, and notification composition tests: **91 passed**, exit 0. Changed Python Ruff check/format verification is recorded before the follow-up commit.
+- Remaining full-suite fixture updates were identified in `tests/unit/infrastructure/database/test_postgres_import_compatibility.py` (new canonical ORM mapping) and `tests/e2e/test_pg_controller_once_e2e.py` (mock the new catalog read while retaining forbidden external-effect checks). A separate narrow Owner amendment was requested before editing those two files.
+- Follow-up publication and rerun results are maintained in PR #380's description for its current exact HEAD. Initial-SHA CI is historical evidence only.

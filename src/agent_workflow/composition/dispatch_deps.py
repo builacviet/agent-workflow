@@ -46,15 +46,13 @@ from agent_workflow.application.task.use_cases.get_coder_assignment import (
 from agent_workflow.composition.ci_deps import PostgresCiWriteScope
 from agent_workflow.composition.dynamic_config_deps import (
     load_effective_agents_and_roles,
+    load_runtime_models,
 )
 from agent_workflow.composition.review_deps import create_get_review_context_use_case
 from agent_workflow.composition.task_handoff_deps import PostgresHandoffProvider
 from agent_workflow.composition.worker_deps import create_runtime_adapters
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.runtime.dynamic_config import RuntimeModelConfig
-from agent_workflow.infrastructure.database.readers.dynamic_config_reader import (
-    PostgresDynamicConfigReader,
-)
 from agent_workflow.infrastructure.database.repositories.dispatch_ledger import (
     PostgresDispatchLedger,
 )
@@ -221,8 +219,21 @@ def compose_dispatch_execution(
     if type(app_config) is not AppConfig:
         raise TypeError("Dispatch requires explicit AppConfig")
     validate_sandbox_state_dir(app_config.sandbox_state_dir)
+    catalog_factory: PostgresFactory | None = None
+
+    def current_registry() -> RuntimeRegistry:
+        # Preserve local-only preflight and share its registry with execution.
+        if catalog_factory is None:
+            return _build_runtime_registry(config, app_config)
+        models = load_runtime_models(catalog_factory)
+        if not models:
+            raise RuntimeAdmissionError("runtime model catalog is empty")
+        return _build_runtime_registry(config, app_config, models)
+
     try:
-        registry = _build_runtime_registry(config, app_config)
+        registry = _build_runtime_registry(
+            config, app_config, registry_provider=current_registry
+        )
     except RuntimeAdmissionError:
         raise InvalidApplicationRequestError(
             "invalid PostgreSQL dispatch Worker configuration"
@@ -230,17 +241,7 @@ def compose_dispatch_execution(
     validate_dispatch_worker_config(config, registry)
     owner_notifier = load_optional_owner_notifier(environ)
     with PostgresFactory.open(app_config) as factory:
-
-        def current_registry() -> RuntimeRegistry:
-            with factory.get_scoped_session() as session:
-                models = PostgresDynamicConfigReader(session).list_runtime_models()
-            if not models:
-                raise RuntimeAdmissionError("runtime model catalog is empty")
-            return _build_runtime_registry(config, app_config, models)
-
-        registry = _build_runtime_registry(
-            config, app_config, registry_provider=current_registry
-        )
+        catalog_factory = factory
         if isinstance(owner_notifier, NoOpOwnerNotifier):
             use_case = create_dispatch_use_case(
                 config, factory, registry=registry, app_config=app_config

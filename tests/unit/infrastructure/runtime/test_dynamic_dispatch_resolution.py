@@ -357,3 +357,61 @@ def test_runtime_registry_refresh_observes_catalog_changes_without_restart():
     with pytest.raises(RuntimeAdmissionError):
         registry.validate_selection(spec, **kwargs)
     registry.validate_selection(replace(spec, effort="low"), **kwargs)
+
+
+def test_dispatch_shares_preflight_registry_and_lazily_loads_catalog(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from agent_workflow.app_config import AppConfig
+    from agent_workflow.composition import dispatch_deps
+    from agent_workflow.domain.runtime.dynamic_config import RuntimeModelConfig
+    from tests.unit.infrastructure.test_worker_config import controller_settings
+
+    config = _worker_settings().model_copy(update={"model": "gpt-6-luna"})
+    app_config = AppConfig.from_env({})
+    settings = controller_settings(config, app_config)
+    factory = object()
+    entry = RuntimeModelConfig(
+        "codex", "gpt-lazy-catalog", "openai", "openai", ("high",)
+    )
+    loader = Mock(return_value=(entry,))
+    seen = {}
+    kwargs = dict(role="dev", phase="code", required_capabilities=frozenset())
+
+    def preflight(actual_config, registry):
+        assert actual_config is config
+        loader.assert_not_called()
+        registry.validate_selection(
+            RuntimeSpec("codex", "openai", config.model, "high"), **kwargs
+        )
+        seen["registry"] = registry
+
+    def create_use_case(actual_config, actual_factory, *, registry, app_config):
+        assert actual_config is config and actual_factory is factory
+        assert registry is seen["registry"]
+        return SimpleNamespace(registry=registry)
+
+    monkeypatch.setattr(dispatch_deps, "validate_sandbox_state_dir", lambda _: None)
+    monkeypatch.setattr(dispatch_deps, "validate_dispatch_worker_config", preflight)
+    monkeypatch.setattr(
+        dispatch_deps.PostgresFactory, "open", lambda _: nullcontext(factory)
+    )
+    monkeypatch.setattr(dispatch_deps, "load_runtime_models", loader)
+    monkeypatch.setattr(dispatch_deps, "create_dispatch_use_case", create_use_case)
+    monkeypatch.setattr(
+        dispatch_deps,
+        "create_orphan_recovery_use_case",
+        lambda *a, **kw: SimpleNamespace(execute=lambda: None),
+    )
+    with dispatch_deps.compose_dispatch_execution(settings, environ={}) as use_case:
+        loader.assert_not_called()
+        assert use_case.registry is seen["registry"]
+        use_case.registry.validate_selection(
+            RuntimeSpec("codex", "openai", entry.model, "high"), **kwargs
+        )
+        loader.assert_called_once_with(factory)
+        with pytest.raises(RuntimeAdmissionError):
+            use_case.registry.validate_selection(
+                RuntimeSpec("codex", "openai", config.model, "high"), **kwargs
+            )

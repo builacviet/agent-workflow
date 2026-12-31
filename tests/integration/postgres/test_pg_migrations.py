@@ -61,6 +61,7 @@ def test_postgres_baseline_tables_and_version():
             "agents",
             "role_routing",
             "routing_matrix",
+            "runtime_models",
         }
         assert set(inspector.get_table_names(schema="public")) == expected | {
             "alembic_version"
@@ -100,7 +101,7 @@ def test_postgres_baseline_tables_and_version():
                 conn.execute(
                     sa.text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "pg02p_data_driven_routing_matrix"
+                == "pg02q_runtime_models_catalog"
             )
     finally:
         engine.dispose()
@@ -785,8 +786,8 @@ def test_queued_dependency_promotion_migration_matches_model_and_factory():
     )
     graph = ScriptDirectory.from_config(config)
     assert all(len(rev.revision) <= 32 for rev in graph.walk_revisions())
-    assert graph.get_current_head() == "pg02p_data_driven_routing_matrix"
-    assert EXPECTED_REVISION == "pg02p_data_driven_routing_matrix"
+    assert graph.get_current_head() == "pg02q_runtime_models_catalog"
+    assert EXPECTED_REVISION == "pg02q_runtime_models_catalog"
     revision = graph.get_revision("pg02j_queued_promotion")
     status_revision = graph.get_revision("pg02m_ready_status")
     current_revision = graph.get_revision("pg02n_ready_null_base_sha")
@@ -823,8 +824,8 @@ def test_dynamic_agent_config_migration_matches_model_and_factory():
         "script_location", str(Path(__file__).resolve().parents[3] / "alembic")
     )
     graph = ScriptDirectory.from_config(config)
-    assert graph.get_current_head() == "pg02p_data_driven_routing_matrix"
-    assert EXPECTED_REVISION == "pg02p_data_driven_routing_matrix"
+    assert graph.get_current_head() == "pg02q_runtime_models_catalog"
+    assert EXPECTED_REVISION == "pg02q_runtime_models_catalog"
     revision = graph.get_revision("pg02k_dynamic_agent_config")
     assert revision is not None
     assert revision.down_revision == "pg02j_queued_promotion"
@@ -1053,7 +1054,7 @@ def test_data_driven_routing_matrix_migration_linear_chain_and_roundtrip():
     config.set_main_option("script_location", str(root / "alembic"))
     graph = ScriptDirectory.from_config(config)
     revision = graph.get_revision("pg02p_data_driven_routing_matrix")
-    assert graph.get_heads() == ["pg02p_data_driven_routing_matrix"]
+    assert graph.get_heads() == ["pg02q_runtime_models_catalog"]
     assert revision.down_revision == "pg02o_dispatch_error_code"
 
     schema = "pg02p_" + uuid.uuid4().hex
@@ -1079,6 +1080,167 @@ def test_data_driven_routing_matrix_migration_linear_chain_and_roundtrip():
 
             tables_after = set(sa.inspect(conn).get_table_names(schema=schema))
             assert "routing_matrix" not in tables_after
+            transaction.rollback()
+    finally:
+        engine.dispose()
+
+
+def test_runtime_models_migration_matches_model_and_factory():
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    from agent_workflow.infrastructure.database.models import RuntimeModelRow
+    from agent_workflow.infrastructure.database.session_factory import EXPECTED_REVISION
+
+    config = Config()
+    config.set_main_option(
+        "script_location", str(Path(__file__).resolve().parents[3] / "alembic")
+    )
+    graph = ScriptDirectory.from_config(config)
+    assert graph.get_heads() == ["pg02q_runtime_models_catalog"]
+    assert EXPECTED_REVISION == graph.get_current_head()
+    revision = graph.get_revision(EXPECTED_REVISION)
+    assert revision.down_revision == "pg02p_data_driven_routing_matrix"
+    assert tuple(RuntimeModelRow.__table__.primary_key.columns.keys()) == (
+        "runtime",
+        "model",
+    )
+    assert set(RuntimeModelRow.__table__.columns.keys()) == {
+        "runtime",
+        "model",
+        "provider",
+        "quota_bucket",
+        "supported_efforts",
+        "enabled",
+        "updated_at",
+    }
+    assert all(not column.nullable for column in RuntimeModelRow.__table__.columns)
+
+
+def test_runtime_models_migration_pg16_seed_constraints_and_roundtrip():
+    import json
+    import uuid
+
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+
+    from agent_workflow.infrastructure.database.models import RuntimeModelRow
+
+    config = Config()
+    config.set_main_option(
+        "script_location", str(Path(__file__).resolve().parents[3] / "alembic")
+    )
+    revision = ScriptDirectory.from_config(config).get_revision(
+        "pg02q_runtime_models_catalog"
+    )
+    engine = _test_engine()
+    assert engine.url.database in {"workflow_test", "workflow_ci"}
+    schema = "pg02q_" + uuid.uuid4().hex
+    try:
+        with engine.connect() as connection, connection.begin() as transaction:
+            connection.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
+            connection.execute(sa.text(f'SET LOCAL search_path TO "{schema}"'))
+            with Operations.context(MigrationContext.configure(connection)):
+                revision.module.upgrade()
+            inspector = sa.inspect(connection)
+            assert inspector.get_pk_constraint("runtime_models", schema=schema)[
+                "constrained_columns"
+            ] == ["runtime", "model"]
+            columns = {
+                column["name"]: column
+                for column in inspector.get_columns("runtime_models", schema=schema)
+            }
+            assert set(columns) == set(RuntimeModelRow.__table__.columns.keys())
+            assert all(not column["nullable"] for column in columns.values())
+            assert columns["enabled"]["default"] == "true"
+            checks = {
+                check["name"]
+                for check in inspector.get_check_constraints(
+                    "runtime_models", schema=schema
+                )
+            }
+            expected_checks = {
+                constraint.name
+                for constraint in RuntimeModelRow.__table__.constraints
+                if isinstance(constraint, sa.CheckConstraint)
+            }
+            assert checks == expected_checks
+            rows = (
+                connection.execute(sa.select(RuntimeModelRow.__table__))
+                .mappings()
+                .all()
+            )
+            assert len(rows) == 16
+            assert {row["model"] for row in rows if row["runtime"] == "codex"} == {
+                "gpt-6.3-astra",
+                "gpt-6.2-sol",
+                "gpt-6.1-terra",
+                "gpt-6-luna",
+                "gpt-6-astra",
+                "gpt-6.1-sol",
+                "gpt-6-sol",
+            }
+            assert {row["model"] for row in rows if row["runtime"] == "agy"} == {
+                "gemini-helium",
+                "gemini-4-hydrogen",
+                "gemini-4-neon",
+                "gemini-4-carbon",
+                "claude-sonnet-5-5",
+                "claude-opus-5-5",
+            }
+            assert {row["model"] for row in rows if row["runtime"] == "gemini"} == {
+                "gemini-2.5-pro",
+                "gemini-2.5-flash",
+                "gemini-2.5-flash-lite",
+            }
+            efforts = {
+                "codex": ["low", "medium", "high", "xhigh"],
+                "agy": ["low", "medium", "high", "xhigh", "max"],
+                "gemini": [],
+            }
+            for row in rows:
+                assert row["enabled"] is True
+                assert json.loads(row["supported_efforts"]) == efforts[row["runtime"]]
+                assert row["provider"] == (
+                    "openai" if row["runtime"] == "codex" else "google"
+                )
+                assert row["quota_bucket"] == (
+                    "openai"
+                    if row["runtime"] == "codex"
+                    else "claude"
+                    if row["model"].startswith("claude")
+                    else "gemini"
+                )
+            for field in (
+                "runtime",
+                "model",
+                "provider",
+                "quota_bucket",
+                "supported_efforts",
+            ):
+                values = dict(
+                    runtime="codex",
+                    model="test-blank",
+                    provider="openai",
+                    quota_bucket="openai",
+                    supported_efforts="[]",
+                    enabled=True,
+                    updated_at=0.0,
+                )
+                values[field] = " "
+                with connection.begin_nested() as savepoint:
+                    with pytest.raises(sa.exc.IntegrityError):
+                        connection.execute(
+                            sa.insert(RuntimeModelRow.__table__).values(**values)
+                        )
+                    savepoint.rollback()
+            with Operations.context(MigrationContext.configure(connection)):
+                revision.module.downgrade()
+            assert "runtime_models" not in sa.inspect(connection).get_table_names(
+                schema=schema
+            )
             transaction.rollback()
     finally:
         engine.dispose()
