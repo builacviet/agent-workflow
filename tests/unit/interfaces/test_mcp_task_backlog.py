@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -52,6 +53,8 @@ from agent_workflow.infrastructure.database.repositories.task_repository import 
 )
 from agent_workflow.interfaces.mcp.server import build_mcp_server
 from agent_workflow.interfaces.mcp.tools import _validate_phase_assignment_agent_ids
+
+os.environ["WFC_ENABLE_LEGACY_MCP_TOOLS"] = "true"
 
 REPO = "builacviet/agent-workflow"
 BASE_SHA = "19acc287ffd3b98f3f8f040870750ddc30ae0ffa"

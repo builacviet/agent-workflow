@@ -216,6 +216,7 @@ def test_http_mcp_boundary_and_complete_tool_contract(monkeypatch):
         "agent_workflow.composition.postgres_mcp.postgres_mcp_review_queue",
         lambda config: nullcontext(SimpleNamespace(execute=list_queue)),
     )
+    monkeypatch.setenv("WFC_ENABLE_LEGACY_MCP_TOOLS", "true")
     server_mcp = build_mcp_server()
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
@@ -284,7 +285,7 @@ def test_http_mcp_boundary_and_complete_tool_contract(monkeypatch):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = await session.list_tools()
-                    assert len(tools.tools) == 16
+                    assert len(tools.tools) == 17
                     assert {tool.name for tool in tools.tools} == {
                         "ping",
                         "get_server_info",
@@ -299,6 +300,7 @@ def test_http_mcp_boundary_and_complete_tool_contract(monkeypatch):
                         "create_task",
                         "update_task",
                         "get_task",
+                        "get_task_snapshot",
                         "list_tasks",
                         "reopen_blocked_task",
                         "resume_task",

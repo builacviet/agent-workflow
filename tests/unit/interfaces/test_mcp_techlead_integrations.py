@@ -73,6 +73,7 @@ LEGACY = {
     "create_task",
     "update_task",
     "get_task",
+    "get_task_snapshot",
     "list_tasks",
     "reopen_blocked_task",
     "resume_task",
@@ -136,6 +137,7 @@ def _server(
         task_backlog_writes_provider,
         task_backlog_reads_provider,
         enable_legacy_notion_tools=enable_legacy_notion_tools,
+        enable_legacy_manual_tools=True,
     )
     return mcp
 
@@ -164,9 +166,16 @@ def test_legacy_notion_tools_disabled_by_default(auth_env):
     assert {
         "tl_github_identity",
         "tl_github_get_pr",
-        "tl_github_comment_review",
         "tl_github_submit_review",
     } <= tool_names
+    assert {
+        "list_review_queue",
+        "claim_review",
+        "submit_review",
+        "register_task_handoff",
+        "get_coder_assignment",
+        "tl_github_comment_review",
+    }.isdisjoint(tool_names)
 
 
 def test_optional_tools_preserve_nine_legacy_schemas(auth_env, monkeypatch):

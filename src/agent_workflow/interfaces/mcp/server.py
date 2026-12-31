@@ -27,6 +27,7 @@ from agent_workflow.composition.mcp_deps import (
     techlead_notion_provider,
 )
 from agent_workflow.interfaces.mcp.security import TECHLEAD_SCOPE
+from agent_workflow.interfaces.mcp.telemetry import TELEMETRY
 from agent_workflow.interfaces.mcp.tools import register_tools
 from agent_workflow.observability.log_context import log_context
 from agent_workflow.observability.structured_logging import service_log_scope
@@ -86,11 +87,6 @@ class _Auth0FastMCP(FastMCP):
 
 
 _PROMETHEUS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
-_METRICS_BODY = (
-    "# HELP agent_workflow_service_up Whether the service is up (1 = up).\n"
-    "# TYPE agent_workflow_service_up gauge\n"
-    'agent_workflow_service_up{service="mcp"} 1\n'
-)
 
 
 def create_mcp_server():
@@ -133,7 +129,7 @@ def create_mcp_server():
     @server.custom_route("/metrics", methods=["GET"], include_in_schema=False)
     async def metrics(_request: Request) -> Response:
         return Response(
-            content=_METRICS_BODY,
+            content=TELEMETRY.render(),
             media_type=_PROMETHEUS_CONTENT_TYPE,
             headers={"Cache-Control": "no-store"},
         )
@@ -178,6 +174,26 @@ def build_mcp_server() -> FastMCP:
         task_backlog_reads_provider,
         task_reopen_provider,
         task_resume_provider,
+        enable_legacy_notion_tools=os.environ.get("WFC_ENABLE_LEGACY_MCP_TOOLS", "")
+        .strip()
+        .lower()
+        in {"1", "true", "yes"},
+        enable_legacy_manual_tools=os.environ.get("WFC_ENABLE_LEGACY_MCP_TOOLS", "")
+        .strip()
+        .lower()
+        in {"1", "true", "yes"},
+    )
+    tool_manager = getattr(mcp, "_tool_manager", None)
+    tools = getattr(tool_manager, "_tools", {})
+    schema = (
+        [getattr(item, "parameters", {}) for item in tools.values()]
+        if isinstance(tools, dict)
+        else []
+    )
+    import json
+
+    TELEMETRY.set_schema_bytes(
+        len(json.dumps(schema, default=str, separators=(",", ":")).encode())
     )
     return mcp
 
