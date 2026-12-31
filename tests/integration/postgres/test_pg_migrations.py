@@ -786,7 +786,7 @@ def test_queued_dependency_promotion_migration_matches_model_and_factory():
     graph = ScriptDirectory.from_config(config)
     assert all(len(rev.revision) <= 32 for rev in graph.walk_revisions())
     assert graph.get_current_head() == "pg02p_data_driven_routing_matrix"
-    assert EXPECTED_REVISION == "pg02o_dispatch_error_code"
+    assert EXPECTED_REVISION == "pg02p_data_driven_routing_matrix"
     revision = graph.get_revision("pg02j_queued_promotion")
     status_revision = graph.get_revision("pg02m_ready_status")
     current_revision = graph.get_revision("pg02n_ready_null_base_sha")
@@ -824,7 +824,7 @@ def test_dynamic_agent_config_migration_matches_model_and_factory():
     )
     graph = ScriptDirectory.from_config(config)
     assert graph.get_current_head() == "pg02p_data_driven_routing_matrix"
-    assert EXPECTED_REVISION == "pg02o_dispatch_error_code"
+    assert EXPECTED_REVISION == "pg02p_data_driven_routing_matrix"
     revision = graph.get_revision("pg02k_dynamic_agent_config")
     assert revision is not None
     assert revision.down_revision == "pg02j_queued_promotion"
