@@ -104,7 +104,7 @@ ERROR_CATALOG: Mapping[WorkflowErrorCode, ErrorSpec] = MappingProxyType(
             category="config",
             title="Unknown dynamic agent",
             description="The requested agent or role routing target is not registered or enabled.",
-            recommended_action="Check the agents and role_routing configuration before resuming dispatch.",
+            recommended_action="Check the agents, routing_matrix, and runtime_models configuration before resuming dispatch.",
         ),
         WorkflowErrorCode.PRE_LAUNCH_CONFIG_ERROR: ErrorSpec(
             code=WorkflowErrorCode.PRE_LAUNCH_CONFIG_ERROR,

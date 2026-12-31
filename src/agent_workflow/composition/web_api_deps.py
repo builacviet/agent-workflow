@@ -26,14 +26,12 @@ from agent_workflow.application.notifications import (
 from agent_workflow.application.runtime.dynamic_config_dtos import (
     DynamicConfigSnapshot,
     UpsertAgentConfigInput,
-    UpsertRoleRoutingInput,
 )
 from agent_workflow.application.runtime.use_cases.dynamic_config import (
     DeleteAgentConfigUseCase,
     DeleteRuntimeModelUseCase,
     GetDynamicConfigUseCase,
     UpsertAgentConfigUseCase,
-    UpsertRoleRoutingUseCase,
     UpsertRuntimeModelUseCase,
 )
 from agent_workflow.application.task.backlog_dtos import (
@@ -54,7 +52,6 @@ from agent_workflow.application.task.use_cases.update_task import UpdateTaskUseC
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
-    RoleRoutingConfig,
     RoutingMatrixConfig,
 )
 from agent_workflow.infrastructure.config.yaml_loader import (
@@ -665,15 +662,6 @@ class PostgresWebApiBackend:
                 PostgresDynamicConfigRepository(session),
             )
             return use_case.execute(agent_id)
-
-    def upsert_role_routing(self, request: UpsertRoleRoutingInput) -> RoleRoutingConfig:
-        with self._factory.get_scoped_session() as session:
-            use_case = UpsertRoleRoutingUseCase(
-                SqlAlchemyUnitOfWork(session),
-                PostgresDynamicConfigRepository(session),
-                clock=time,
-            )
-            return use_case.execute(request)
 
     @contextmanager
     def upsert_runtime_model_use_case(self) -> Iterator[UpsertRuntimeModelUseCase]:

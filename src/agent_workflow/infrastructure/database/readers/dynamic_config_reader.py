@@ -1,5 +1,5 @@
 """Layer: Infrastructure
-Responsibility: Read and validate persisted dynamic agent and role routing configuration.
+Responsibility: Read and validate persisted dynamic agent and routing configuration.
 Dependencies: Application dynamic config domain models, ORM models, and SQLAlchemy Session.
 """
 
@@ -15,17 +15,14 @@ from agent_workflow.application.exceptions import CorruptedPersistenceDataError
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
-    RoleRoutingConfig,
     RoutingMatrixConfig,
     RuntimeModelConfig,
     validate_agent_config,
-    validate_role_routing,
     validate_routing_matrix_config,
     validate_runtime_model_config,
 )
 from agent_workflow.infrastructure.database.models import (
     AgentConfigRow,
-    RoleRoutingRow,
     RoutingMatrixRow,
     RuntimeModelRow,
 )
@@ -50,21 +47,6 @@ def decode_agent_row(row: AgentConfigRow) -> AgentConfig:
     except (TypeError, ValueError, RecursionError, BusinessRuleError):
         raise CorruptedPersistenceDataError(
             f"invalid persisted agent config: {row.agent_id!r}"
-        ) from None
-
-
-def decode_role_routing_row(row: RoleRoutingRow) -> RoleRoutingConfig:
-    """Decode and validate a persisted RoleRoutingRow, failing closed on corruption."""
-    try:
-        return validate_role_routing(
-            role=row.role,
-            phase=row.phase,
-            default_agent=row.default_agent,
-            updated_at=float(row.updated_at),
-        )
-    except (TypeError, ValueError, BusinessRuleError):
-        raise CorruptedPersistenceDataError(
-            f"invalid persisted role routing: {row.role!r}.{row.phase!r}"
         ) from None
 
 
@@ -113,22 +95,6 @@ class PostgresDynamicConfigReader:
             .all()
         )
         return {row.agent_id: decode_agent_row(row) for row in rows}
-
-    def list_role_routing(self) -> tuple[RoleRoutingConfig, ...]:
-        rows = (
-            self._session.execute(
-                select(RoleRoutingRow).order_by(
-                    RoleRoutingRow.role.asc(), RoleRoutingRow.phase.asc()
-                )
-            )
-            .scalars()
-            .all()
-        )
-        return tuple(decode_role_routing_row(row) for row in rows)
-
-    def get_role_routing(self, role: str, phase: str) -> RoleRoutingConfig | None:
-        row = self._session.get(RoleRoutingRow, (role, phase))
-        return decode_role_routing_row(row) if row is not None else None
 
     def list_routing_matrix(self) -> tuple[RoutingMatrixConfig, ...]:
         rows = (

@@ -334,25 +334,6 @@ class AgentConfigRow(Base):
     updated_at: Mapped[float] = mapped_column(Float(precision=53), nullable=False)
 
 
-class RoleRoutingRow(Base):
-    __tablename__ = "role_routing"
-    __table_args__ = (
-        CheckConstraint("length(trim(role)) > 0", name="role_routing_role_nonempty"),
-        CheckConstraint("length(trim(phase)) > 0", name="role_routing_phase_nonempty"),
-        CheckConstraint(
-            "length(trim(default_agent)) > 0",
-            name="role_routing_default_agent_nonempty",
-        ),
-    )
-
-    role: Mapped[str] = mapped_column(Text, primary_key=True)
-    phase: Mapped[str] = mapped_column(Text, primary_key=True)
-    default_agent: Mapped[str] = mapped_column(
-        ForeignKey("agents.agent_id"), nullable=False
-    )
-    updated_at: Mapped[float] = mapped_column(Float(precision=53), nullable=False)
-
-
 class RoutingMatrixRow(Base):
     __tablename__ = "routing_matrix"
     __table_args__ = (

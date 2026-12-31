@@ -15,7 +15,6 @@ from agent_workflow.application.task.use_cases.create_task import CreateTaskUseC
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
-    RoleRoutingConfig,
     RoutingMatrixConfig,
     RuntimeModelConfig,
     validate_agent_config,
@@ -99,10 +98,6 @@ class FakeDynamicConfigReader:
     def __init__(self, agents: tuple[AgentConfig, ...]) -> None:
         self.runtime_models = ()
         self.agents = {agent.agent_id: agent for agent in agents}
-        self.routing = (
-            RoleRoutingConfig("dev", "code", "agy-dev"),
-            RoleRoutingConfig("reviewer", "review", "codex-review"),
-        )
         self.matrix = tuple(
             RoutingMatrixConfig(
                 role, phase, "backend-py", tier, model, "medium", priority, bucket
@@ -132,9 +127,6 @@ class FakeDynamicConfigReader:
             for agent_id in ids
             if agent_id in self.agents
         }
-
-    def list_role_routing(self) -> tuple[RoleRoutingConfig, ...]:
-        return self.routing
 
     def list_runtime_models(self):
         return self.runtime_models

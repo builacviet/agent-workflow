@@ -16,7 +16,6 @@ from agent_workflow.application.notifications import NotificationResult
 from agent_workflow.application.runtime.dynamic_config_dtos import (
     DynamicConfigSnapshot,
     UpsertAgentConfigInput,
-    UpsertRoleRoutingInput,
     UpsertRuntimeModelInput,
 )
 from agent_workflow.application.task.backlog_dtos import (
@@ -39,7 +38,6 @@ from agent_workflow.composition.web_api_deps import (
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
-    RoleRoutingConfig,
     RoutingMatrixConfig,
     RuntimeModelConfig,
     validate_runtime_model_config,
@@ -102,14 +100,6 @@ class _FakeWebApiBackend:
                 default_effort="medium",
                 allowed_models=("gpt-5.4",),
                 enabled=True,
-                updated_at=1000.0,
-            )
-        }
-        self.routing: dict[tuple[str, str], RoleRoutingConfig] = {
-            ("dev", "code"): RoleRoutingConfig(
-                role="dev",
-                phase="code",
-                default_agent="codex",
                 updated_at=1000.0,
             )
         }
@@ -364,7 +354,6 @@ class _FakeWebApiBackend:
     def get_dynamic_config(self) -> DynamicConfigSnapshot:
         return DynamicConfigSnapshot(
             agents=tuple(self.agents.values()),
-            role_routing=tuple(self.routing.values()),
             routing_matrix=tuple(self.routing_matrix.values()),
             runtime_models=tuple(self.runtime_models.values()),
         )
@@ -408,25 +397,7 @@ class _FakeWebApiBackend:
         return agent
 
     def delete_agent(self, agent_id: str) -> bool:
-        if any(r.default_agent == agent_id for r in self.routing.values()):
-            raise BusinessRuleError(
-                f"cannot delete agent {agent_id!r}: still referenced by role routing"
-            )
         return self.agents.pop(agent_id, None) is not None
-
-    def upsert_role_routing(self, request: UpsertRoleRoutingInput) -> RoleRoutingConfig:
-        if request.default_agent not in self.agents:
-            raise BusinessRuleError(
-                f"unknown default_agent for role routing: {request.default_agent}"
-            )
-        item = RoleRoutingConfig(
-            role=request.role,
-            phase=request.phase,
-            default_agent=request.default_agent,
-            updated_at=2000.0,
-        )
-        self.routing[(request.role, request.phase)] = item
-        return item
 
     def upsert_routing_matrix(self, config: RoutingMatrixConfig) -> RoutingMatrixConfig:
         stored = RoutingMatrixConfig(
@@ -700,17 +671,15 @@ def test_dynamic_config_endpoints(tmp_path: Path) -> None:
     assert put_agent.status_code == 200
     assert put_agent.json()["agent"]["agent_id"] == "gemini-dev"
 
-    routing = client.get("/api/role-routing", headers=headers)
-    assert routing.status_code == 200
-    assert routing.json()["role_routing"][0]["default_agent"] == "codex"
-
-    put_routing = client.put(
-        "/api/role-routing",
-        headers=headers,
-        json={"role": "dev", "phase": "code", "default_agent": "gemini-dev"},
+    assert client.get("/api/role-routing", headers=headers).status_code == 404
+    assert (
+        client.put(
+            "/api/role-routing",
+            headers=headers,
+            json={"role": "dev", "phase": "code", "default_agent": "gemini-dev"},
+        ).status_code
+        == 404
     )
-    assert put_routing.status_code == 200
-    assert put_routing.json()["role_routing"]["default_agent"] == "gemini-dev"
 
 
 def test_agent_catalog_endpoint_and_unknown_dynamic_config_rejection(
@@ -757,8 +726,7 @@ def test_agent_catalog_endpoint_and_unknown_dynamic_config_rejection(
             "default_agent": "ghost",
         },
     )
-    assert routing_response.status_code == 400
-    assert "valid agents: codex" in routing_response.json()["detail"]
+    assert routing_response.status_code == 404
 
 
 def test_load_agent_catalog_from_env_handles_unset_missing_and_valid_yaml(
@@ -1242,14 +1210,8 @@ def test_delete_agent_endpoint_handles_orphan_missing_and_referenced(
         enabled=True,
         updated_at=1000.0,
     )
-    backend.routing[("dev", "dev.code")] = RoleRoutingConfig(
-        role="dev",
-        phase="dev.code",
-        default_agent="active-agent",
-        updated_at=1000.0,
-    )
     ref_res = client.delete("/api/agents/active-agent", headers=headers)
-    assert ref_res.status_code == 422
+    assert ref_res.status_code == 200
 
 
 def test_postgres_web_api_backend_implements_all_required_methods() -> None:
@@ -1265,7 +1227,6 @@ def test_postgres_web_api_backend_implements_all_required_methods() -> None:
         "get_dynamic_config",
         "upsert_agent",
         "delete_agent",
-        "upsert_role_routing",
         "upsert_routing_matrix",
         "delete_routing_matrix",
         "get_telegram_settings",

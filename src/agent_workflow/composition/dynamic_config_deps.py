@@ -15,7 +15,6 @@ from agent_workflow.app_config import AppConfig
 from agent_workflow.application.runtime.use_cases.dynamic_config import (
     GetDynamicConfigUseCase,
     UpsertAgentConfigUseCase,
-    UpsertRoleRoutingUseCase,
 )
 from agent_workflow.domain.runtime.dynamic_config import RuntimeModelConfig
 from agent_workflow.infrastructure.config.controller_settings import (
@@ -49,16 +48,6 @@ def create_upsert_agent_config_use_case(
     )
 
 
-def create_upsert_role_routing_use_case(
-    session: Session,
-) -> UpsertRoleRoutingUseCase:
-    return UpsertRoleRoutingUseCase(
-        SqlAlchemyUnitOfWork(session),
-        PostgresDynamicConfigRepository(session),
-        clock=time,
-    )
-
-
 def load_effective_agents_and_roles(
     factory: PostgresFactory,
     app_config: AppConfig,
@@ -70,7 +59,6 @@ def load_effective_agents_and_roles(
         app_config.agents,
         app_config.roles,
         snapshot.agents,
-        snapshot.role_routing,
         snapshot.runtime_models,
     )
 

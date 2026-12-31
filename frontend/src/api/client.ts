@@ -4,7 +4,6 @@ import type {
   RuntimeModelConfig,
   UpsertRuntimeModelPayload,
   CreateTaskPayload,
-  RoleRoutingConfig,
   TaskDetail,
   TaskLogEvent,
   TaskPhasesResponse,
@@ -15,7 +14,6 @@ import type {
   UpdateTaskPayload,
   UpdateTelegramSettingsPayload,
   UpsertAgentPayload,
-  UpsertRoleRoutingPayload,
 } from '../types/api';
 
 const AUTH_STORAGE_KEY = 'aw_admin_basic_auth';
@@ -248,26 +246,6 @@ export async function deleteAgent(agentId: string): Promise<void> {
     `/api/agents/${encodeURIComponent(agentId)}`,
     { method: 'DELETE' },
   );
-}
-
-export async function listRoleRouting(): Promise<RoleRoutingConfig[]> {
-  const data = await requestJson<{ role_routing: RoleRoutingConfig[] }>(
-    '/api/role-routing',
-  );
-  return data.role_routing;
-}
-
-export async function upsertRoleRouting(
-  payload: UpsertRoleRoutingPayload,
-): Promise<RoleRoutingConfig> {
-  const data = await requestJson<{ role_routing: RoleRoutingConfig }>(
-    '/api/role-routing',
-    {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    },
-  );
-  return data.role_routing;
 }
 
 export async function getTelegramSettings(): Promise<TelegramSettings> {
