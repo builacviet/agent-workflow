@@ -48,15 +48,26 @@ def routing_tier(risk_level: str, allowed_write_paths: tuple[str, ...]) -> str:
     raise BusinessRuleError("risk_level must be low, medium, or high")
 
 
-def _model_match(agent: AgentConfig, model_prefix: str) -> str | None:
-    if model_prefix in agent.allowed_models:
+def effective_agent_models(
+    agent: AgentConfig, runtime_models: tuple[RuntimeModelConfig, ...] = ()
+) -> tuple[str, ...]:
+    """Intersect explicit restrictions with the catalog, or inherit its enabled models."""
+    if not runtime_models:
+        return agent.allowed_models
+    return tuple(
+        item.model
+        for item in runtime_models
+        if item.enabled
+        and (item.runtime, item.provider) == (agent.runtime, agent.provider)
+        and (not agent.allowed_models or item.model in agent.allowed_models)
+    )
+
+
+def _model_match(models: tuple[str, ...], model_prefix: str) -> str | None:
+    if model_prefix in models:
         return model_prefix
     return next(
-        (
-            model
-            for model in agent.allowed_models
-            if model.startswith(model_prefix + "-")
-        ),
+        (model for model in models if model.startswith(model_prefix + "-")),
         None,
     )
 
@@ -68,6 +79,7 @@ def snapshot_phase_assignments(
     agents: tuple[AgentConfig, ...],
     role_routing: tuple[RoleRoutingConfig, ...],
     routing_matrix: tuple["RoutingMatrixConfig", ...] = (),
+    runtime_models: tuple[RuntimeModelConfig, ...] = (),
     worker_profile: str = "backend-py",
     rotation_key: str | None = None,
 ) -> dict[str, PhaseAssignment]:
@@ -104,9 +116,31 @@ def snapshot_phase_assignments(
         candidates = []
         for item in entries:
             for agent in enabled:
-                model = _model_match(agent, item.preferred_model)
+                model = _model_match(
+                    effective_agent_models(agent, runtime_models), item.preferred_model
+                )
                 if model is None or (
                     exclude_provider and agent.provider == exclude_provider
+                ):
+                    continue
+                catalog_entry = next(
+                    (
+                        entry
+                        for entry in runtime_models
+                        if (entry.runtime, entry.provider, entry.model)
+                        == (agent.runtime, agent.provider, model)
+                    ),
+                    None,
+                )
+                desired_effort = _resolve_compatible_effort(
+                    model, item.preferred_effort
+                )
+                if catalog_entry is not None and (
+                    catalog_entry.quota_bucket != item.quota_bucket
+                    or (
+                        desired_effort is not None
+                        and desired_effort not in catalog_entry.supported_efforts
+                    )
                 ):
                     continue
                 candidates.append(
@@ -191,6 +225,61 @@ class AgentConfig:
     allowed_models: tuple[str, ...]
     enabled: bool
     updated_at: float = 0.0
+
+
+@dataclass(frozen=True)
+class RuntimeModelConfig:
+    runtime: str
+    model: str
+    provider: str
+    quota_bucket: str
+    supported_efforts: tuple[str, ...]
+    enabled: bool = True
+    updated_at: float = 0.0
+
+
+def validate_runtime_model_config(
+    *,
+    runtime: object,
+    model: object,
+    provider: object,
+    quota_bucket: object,
+    supported_efforts: object,
+    enabled: object = True,
+    updated_at: float = 0.0,
+) -> RuntimeModelConfig:
+    """Validate catalog entries at application and persistence boundaries."""
+    valid_runtime = _validate_slug(runtime, "runtime")
+    valid_provider = _validate_slug(provider, "provider")
+    valid_bucket = _validate_slug(quota_bucket, "quota_bucket")
+    if (
+        type(model) is not str
+        or len(model) > _MAX_TEXT_LENGTH
+        or not re.fullmatch(r"[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*", model)
+    ):
+        raise BusinessRuleError("model must be a valid model slug")
+    if type(supported_efforts) not in (list, tuple) or len(supported_efforts) > len(
+        _EFFORT_SUFFIXES
+    ):
+        raise BusinessRuleError("supported_efforts must be a list of effort values")
+    if any(
+        type(effort) is not str or effort not in _EFFORT_SUFFIXES
+        for effort in supported_efforts
+    ):
+        raise BusinessRuleError("unsupported effort value")
+    if len(set(supported_efforts)) != len(supported_efforts):
+        raise BusinessRuleError("supported_efforts must be unique")
+    if type(enabled) is not bool:
+        raise BusinessRuleError("enabled must be a boolean")
+    return RuntimeModelConfig(
+        valid_runtime,
+        model,
+        valid_provider,
+        valid_bucket,
+        tuple(supported_efforts),
+        enabled,
+        updated_at,
+    )
 
 
 @dataclass(frozen=True)
@@ -294,8 +383,6 @@ def validate_agent_config(
         raise BusinessRuleError("enabled must be a boolean")
     if type(allowed_models) not in (list, tuple):
         raise BusinessRuleError("allowed_models must be a list of strings")
-    if not allowed_models:
-        raise BusinessRuleError("allowed_models must not be empty")
     if len(allowed_models) > _MAX_ALLOWED_MODELS:
         raise BusinessRuleError("allowed_models has too many entries")
     normalized_models = tuple(
@@ -303,7 +390,7 @@ def validate_agent_config(
             _validate_required_text(item, "allowed_models") for item in allowed_models
         )
     )
-    if valid_model not in normalized_models:
+    if normalized_models and valid_model not in normalized_models:
         raise BusinessRuleError("default_model must be in allowed_models")
     return AgentConfig(
         agent_id=valid_agent_id,
@@ -336,6 +423,7 @@ def validate_role_routing(
 def validate_phase_assignments_against_agents(
     phase_assignments: Mapping[str, PhaseAssignment],
     agents: Mapping[str, AgentConfig],
+    runtime_models: tuple[RuntimeModelConfig, ...] = (),
 ) -> None:
     """Fail-closed check that every phase_assignment targets an enabled DB agent and allowed model."""
     for phase_key, assignment in phase_assignments.items():
@@ -355,7 +443,25 @@ def validate_phase_assignments_against_agents(
         effective_model = (
             assignment.model if assignment.model is not None else agent.default_model
         )
-        if effective_model not in agent.allowed_models:
+        if effective_model not in effective_agent_models(agent, runtime_models):
             raise BusinessRuleError(
                 f"model {effective_model!r} is not in allowed_models for agent {assignment.agent} in phase_assignments.{phase_key}"
             )
+        entry = next(
+            (
+                item
+                for item in runtime_models
+                if (item.runtime, item.provider, item.model)
+                == (agent.runtime, agent.provider, effective_model)
+            ),
+            None,
+        )
+        effort = (
+            assignment.effort if assignment.effort is not None else agent.default_effort
+        )
+        if (
+            entry is not None
+            and effort is not None
+            and effort not in entry.supported_efforts
+        ):
+            raise BusinessRuleError(f"unsupported effort for model {effective_model!r}")

@@ -17,6 +17,7 @@ from agent_workflow.application.runtime.use_cases.dynamic_config import (
     UpsertAgentConfigUseCase,
     UpsertRoleRoutingUseCase,
 )
+from agent_workflow.domain.runtime.dynamic_config import RuntimeModelConfig
 from agent_workflow.infrastructure.config.controller_settings import (
     AgentSettings,
     RoleSettings,
@@ -70,4 +71,11 @@ def load_effective_agents_and_roles(
         app_config.roles,
         snapshot.agents,
         snapshot.role_routing,
+        snapshot.runtime_models,
     )
+
+
+def load_runtime_models(factory: PostgresFactory) -> tuple[RuntimeModelConfig, ...]:
+    """Read the current model catalog in a short-lived adapter-owned scope."""
+    with factory.get_scoped_session() as session:
+        return PostgresDynamicConfigReader(session).list_runtime_models()

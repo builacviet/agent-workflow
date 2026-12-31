@@ -13,6 +13,7 @@ from agent_workflow.application.runtime.dynamic_config_dtos import (
     DynamicConfigSnapshot,
     UpsertAgentConfigInput,
     UpsertRoleRoutingInput,
+    UpsertRuntimeModelInput,
 )
 from agent_workflow.application.runtime.dynamic_config_ports import (
     IDynamicConfigReader,
@@ -23,8 +24,10 @@ from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
     RoleRoutingConfig,
+    RuntimeModelConfig,
     validate_agent_config,
     validate_role_routing,
+    validate_runtime_model_config,
 )
 
 
@@ -37,6 +40,7 @@ class GetDynamicConfigUseCase:
             agents=self._reader.list_agents(),
             role_routing=self._reader.list_role_routing(),
             routing_matrix=self._reader.list_routing_matrix(),
+            runtime_models=self._reader.list_runtime_models(),
         )
 
 
@@ -128,6 +132,59 @@ class DeleteAgentConfigUseCase:
                     f"cannot delete agent {cleaned_id!r}: still referenced by role routing ({', '.join(active_refs)})"
                 )
             deleted = self._repository.delete_agent(cleaned_id)
+            if deleted:
+                self._uow.commit()
+        return deleted
+
+
+class UpsertRuntimeModelUseCase:
+    def __init__(
+        self,
+        uow: IUnitOfWork,
+        repository: IDynamicConfigRepository,
+        *,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._uow = uow
+        self._repository = repository
+        self._clock = clock
+
+    def execute(self, request: UpsertRuntimeModelInput) -> RuntimeModelConfig:
+        if type(request) is not UpsertRuntimeModelInput:
+            raise InvalidApplicationRequestError("UpsertRuntimeModelInput is required")
+        now = self._clock()
+        config = validate_runtime_model_config(
+            runtime=request.runtime,
+            model=request.model,
+            provider=request.provider,
+            quota_bucket=request.quota_bucket,
+            supported_efforts=request.supported_efforts,
+            enabled=request.enabled,
+            updated_at=now,
+        )
+        with self._uow:
+            stored = self._repository.upsert_runtime_model(config, now)
+            self._uow.commit()
+        return stored
+
+
+class DeleteRuntimeModelUseCase:
+    def __init__(self, uow: IUnitOfWork, repository: IDynamicConfigRepository) -> None:
+        self._uow = uow
+        self._repository = repository
+
+    def execute(self, runtime: str, model: str) -> bool:
+        validated = validate_runtime_model_config(
+            runtime=runtime,
+            model=model,
+            provider="default",
+            quota_bucket="default",
+            supported_efforts=(),
+        )
+        with self._uow:
+            deleted = self._repository.delete_runtime_model(
+                validated.runtime, validated.model
+            )
             if deleted:
                 self._uow.commit()
         return deleted

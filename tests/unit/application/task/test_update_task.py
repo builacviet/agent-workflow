@@ -246,3 +246,32 @@ def test_update_authorizes_without_base_sha_into_queued(merged_dependency):
     assert result.base_sha is None
     assert result.dependencies_met is True
     assert repo.events[-1][-1] == "TASK_AUTHORIZED"
+
+
+def test_update_rejects_model_disabled_in_runtime_catalog_before_mutation():
+    from dataclasses import replace
+
+    from agent_workflow.domain.runtime.dynamic_config import RuntimeModelConfig
+    from agent_workflow.domain.task.backlog import PhaseAssignment
+
+    model = "gpt-6.3-astra"
+    reader = FakeDynamicConfigReader(
+        (replace(_agent("codex-dev", "openai", model), allowed_models=()),)
+    )
+    reader.runtime_models = (
+        RuntimeModelConfig("codex", model, "openai", "openai", ("medium",)),
+    )
+    uow, repo = FakeUoW(), InMemoryBacklogRepo()
+    assignment = {"dev.code": PhaseAssignment("codex-dev", "openai", model, "medium")}
+    CreateTaskUseCase(uow, repo, agent_config_reader=reader).execute(
+        _create_input(phase_assignments=assignment)
+    )
+    reader.runtime_models = (replace(reader.runtime_models[0], enabled=False),)
+    commits = uow.committed
+    before = repo.tasks["SH-01"]
+    with pytest.raises(BusinessRuleError, match="allowed_models"):
+        UpdateTaskUseCase(uow, repo, agent_config_reader=reader).execute(
+            UpdateTaskInput(task_id="SH-01", phase_assignments=assignment)
+        )
+    assert uow.committed == commits
+    assert repo.tasks["SH-01"] == before

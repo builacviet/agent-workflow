@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import base64
 import json
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -15,6 +17,7 @@ from agent_workflow.application.runtime.dynamic_config_dtos import (
     DynamicConfigSnapshot,
     UpsertAgentConfigInput,
     UpsertRoleRoutingInput,
+    UpsertRuntimeModelInput,
 )
 from agent_workflow.application.task.backlog_dtos import (
     UNSET,
@@ -38,6 +41,8 @@ from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
     RoleRoutingConfig,
     RoutingMatrixConfig,
+    RuntimeModelConfig,
+    validate_runtime_model_config,
 )
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.interfaces.web_api.app import create_web_api_app
@@ -133,6 +138,7 @@ class _FakeWebApiBackend:
             tmp_path / "telegram-settings.json",
             environ=env,
         )
+        self.runtime_models: dict[tuple[str, str], RuntimeModelConfig] = {}
         self.test_send_calls = 0
         self.events: list[TaskEventItem] = [
             TaskEventItem(
@@ -360,7 +366,32 @@ class _FakeWebApiBackend:
             agents=tuple(self.agents.values()),
             role_routing=tuple(self.routing.values()),
             routing_matrix=tuple(self.routing_matrix.values()),
+            runtime_models=tuple(self.runtime_models.values()),
         )
+
+    def upsert_runtime_model_use_case(self):
+        return nullcontext(SimpleNamespace(execute=self.upsert_runtime_model))
+
+    def delete_runtime_model_use_case(self):
+        return nullcontext(SimpleNamespace(execute=self.delete_runtime_model))
+
+    def upsert_runtime_model(
+        self, request: UpsertRuntimeModelInput
+    ) -> RuntimeModelConfig:
+        stored = validate_runtime_model_config(
+            runtime=request.runtime,
+            model=request.model,
+            provider=request.provider,
+            quota_bucket=request.quota_bucket,
+            supported_efforts=request.supported_efforts,
+            enabled=request.enabled,
+            updated_at=2000.0,
+        )
+        self.runtime_models[(stored.runtime, stored.model)] = stored
+        return stored
+
+    def delete_runtime_model(self, *, runtime: str, model: str) -> bool:
+        return self.runtime_models.pop((runtime, model), None) is not None
 
     def upsert_agent(self, request: UpsertAgentConfigInput) -> AgentConfig:
         agent = AgentConfig(
@@ -1388,3 +1419,119 @@ def test_routing_matrix_crud_endpoints_happy_path_and_validation(
         json={**delete_key, "task_tier": "invalid"},
     )
     assert res_bad_del.status_code == 400
+
+
+def _runtime_model_payload():
+    return {
+        "runtime": "codex",
+        "model": "gpt-6.3-astra",
+        "provider": "openai",
+        "quota_bucket": "openai",
+        "supported_efforts": ["medium", "high"],
+        "enabled": True,
+    }
+
+
+def test_runtime_models_api_crud_and_agent_inheritance(tmp_path):
+    client, backend = _make_client(tmp_path)
+    headers = _basic_auth_header("admin", "super-secret-password")
+    assert client.get("/api/runtime-models", headers=headers).json() == {
+        "runtime_models": []
+    }
+    payload = _runtime_model_payload()
+    response = client.put("/api/runtime-models", json=payload, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["runtime_model"] == payload | {"updated_at": 2000.0}
+    payload["enabled"] = False
+    payload["supported_efforts"] = []
+    assert (
+        client.put("/api/runtime-models", json=payload, headers=headers).status_code
+        == 200
+    )
+    assert client.get("/api/runtime-models", headers=headers).json()[
+        "runtime_models"
+    ] == [payload | {"updated_at": 2000.0}]
+    inherited = client.put(
+        "/api/agents",
+        headers=headers,
+        json={
+            "agent_id": "codex",
+            "runtime": "codex",
+            "provider": "openai",
+            "default_model": "gpt-6.3-astra",
+        },
+    )
+    assert inherited.status_code == 200
+    assert inherited.json()["agent"]["allowed_models"] == []
+    assert (
+        client.request(
+            "DELETE",
+            "/api/runtime-models",
+            json={"runtime": "codex", "model": payload["model"]},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+    assert not backend.runtime_models
+    assert (
+        client.delete(
+            "/api/runtime-models",
+            params={"runtime": "codex", "model": payload["model"]},
+            headers=headers,
+        ).status_code
+        == 404
+    )
+    client.put("/api/runtime-models", json=payload, headers=headers)
+    assert (
+        client.delete(
+            "/api/runtime-models",
+            params={"runtime": "codex", "model": payload["model"]},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"runtime": " codex"},
+        {"model": "gpt/6"},
+        {"provider": "OpenAI"},
+        {"quota_bucket": ""},
+        {"supported_efforts": ["unknown"]},
+        {"supported_efforts": ["high", "high"]},
+        {"enabled": "true"},
+        {"supported_efforts": None},
+        {"extra": "forbidden"},
+    ],
+)
+def test_runtime_models_api_rejects_invalid_without_mutating(tmp_path, override):
+    client, backend = _make_client(tmp_path)
+    headers = _basic_auth_header("admin", "super-secret-password")
+    response = client.put(
+        "/api/runtime-models", json=_runtime_model_payload() | override, headers=headers
+    )
+    assert response.status_code == 400
+    assert not backend.runtime_models
+
+
+@pytest.mark.parametrize("method", ["GET", "PUT", "DELETE"])
+def test_runtime_models_api_requires_auth(tmp_path, method):
+    client, backend = _make_client(tmp_path)
+    assert client.request(method, "/api/runtime-models").status_code == 401
+    assert not backend.runtime_models
+
+
+def test_runtime_models_api_delete_rejects_bad_key(tmp_path):
+    client, backend = _make_client(tmp_path)
+    headers = _basic_auth_header("admin", "super-secret-password")
+    assert (
+        client.delete(
+            "/api/runtime-models",
+            params={"runtime": "codex", "model": "../bad"},
+            headers=headers,
+        ).status_code
+        == 400
+    )
+    assert not backend.runtime_models

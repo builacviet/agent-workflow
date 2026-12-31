@@ -123,7 +123,9 @@ def validate_task_phase_assignments_against_db(
         return
     agent_ids = tuple(dict.fromkeys(item.agent for item in phase_assignments.values()))
     agents = agent_config_reader.get_agents_by_ids(agent_ids)
-    validate_phase_assignments_against_agents(phase_assignments, agents)
+    validate_phase_assignments_against_agents(
+        phase_assignments, agents, agent_config_reader.list_runtime_models()
+    )
 
 
 def snapshot_authorized_phase_assignments(
@@ -143,6 +145,7 @@ def snapshot_authorized_phase_assignments(
         agents=agent_config_reader.list_agents(),
         role_routing=agent_config_reader.list_role_routing(),
         routing_matrix=agent_config_reader.list_routing_matrix(),
+        runtime_models=agent_config_reader.list_runtime_models(),
         rotation_key=rotation_key,
     )
     assignments = {**defaults, **phase_assignments}

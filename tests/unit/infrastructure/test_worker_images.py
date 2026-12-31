@@ -1045,3 +1045,14 @@ def test_worker_entrypoint_executes_scoped_smoke_target(worker, tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert "1 passed" in result.stdout
+
+
+@pytest.mark.parametrize("model", ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra"])
+def test_codex_offline_fallback_supports_new_catalog_models(model):
+    registry = RuntimeRegistry((CodexCLIPlugin(RUNTIME),))
+    registry.validate_selection(
+        RuntimeSpec("codex", "openai", model, "xhigh"),
+        role="dev",
+        phase="code",
+        required_capabilities=frozenset(),
+    )

@@ -1,4 +1,7 @@
-"""Typed mappings for the existing Alembic baseline; never creates schema."""
+"""Layer: Infrastructure
+Responsibility: Map PostgreSQL persistence rows; Alembic alone owns schema creation.
+Dependencies: SQLAlchemy typed ORM and column definitions.
+"""
 
 from sqlalchemy import (
     BigInteger,
@@ -372,4 +375,30 @@ class RoutingMatrixRow(Base):
     preferred_effort: Mapped[str | None] = mapped_column(Text)
     priority: Mapped[int] = mapped_column(Integer, nullable=False)
     quota_bucket: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[float] = mapped_column(Float(precision=53), nullable=False)
+
+
+class RuntimeModelRow(Base):
+    __tablename__ = "runtime_models"
+    __table_args__ = tuple(
+        CheckConstraint(
+            f"length(trim({field})) > 0", name=f"runtime_models_{field}_nonempty"
+        )
+        for field in (
+            "runtime",
+            "model",
+            "provider",
+            "quota_bucket",
+            "supported_efforts",
+        )
+    )
+
+    runtime: Mapped[str] = mapped_column(Text, primary_key=True)
+    model: Mapped[str] = mapped_column(Text, primary_key=True)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    quota_bucket: Mapped[str] = mapped_column(Text, nullable=False)
+    supported_efforts: Mapped[str] = mapped_column(Text, nullable=False)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true")
+    )
     updated_at: Mapped[float] = mapped_column(Float(precision=53), nullable=False)

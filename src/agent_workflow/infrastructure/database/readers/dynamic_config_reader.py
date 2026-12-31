@@ -17,14 +17,17 @@ from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
     RoleRoutingConfig,
     RoutingMatrixConfig,
+    RuntimeModelConfig,
     validate_agent_config,
     validate_role_routing,
     validate_routing_matrix_config,
+    validate_runtime_model_config,
 )
 from agent_workflow.infrastructure.database.models import (
     AgentConfigRow,
     RoleRoutingRow,
     RoutingMatrixRow,
+    RuntimeModelRow,
 )
 
 
@@ -63,6 +66,21 @@ def decode_role_routing_row(row: RoleRoutingRow) -> RoleRoutingConfig:
         raise CorruptedPersistenceDataError(
             f"invalid persisted role routing: {row.role!r}.{row.phase!r}"
         ) from None
+
+
+def decode_runtime_model_row(row: RuntimeModelRow) -> RuntimeModelConfig:
+    try:
+        return validate_runtime_model_config(
+            runtime=row.runtime,
+            model=row.model,
+            provider=row.provider,
+            quota_bucket=row.quota_bucket,
+            supported_efforts=json.loads(row.supported_efforts),
+            enabled=row.enabled,
+            updated_at=float(row.updated_at),
+        )
+    except (TypeError, ValueError, RecursionError, BusinessRuleError):
+        raise CorruptedPersistenceDataError("invalid persisted runtime model") from None
 
 
 class PostgresDynamicConfigReader:
@@ -143,3 +161,15 @@ class PostgresDynamicConfigReader:
             raise CorruptedPersistenceDataError(
                 "invalid persisted routing matrix"
             ) from None
+
+    def list_runtime_models(self) -> tuple[RuntimeModelConfig, ...]:
+        rows = (
+            self._session.execute(
+                select(RuntimeModelRow).order_by(
+                    RuntimeModelRow.runtime, RuntimeModelRow.model
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return tuple(decode_runtime_model_row(row) for row in rows)
