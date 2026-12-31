@@ -150,19 +150,6 @@ export interface UpsertAgentPayload {
   enabled: boolean;
 }
 
-export interface RoleRoutingConfig {
-  role: string;
-  phase: string;
-  default_agent: string;
-  updated_at: number;
-}
-
-export interface UpsertRoleRoutingPayload {
-  role: string;
-  phase: string;
-  default_agent: string;
-}
-
 export type TaskTier = 'fast' | 'standard' | 'strict';
 export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 

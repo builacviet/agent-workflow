@@ -16,14 +16,12 @@ from sqlalchemy import delete  # noqa: E402
 from agent_workflow.app_config import AppConfig  # noqa: E402
 from agent_workflow.application.runtime.dynamic_config_dtos import (  # noqa: E402
     UpsertAgentConfigInput,
-    UpsertRoleRoutingInput,
     UpsertRuntimeModelInput,
 )
 from agent_workflow.application.runtime.use_cases.dynamic_config import (  # noqa: E402
     DeleteRuntimeModelUseCase,
     GetDynamicConfigUseCase,
     UpsertAgentConfigUseCase,
-    UpsertRoleRoutingUseCase,
     UpsertRuntimeModelUseCase,
 )
 from agent_workflow.application.task.backlog_dtos import (  # noqa: E402
@@ -42,7 +40,6 @@ from agent_workflow.domain.task.backlog import PhaseAssignment  # noqa: E402
 from agent_workflow.domain.workflow_identity import REPOSITORY  # noqa: E402
 from agent_workflow.infrastructure.database.models import (  # noqa: E402
     AgentConfigRow,
-    RoleRoutingRow,
     RuntimeModelRow,
     Task,
     TaskEvent,
@@ -79,7 +76,6 @@ def _live_factory() -> Iterator[PostgresFactory]:
 def test_pg16_dynamic_config_roundtrip_and_task_validation():
     suffix = uuid.uuid4().hex[:8]
     agent_id = f"agy-review-live-{suffix}"
-    role = f"reviewer-live-{suffix}"
     bad_task_id = f"PG-LIVE-BAD-{suffix}"
     ok_task_id = f"PG-LIVE-OK-{suffix}"
 
@@ -103,26 +99,10 @@ def test_pg16_dynamic_config_roundtrip_and_task_validation():
                 )
 
             with factory.get_scoped_session() as session:
-                UpsertRoleRoutingUseCase(
-                    SqlAlchemyUnitOfWork(session),
-                    PostgresDynamicConfigRepository(session),
-                    clock=lambda: 1001.0,
-                ).execute(
-                    UpsertRoleRoutingInput(
-                        role=role,
-                        phase="review",
-                        default_agent=agent_id,
-                    )
-                )
-
-            with factory.get_scoped_session() as session:
                 snapshot = GetDynamicConfigUseCase(
                     PostgresDynamicConfigReader(session)
                 ).execute()
             assert any(a.agent_id == agent_id for a in snapshot.agents)
-            assert any(
-                r.role == role and r.phase == "review" for r in snapshot.role_routing
-            )
 
             with factory.get_scoped_session() as session:
                 create_uc = CreateTaskUseCase(
@@ -209,12 +189,6 @@ def test_pg16_dynamic_config_roundtrip_and_task_validation():
                     delete(TaskEvent).where(TaskEvent.task_id == ok_task_id)
                 )
                 connection.execute(delete(Task).where(Task.task_id == ok_task_id))
-                connection.execute(
-                    delete(RoleRoutingRow).where(
-                        RoleRoutingRow.role == role,
-                        RoleRoutingRow.phase == "review",
-                    )
-                )
                 connection.execute(
                     delete(AgentConfigRow).where(AgentConfigRow.agent_id == agent_id)
                 )

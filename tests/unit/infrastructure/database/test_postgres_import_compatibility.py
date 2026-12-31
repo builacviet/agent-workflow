@@ -19,7 +19,6 @@ def test_canonical_mappings_share_one_registry() -> None:
         "Review",
         "ReviewAttempt",
         "ReviewFinding",
-        "RoleRoutingRow",
         "RoutingMatrixRow",
         "RuntimeModelRow",
         "Task",

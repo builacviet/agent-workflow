@@ -1,5 +1,5 @@
 """Layer: Application
-Responsibility: Read and update dynamic agent and role routing configuration in PostgreSQL.
+Responsibility: Read and update dynamic agent and routing configuration in PostgreSQL.
 Dependencies: Unit of Work port, dynamic config ports/DTOs, and Domain dynamic config rules.
 """
 
@@ -12,7 +12,6 @@ from agent_workflow.application.exceptions import InvalidApplicationRequestError
 from agent_workflow.application.runtime.dynamic_config_dtos import (
     DynamicConfigSnapshot,
     UpsertAgentConfigInput,
-    UpsertRoleRoutingInput,
     UpsertRuntimeModelInput,
 )
 from agent_workflow.application.runtime.dynamic_config_ports import (
@@ -20,13 +19,10 @@ from agent_workflow.application.runtime.dynamic_config_ports import (
     IDynamicConfigRepository,
 )
 from agent_workflow.application.shared.unit_of_work import IUnitOfWork
-from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
-    RoleRoutingConfig,
     RuntimeModelConfig,
     validate_agent_config,
-    validate_role_routing,
     validate_runtime_model_config,
 )
 
@@ -38,7 +34,6 @@ class GetDynamicConfigUseCase:
     def execute(self) -> DynamicConfigSnapshot:
         return DynamicConfigSnapshot(
             agents=self._reader.list_agents(),
-            role_routing=self._reader.list_role_routing(),
             routing_matrix=self._reader.list_routing_matrix(),
             runtime_models=self._reader.list_runtime_models(),
         )
@@ -76,38 +71,6 @@ class UpsertAgentConfigUseCase:
         return stored
 
 
-class UpsertRoleRoutingUseCase:
-    def __init__(
-        self,
-        uow: IUnitOfWork,
-        repository: IDynamicConfigRepository,
-        *,
-        clock: Callable[[], float] = time.time,
-    ) -> None:
-        self._uow = uow
-        self._repository = repository
-        self._clock = clock
-
-    def execute(self, request: UpsertRoleRoutingInput) -> RoleRoutingConfig:
-        if type(request) is not UpsertRoleRoutingInput:
-            raise InvalidApplicationRequestError("UpsertRoleRoutingInput is required")
-        now = self._clock()
-        routing = validate_role_routing(
-            role=request.role,
-            phase=request.phase,
-            default_agent=request.default_agent,
-            updated_at=now,
-        )
-        with self._uow:
-            if self._repository.get_agent(routing.default_agent) is None:
-                raise BusinessRuleError(
-                    f"unknown default_agent for role routing: {routing.default_agent}"
-                )
-            stored = self._repository.upsert_role_routing(routing, now)
-            self._uow.commit()
-        return stored
-
-
 class DeleteAgentConfigUseCase:
     def __init__(
         self,
@@ -122,15 +85,6 @@ class DeleteAgentConfigUseCase:
             raise InvalidApplicationRequestError("agent_id is required")
         cleaned_id = agent_id.strip()
         with self._uow:
-            active_refs = [
-                f"{r.role}.{r.phase}"
-                for r in self._repository.list_role_routing()
-                if r.default_agent == cleaned_id
-            ]
-            if active_refs:
-                raise BusinessRuleError(
-                    f"cannot delete agent {cleaned_id!r}: still referenced by role routing ({', '.join(active_refs)})"
-                )
             deleted = self._repository.delete_agent(cleaned_id)
             if deleted:
                 self._uow.commit()

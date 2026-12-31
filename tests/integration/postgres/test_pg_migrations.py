@@ -59,7 +59,6 @@ def test_postgres_baseline_tables_and_version():
             "controller_ci_processed",
             "publication_intents",
             "agents",
-            "role_routing",
             "routing_matrix",
             "runtime_models",
         }
@@ -101,7 +100,7 @@ def test_postgres_baseline_tables_and_version():
                 conn.execute(
                     sa.text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "pg02q_runtime_models_catalog"
+                == "pg02r_drop_role_routing"
             )
     finally:
         engine.dispose()
@@ -786,8 +785,8 @@ def test_queued_dependency_promotion_migration_matches_model_and_factory():
     )
     graph = ScriptDirectory.from_config(config)
     assert all(len(rev.revision) <= 32 for rev in graph.walk_revisions())
-    assert graph.get_current_head() == "pg02q_runtime_models_catalog"
-    assert EXPECTED_REVISION == "pg02q_runtime_models_catalog"
+    assert graph.get_current_head() == "pg02r_drop_role_routing"
+    assert EXPECTED_REVISION == "pg02r_drop_role_routing"
     revision = graph.get_revision("pg02j_queued_promotion")
     status_revision = graph.get_revision("pg02m_ready_status")
     current_revision = graph.get_revision("pg02n_ready_null_base_sha")
@@ -813,10 +812,7 @@ def test_dynamic_agent_config_migration_matches_model_and_factory():
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
-    from agent_workflow.infrastructure.database.models import (
-        AgentConfigRow,
-        RoleRoutingRow,
-    )
+    from agent_workflow.infrastructure.database.models import AgentConfigRow
     from agent_workflow.infrastructure.database.session_factory import EXPECTED_REVISION
 
     config = Config()
@@ -824,8 +820,8 @@ def test_dynamic_agent_config_migration_matches_model_and_factory():
         "script_location", str(Path(__file__).resolve().parents[3] / "alembic")
     )
     graph = ScriptDirectory.from_config(config)
-    assert graph.get_current_head() == "pg02q_runtime_models_catalog"
-    assert EXPECTED_REVISION == "pg02q_runtime_models_catalog"
+    assert graph.get_current_head() == "pg02r_drop_role_routing"
+    assert EXPECTED_REVISION == "pg02r_drop_role_routing"
     revision = graph.get_revision("pg02k_dynamic_agent_config")
     assert revision is not None
     assert revision.down_revision == "pg02j_queued_promotion"
@@ -839,12 +835,9 @@ def test_dynamic_agent_config_migration_matches_model_and_factory():
         "enabled",
         "updated_at",
     }
-    assert set(RoleRoutingRow.__table__.columns.keys()) == {
-        "role",
-        "phase",
-        "default_agent",
-        "updated_at",
-    }
+    drop_revision = graph.get_revision("pg02r_drop_role_routing")
+    assert drop_revision is not None
+    assert drop_revision.down_revision == "pg02q_runtime_models_catalog"
 
 
 def test_queued_dependency_promotion_upgrade_and_downgrade():
@@ -1054,7 +1047,7 @@ def test_data_driven_routing_matrix_migration_linear_chain_and_roundtrip():
     config.set_main_option("script_location", str(root / "alembic"))
     graph = ScriptDirectory.from_config(config)
     revision = graph.get_revision("pg02p_data_driven_routing_matrix")
-    assert graph.get_heads() == ["pg02q_runtime_models_catalog"]
+    assert graph.get_heads() == ["pg02r_drop_role_routing"]
     assert revision.down_revision == "pg02o_dispatch_error_code"
 
     schema = "pg02p_" + uuid.uuid4().hex
@@ -1097,9 +1090,9 @@ def test_runtime_models_migration_matches_model_and_factory():
         "script_location", str(Path(__file__).resolve().parents[3] / "alembic")
     )
     graph = ScriptDirectory.from_config(config)
-    assert graph.get_heads() == ["pg02q_runtime_models_catalog"]
+    assert graph.get_heads() == ["pg02r_drop_role_routing"]
     assert EXPECTED_REVISION == graph.get_current_head()
-    revision = graph.get_revision(EXPECTED_REVISION)
+    revision = graph.get_revision("pg02q_runtime_models_catalog")
     assert revision.down_revision == "pg02p_data_driven_routing_matrix"
     assert tuple(RuntimeModelRow.__table__.primary_key.columns.keys()) == (
         "runtime",

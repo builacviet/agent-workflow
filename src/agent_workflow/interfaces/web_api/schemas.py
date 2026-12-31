@@ -20,7 +20,6 @@ from pydantic import (
 
 from agent_workflow.application.runtime.dynamic_config_dtos import (
     UpsertAgentConfigInput,
-    UpsertRoleRoutingInput,
     UpsertRuntimeModelInput,
 )
 from agent_workflow.application.task.backlog_dtos import (
@@ -38,7 +37,6 @@ from agent_workflow.contracts.error_codes import (
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
-    RoleRoutingConfig,
     RoutingMatrixConfig,
     RuntimeModelConfig,
     validate_routing_matrix_config,
@@ -214,21 +212,6 @@ class UpsertAgentRequest(BaseModel):
             allowed_models=tuple(self.allowed_models),
             default_effort=self.default_effort,
             enabled=self.enabled,
-        )
-
-
-class UpsertRoleRoutingRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    role: str = Field(min_length=1, max_length=64)
-    phase: str = Field(min_length=1, max_length=64)
-    default_agent: str = Field(min_length=1, max_length=128)
-
-    def to_use_case_input(self) -> UpsertRoleRoutingInput:
-        return UpsertRoleRoutingInput(
-            role=self.role,
-            phase=self.phase,
-            default_agent=self.default_agent,
         )
 
 
@@ -443,15 +426,6 @@ def serialize_agent(agent: AgentConfig) -> dict[str, Any]:
         "allowed_models": list(agent.allowed_models),
         "enabled": agent.enabled,
         "updated_at": agent.updated_at,
-    }
-
-
-def serialize_role_routing(routing: RoleRoutingConfig) -> dict[str, Any]:
-    return {
-        "role": routing.role,
-        "phase": routing.phase,
-        "default_agent": routing.default_agent,
-        "updated_at": routing.updated_at,
     }
 
 

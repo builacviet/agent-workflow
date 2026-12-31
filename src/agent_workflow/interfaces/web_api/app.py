@@ -26,7 +26,6 @@ from agent_workflow.application.notifications import NotificationResult
 from agent_workflow.application.runtime.dynamic_config_dtos import (
     DynamicConfigSnapshot,
     UpsertAgentConfigInput,
-    UpsertRoleRoutingInput,
 )
 from agent_workflow.application.runtime.use_cases.dynamic_config import (
     DeleteRuntimeModelUseCase,
@@ -42,7 +41,6 @@ from agent_workflow.application.task.backlog_dtos import (
 from agent_workflow.domain.exceptions import BusinessRuleError, DomainError
 from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
-    RoleRoutingConfig,
     RoutingMatrixConfig,
 )
 from agent_workflow.interfaces.web_api.auth import AdminBasicAuthMiddleware
@@ -56,11 +54,9 @@ from agent_workflow.interfaces.web_api.schemas import (
     UpdateTaskRequest,
     UpdateTelegramSettingsRequest,
     UpsertAgentRequest,
-    UpsertRoleRoutingRequest,
     UpsertRoutingMatrixRequest,
     UpsertRuntimeModelRequest,
     serialize_agent,
-    serialize_role_routing,
     serialize_routing_matrix,
     serialize_runtime_model,
     serialize_task_detail,
@@ -106,10 +102,6 @@ class IWebApiBackend(Protocol):
     def upsert_agent(self, request: UpsertAgentConfigInput) -> AgentConfig: ...
 
     def delete_agent(self, agent_id: str) -> bool: ...
-
-    def upsert_role_routing(
-        self, request: UpsertRoleRoutingInput
-    ) -> RoleRoutingConfig: ...
 
     def upsert_runtime_model_use_case(
         self,
@@ -406,29 +398,6 @@ def create_web_api_app(
         except Exception as exc:
             return _handle_exception(exc)
 
-    async def list_role_routing(_request: Request) -> Response:
-        try:
-            snapshot = backend.get_dynamic_config()
-            return JSONResponse(
-                {
-                    "role_routing": [
-                        serialize_role_routing(item) for item in snapshot.role_routing
-                    ]
-                }
-            )
-        except Exception as exc:
-            return _handle_exception(exc)
-
-    async def upsert_role_routing(request: Request) -> Response:
-        try:
-            payload = await _parse_json_body(request)
-            model = UpsertRoleRoutingRequest.model_validate(payload)
-            validate_catalog_agent(model.default_agent)
-            stored = backend.upsert_role_routing(model.to_use_case_input())
-            return JSONResponse({"role_routing": serialize_role_routing(stored)})
-        except Exception as exc:
-            return _handle_exception(exc)
-
     async def list_runtime_models(_request: Request) -> Response:
         try:
             snapshot = backend.get_dynamic_config()
@@ -633,8 +602,6 @@ def create_web_api_app(
         Route("/api/agent-catalog", list_agent_catalog, methods=["GET"]),
         Route("/api/agents", upsert_agent, methods=["PUT"]),
         Route("/api/agents/{agent_id}", delete_agent, methods=["DELETE"]),
-        Route("/api/role-routing", list_role_routing, methods=["GET"]),
-        Route("/api/role-routing", upsert_role_routing, methods=["PUT"]),
         Route("/api/runtime-models", list_runtime_models, methods=["GET"]),
         Route("/api/runtime-models", upsert_runtime_model, methods=["PUT"]),
         Route("/api/runtime-models", delete_runtime_model, methods=["DELETE"]),

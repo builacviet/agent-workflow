@@ -8,9 +8,7 @@ import {
   getStoredAuthToken,
   listAgentCatalog,
   listAgents,
-  listRoleRouting,
   upsertAgent,
-  upsertRoleRouting,
 } from '../api/client';
 import type {
   AgentCatalogEntry,
@@ -19,7 +17,6 @@ import type {
   UpsertRuntimeModelPayload,
   DeleteRoutingMatrixPayload,
   EffortLevel,
-  RoleRoutingConfig,
   RoutingMatrixEntry,
   TaskTier,
   UpsertRoutingMatrixPayload,
@@ -125,12 +122,10 @@ export function AgentsRoutingView() {
   const [runtimeModels, setRuntimeModels] = useState<RuntimeModelConfig[]>([]);
   const [catalog, setCatalog] = useState<AgentCatalogEntry[]>([]);
   const [agents, setAgents] = useState<AgentDraft[]>([]);
-  const [routings, setRoutings] = useState<RoleRoutingConfig[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [savingAgentId, setSavingAgentId] = useState<string | null>(null);
-  const [savingRoutingKey, setSavingRoutingKey] = useState<string | null>(null);
   const [matrixEntries, setMatrixEntries] = useState<RoutingMatrixDraft[]>([]);
   const [savingMatrixKey, setSavingMatrixKey] = useState<string | null>(null);
   const [filterRolePhase, setFilterRolePhase] = useState('all');
@@ -168,20 +163,12 @@ export function AgentsRoutingView() {
     enabled: true,
   });
 
-  // Add Routing form state
-  const [newRouting, setNewRouting] = useState({
-    role: 'dev',
-    phase: 'dev.code',
-    default_agent: '',
-  });
-
   const loadData = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const [agentList, routingList, catalogList, matrixData, modelList] = await Promise.all([
+      const [agentList, catalogList, matrixData, modelList] = await Promise.all([
         listAgents(),
-        listRoleRouting(),
         listAgentCatalog(),
         requestRoutingMatrix<{ routing_matrix: RoutingMatrixEntry[] }>(
           '/api/routing-matrix',
@@ -190,7 +177,6 @@ export function AgentsRoutingView() {
       ]);
       setRuntimeModels(modelList);
       setAgents(agentList.map(toDraft));
-      setRoutings(routingList);
       setCatalog(catalogList);
       setMatrixEntries(matrixData.routing_matrix.map(toMatrixDraft));
     } catch (err) {
@@ -276,58 +262,6 @@ export function AgentsRoutingView() {
       allowed_models_text: '',
       enabled: true,
     });
-  };
-
-  const handleRoutingChange = (
-    role: string,
-    phase: string,
-    defaultAgent: string,
-  ) => {
-    setRoutings((prev) =>
-      prev.map((r) =>
-        r.role === role && r.phase === phase
-          ? { ...r, default_agent: defaultAgent }
-          : r,
-      ),
-    );
-  };
-
-  const handleSaveRouting = async (routing: {
-    role: string;
-    phase: string;
-    default_agent: string;
-  }) => {
-    const key = `${routing.role}:${routing.phase}`;
-    setError('');
-    setNotice('');
-    setSavingRoutingKey(key);
-    try {
-      await upsertRoleRouting({
-        role: routing.role.trim(),
-        phase: routing.phase.trim(),
-        default_agent: routing.default_agent.trim(),
-      });
-      setNotice(`Saved routing ${routing.role} / ${routing.phase}.`);
-      await loadData();
-    } catch (err) {
-      setError((err as Error).message || 'Failed to save role routing.');
-    } finally {
-      setSavingRoutingKey(null);
-    }
-  };
-
-  const handleCreateRouting = async (e: FormEvent) => {
-    e.preventDefault();
-    if (
-      !newRouting.role.trim() ||
-      !newRouting.phase.trim() ||
-      !newRouting.default_agent.trim()
-    ) {
-      setError('Role, phase, and default agent are required.');
-      return;
-    }
-    await handleSaveRouting(newRouting);
-    setNewRouting({ role: 'dev', phase: 'dev.code', default_agent: '' });
   };
 
   const rolePhaseOptions = useMemo(
@@ -515,10 +449,10 @@ export function AgentsRoutingView() {
       <header className="flex items-center justify-between border-b border-[#E5E7EB] bg-white px-6 py-3.5">
         <div>
           <h1 className="text-base font-semibold text-[#111827]">
-            Agents &amp; Role Routing
+            Agent Registry &amp; Routing
           </h1>
           <p className="text-xs text-[#6B7280]">
-            Manage dynamic agent registry and per-phase routing defaults
+            Manage the dynamic agent registry, runtime models, and routing matrix
           </p>
         </div>
 
@@ -818,106 +752,6 @@ export function AgentsRoutingView() {
         </section>
 
         <RuntimeModelsEditor models={runtimeModels} onReload={loadData} />
-
-        {/* Role Routing Table */}
-        <section className="overflow-hidden rounded-lg border border-[#E5E7EB] bg-white">
-          <div className="border-b border-[#E5E7EB] px-4 py-3">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
-              Role Routing ({routings.length})
-            </h2>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b border-[#E5E7EB] bg-[#F7F8FA] text-[11px] font-medium text-[#6B7280]">
-                  <th className="px-4 py-2.5">Role</th>
-                  <th className="px-4 py-2.5">Phase</th>
-                  <th className="px-4 py-2.5">Default Agent</th>
-                  <th className="px-4 py-2.5 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E5E7EB]">
-                {routings.map((r) => {
-                  const key = `${r.role}:${r.phase}`;
-                  return (
-                    <tr key={key} className="hover:bg-[#F7F8FA]/60">
-                      <td className="px-4 py-2.5 font-mono font-medium text-[#111827]">
-                        {r.role}
-                      </td>
-                      <td className="px-4 py-2.5 font-mono text-[#6B7280]">
-                        {r.phase}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <input
-                          type="text"
-                          value={r.default_agent}
-                          onChange={(e) =>
-                            handleRoutingChange(r.role, r.phase, e.target.value)
-                          }
-                          className="w-56 rounded border border-[#E5E7EB] bg-white px-2 py-1 font-mono text-xs text-[#111827] focus:border-[#111827] focus:outline-none"
-                        />
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <button
-                          type="button"
-                          disabled={savingRoutingKey === key}
-                          onClick={() => void handleSaveRouting(r)}
-                          className="inline-flex items-center gap-1 rounded border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs font-medium text-[#111827] hover:bg-[#F7F8FA] disabled:opacity-50"
-                        >
-                          <Save className="h-3 w-3" />
-                          <span>
-                            {savingRoutingKey === key ? 'Saving' : 'Save'}
-                          </span>
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          <form
-            onSubmit={handleCreateRouting}
-            className="flex flex-wrap items-center gap-2 border-t border-[#E5E7EB] bg-[#F7F8FA] px-4 py-3"
-          >
-            <input
-              type="text"
-              placeholder="role (e.g. dev)"
-              value={newRouting.role}
-              onChange={(e) =>
-                setNewRouting((p) => ({ ...p, role: e.target.value }))
-              }
-              className="rounded border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs"
-            />
-            <input
-              type="text"
-              placeholder="phase (e.g. dev.code)"
-              value={newRouting.phase}
-              onChange={(e) =>
-                setNewRouting((p) => ({ ...p, phase: e.target.value }))
-              }
-              className="rounded border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs"
-            />
-            <input
-              type="text"
-              placeholder="default_agent"
-              value={newRouting.default_agent}
-              onChange={(e) =>
-                setNewRouting((p) => ({ ...p, default_agent: e.target.value }))
-              }
-              className="rounded border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs"
-            />
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1 rounded bg-[#111827] px-3 py-1 text-xs font-medium text-white hover:bg-black"
-            >
-              <Plus className="h-3 w-3" />
-              <span>Add Routing</span>
-            </button>
-          </form>
-        </section>
 
         {/* Routing Matrix Section */}
         <section className="overflow-hidden rounded-lg border border-[#E5E7EB] bg-white">

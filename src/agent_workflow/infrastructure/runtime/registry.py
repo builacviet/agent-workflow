@@ -26,7 +26,6 @@ from agent_workflow.application.task.use_cases.get_coder_assignment import (
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
-    RoleRoutingConfig,
     RuntimeModelConfig,
     effective_agent_models,
 )
@@ -133,7 +132,6 @@ def apply_dynamic_config_overrides(
     yaml_agents: tuple[AgentSettings, ...],
     yaml_roles: tuple[RoleSettings, ...],
     db_agents: tuple[AgentConfig, ...],
-    db_roles: tuple[RoleRoutingConfig, ...],
     runtime_models: tuple[RuntimeModelConfig, ...] = (),
 ) -> tuple[tuple[AgentSettings, ...], tuple[RoleSettings, ...]]:
     """Overlay DB dynamic config onto YAML agents and roles, failing closed on invalid DB state."""
@@ -187,30 +185,6 @@ def apply_dynamic_config_overrides(
     roles_by_key: dict[tuple[str, str], RoleSettings] = {
         (role.id, role.phase): role for role in yaml_roles
     }
-    for db_role in db_roles:
-        key = (db_role.role, db_role.phase)
-        yaml_role = roles_by_key.get(key)
-        if yaml_role is None:
-            raise RuntimeAdmissionError(
-                f"dynamic role routing {db_role.role}.{db_role.phase} not found in YAML roles"
-            )
-        if db_role.default_agent not in agents_by_id:
-            raise RuntimeAdmissionError(
-                f"dynamic role routing {db_role.role}.{db_role.phase} references unknown agent {db_role.default_agent!r}"
-            )
-        try:
-            roles_by_key[key] = RoleSettings(
-                id=yaml_role.id,
-                phase=yaml_role.phase,
-                default_agent=db_role.default_agent,
-                role_instructions=yaml_role.role_instructions,
-                phase_instructions=yaml_role.phase_instructions,
-            )
-        except ValueError as exc:
-            raise RuntimeAdmissionError(
-                f"invalid dynamic role routing for {db_role.role}.{db_role.phase}: {exc}"
-            ) from None
-
     return tuple(agents_by_id.values()), tuple(roles_by_key.values())
 
 

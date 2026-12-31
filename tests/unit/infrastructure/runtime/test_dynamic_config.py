@@ -24,14 +24,12 @@ from agent_workflow.application.review.use_cases.get_review_context import (
 )
 from agent_workflow.application.runtime.dynamic_config_dtos import (
     UpsertAgentConfigInput,
-    UpsertRoleRoutingInput,
     UpsertRuntimeModelInput,
 )
 from agent_workflow.application.runtime.use_cases.dynamic_config import (
     DeleteRuntimeModelUseCase,
     GetDynamicConfigUseCase,
     UpsertAgentConfigUseCase,
-    UpsertRoleRoutingUseCase,
     UpsertRuntimeModelUseCase,
 )
 from agent_workflow.application.task.backlog_dtos import (
@@ -43,14 +41,12 @@ from agent_workflow.application.task.use_cases.update_task import UpdateTaskUseC
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.runtime.dynamic_config import (
     AgentConfig,
-    RoleRoutingConfig,
     RoutingMatrixConfig,
     RuntimeModelConfig,
     effective_agent_models,
     snapshot_phase_assignments,
     validate_agent_config,
     validate_phase_assignments_against_agents,
-    validate_role_routing,
     validate_runtime_model_config,
 )
 from agent_workflow.domain.states import WorkflowStatus
@@ -64,7 +60,6 @@ from agent_workflow.infrastructure.config.resolved_controller import WorkerSetti
 from agent_workflow.infrastructure.database.models import (
     AgentConfigRow,
     Base,
-    RoleRoutingRow,
     RoutingMatrixRow,
     RuntimeModelRow,
     Task,
@@ -105,7 +100,6 @@ def _sqlite_session():
             Task.__table__,
             TaskDependency.__table__,
             AgentConfigRow.__table__,
-            RoleRoutingRow.__table__,
             RoutingMatrixRow.__table__,
             RuntimeModelRow.__table__,
         ],
@@ -210,7 +204,7 @@ def _worker_settings() -> WorkerSettings:
     )
 
 
-def test_domain_validate_agent_config_and_role_routing_rejects_invalid():
+def test_domain_validate_agent_config_rejects_invalid():
     cfg = validate_agent_config(
         agent_id="agy-review",
         runtime="agy",
@@ -245,16 +239,6 @@ def test_domain_validate_agent_config_and_role_routing_rejects_invalid():
             default_effort=None,
             allowed_models=("gemini-4-neon-medium",),
             enabled=True,
-        )
-
-    routing = validate_role_routing(
-        role="reviewer", phase="review", default_agent="agy-review"
-    )
-    assert routing.default_agent == "agy-review"
-
-    with pytest.raises(BusinessRuleError, match="role must be a valid slug name"):
-        validate_role_routing(
-            role="INVALID", phase="review", default_agent="agy-review"
         )
 
 
@@ -327,18 +311,10 @@ def test_dynamic_config_use_cases_and_sqlite_persistence():
         reader = PostgresDynamicConfigReader(session)
 
         upsert_agent = UpsertAgentConfigUseCase(uow, repo, clock=lambda: 100.0)
-        upsert_role = UpsertRoleRoutingUseCase(uow, repo, clock=lambda: 101.0)
         get_config = GetDynamicConfigUseCase(reader)
 
         with pytest.raises(InvalidApplicationRequestError):
             upsert_agent.execute("bad")  # type: ignore[arg-type]
-
-        with pytest.raises(BusinessRuleError, match="unknown default_agent"):
-            upsert_role.execute(
-                UpsertRoleRoutingInput(
-                    role="reviewer", phase="review", default_agent="agy-review"
-                )
-            )
 
         stored_agent = upsert_agent.execute(
             UpsertAgentConfigInput(
@@ -367,18 +343,9 @@ def test_dynamic_config_use_cases_and_sqlite_persistence():
         )
         assert updated_agent.default_model == "gemini-4-neon-high"
 
-        stored_role = upsert_role.execute(
-            UpsertRoleRoutingInput(
-                role="reviewer", phase="review", default_agent="agy-review"
-            )
-        )
-        assert stored_role.default_agent == "agy-review"
-
         snapshot = get_config.execute()
         assert len(snapshot.agents) == 1
         assert snapshot.agents[0].default_model == "gemini-4-neon-high"
-        assert len(snapshot.role_routing) == 1
-        assert snapshot.role_routing[0].default_agent == "agy-review"
 
 
 def test_dynamic_config_reader_fails_closed_on_corrupted_row():
@@ -547,16 +514,8 @@ def test_apply_dynamic_config_overrides_and_resolve_runtime_spec(caplog):
             enabled=True,
         ),
     )
-    db_roles = (
-        RoleRoutingConfig(
-            role="reviewer",
-            phase="review",
-            default_agent="agy-dev",
-        ),
-    )
-
     merged_agents, merged_roles = apply_dynamic_config_overrides(
-        yaml_agents, yaml_roles, db_agents, db_roles
+        yaml_agents, yaml_roles, db_agents
     )
     merged_by_id = {a.id: a for a in merged_agents}
     assert merged_by_id["agy-dev"].resolved_model == "gemini-4-neon-medium"
@@ -564,7 +523,7 @@ def test_apply_dynamic_config_overrides_and_resolve_runtime_spec(caplog):
     assert merged_by_id["agy-dev"].image == IMAGE_B
     assert merged_by_id["agy-dev"].credential == "agy-auth"
 
-    # Task without phase_assignments uses role_routing + DB-overridden agent
+    # Task without phase_assignments uses YAML roles and the DB-overridden agent.
     task = ReviewTask(
         task_id="SH-05-1B",
         repository=REPOSITORY,
@@ -595,7 +554,7 @@ def test_apply_dynamic_config_overrides_and_resolve_runtime_spec(caplog):
         roles=merged_roles,
         phase_key="reviewer.review",
     )
-    assert review_spec.agent_id == "agy-dev"
+    assert review_spec.agent_id == "agy-review"
     assert review_spec.model == "gemini-4-neon-medium"
 
     # Unreferenced DB rows absent from YAML are warned about and skipped.
@@ -613,19 +572,9 @@ def test_apply_dynamic_config_overrides_and_resolve_runtime_spec(caplog):
                 enabled=True,
             ),
         ),
-        (),
     )
     assert {agent.id for agent in merged_agents} == {"agy-dev", "agy-review"}
     assert "Skipping orphaned dynamic agent config 'ghost-agent'" in caplog.text
-
-    # Active role routing references still fail closed.
-    with pytest.raises(RuntimeAdmissionError, match="references unknown agent"):
-        apply_dynamic_config_overrides(
-            yaml_agents,
-            yaml_roles,
-            (),
-            (RoleRoutingConfig(role="dev", phase="code", default_agent="ghost-agent"),),
-        )
 
     # Fail-closed when DB violates allowed_providers
     with pytest.raises(RuntimeAdmissionError, match="invalid dynamic agent override"):
@@ -643,7 +592,6 @@ def test_apply_dynamic_config_overrides_and_resolve_runtime_spec(caplog):
                     enabled=True,
                 ),
             ),
-            (),
         )
 
 
@@ -727,18 +675,10 @@ def test_snapshot_phase_assignments_prefers_base_slug_and_avoids_conflicts(
         allowed_models=("gpt-6-luna",),
         enabled=True,
     )
-    roles = (
-        RoleRoutingConfig(role="dev", phase="code", default_agent="agy-dev"),
-        RoleRoutingConfig(
-            role="reviewer", phase="review", default_agent="codex-review"
-        ),
-    )
-
     assignments = snapshot_phase_assignments(
         risk_level=risk_level,
         allowed_write_paths=("src/example.py",),
         agents=(agy_dev, codex_review),
-        role_routing=roles,
         routing_matrix=tuple(
             RoutingMatrixConfig(
                 role, phase, "backend-py", tier, model, effort, 10, bucket
@@ -784,18 +724,10 @@ def test_snapshot_phase_assignments_never_pairs_suffix_with_conflicting_effort()
         allowed_models=("gpt-6-luna",),
         enabled=True,
     )
-    roles = (
-        RoleRoutingConfig(role="dev", phase="code", default_agent="agy-dev"),
-        RoleRoutingConfig(
-            role="reviewer", phase="review", default_agent="codex-review"
-        ),
-    )
-
     standard = snapshot_phase_assignments(
         risk_level="medium",
         allowed_write_paths=("src/example.py",),
         agents=(agy_only_suffix, codex_review),
-        role_routing=roles,
         routing_matrix=(
             RoutingMatrixConfig(
                 "dev",
@@ -846,10 +778,6 @@ def test_snapshot_phase_assignments_never_pairs_suffix_with_conflicting_effort()
         risk_level="high",
         allowed_write_paths=("src/example.py",),
         agents=(codex_review, agy_only_suffix),
-        role_routing=(
-            RoleRoutingConfig(role="dev", phase="code", default_agent="codex-review"),
-            RoleRoutingConfig(role="reviewer", phase="review", default_agent="agy-dev"),
-        ),
         routing_matrix=(
             RoutingMatrixConfig(
                 "dev",
@@ -935,7 +863,6 @@ def test_routing_matrix_excludes_disabled_agents_and_fails_closed():
         risk_level="low",
         allowed_write_paths=("src/example.py",),
         agents=(disabled_primary, fallback_dev, reviewer),
-        role_routing=(),
         routing_matrix=matrix,
     )
     assert result["dev.code"].agent == "agy-fallback"
@@ -958,7 +885,6 @@ def test_routing_matrix_excludes_disabled_agents_and_fails_closed():
                 ),
                 reviewer,
             ),
-            role_routing=(),
             routing_matrix=matrix,
         )
 
@@ -1032,7 +958,6 @@ def test_routing_matrix_prefers_distinct_quota_bucket_and_rotates_deterministica
         risk_level="medium",
         allowed_write_paths=("src/example.py",),
         agents=(agy_gemini, agy_claude),
-        role_routing=(),
         routing_matrix=standard_matrix,
     )
     assert chosen_standard["dev.code"].agent == "agy-gemini"
@@ -1067,7 +992,6 @@ def test_routing_matrix_prefers_distinct_quota_bucket_and_rotates_deterministica
             risk_level="high",
             allowed_write_paths=("src/example.py",),
             agents=(agy_gemini, agy_claude),
-            role_routing=(),
             routing_matrix=strict_matrix,
         )
 
@@ -1077,7 +1001,6 @@ def test_routing_matrix_prefers_distinct_quota_bucket_and_rotates_deterministica
             risk_level="medium",
             allowed_write_paths=("src/example.py",),
             agents=(agy_gemini, agy_claude, codex),
-            role_routing=(),
             routing_matrix=standard_matrix,
             rotation_key=f"TASK-{idx}",
         )["dev.code"].agent
@@ -1380,7 +1303,6 @@ def test_routing_matrix_uses_inherited_catalog_efforts_and_quota():
         risk_level="high",
         allowed_write_paths=(),
         agents=(coder, reviewer),
-        role_routing=(),
         routing_matrix=matrix,
     )
     result = snapshot_phase_assignments(
@@ -1410,9 +1332,7 @@ def test_dynamic_overlay_allows_new_model_when_default_is_retired():
         allowed_models=("retired-default",),
         allowed_providers=("openai",),
     )
-    agents, _ = apply_dynamic_config_overrides(
-        (yaml_agent,), (), (db_agent,), (), (model,)
-    )
+    agents, _ = apply_dynamic_config_overrides((yaml_agent,), (), (db_agent,), (model,))
     assert agents[0].allowed_models == (model.model,)
     spec = resolve_phase_runtime_spec(
         spec_json=json.dumps(

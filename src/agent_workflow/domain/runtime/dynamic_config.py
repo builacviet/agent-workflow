@@ -1,5 +1,5 @@
 """Layer: Domain
-Responsibility: Define immutable dynamic agent/role config value objects and pure validation invariants.
+Responsibility: Define immutable dynamic agent and routing config value objects and pure validation invariants.
 Dependencies: Canonical domain exceptions and task backlog phase assignment types.
 """
 
@@ -77,7 +77,6 @@ def snapshot_phase_assignments(
     risk_level: str,
     allowed_write_paths: tuple[str, ...],
     agents: tuple[AgentConfig, ...],
-    role_routing: tuple[RoleRoutingConfig, ...],
     routing_matrix: tuple["RoutingMatrixConfig", ...] = (),
     runtime_models: tuple[RuntimeModelConfig, ...] = (),
     worker_profile: str = "backend-py",
@@ -100,7 +99,6 @@ def snapshot_phase_assignments(
             f"no routing matrix candidates for profile={worker_profile!r}, tier={tier!r}"
         )
     enabled = tuple(agent for agent in agents if agent.enabled)
-    routing = {(item.role, item.phase): item.default_agent for item in role_routing}
 
     def choose(
         role: str,
@@ -112,7 +110,6 @@ def snapshot_phase_assignments(
         entries = tuple(
             item for item in matrix if (item.role, item.phase) == (role, phase)
         )
-        preferred = routing.get((role, phase))
         candidates = []
         for item in entries:
             for agent in enabled:
@@ -150,7 +147,6 @@ def snapshot_phase_assignments(
                         or item.quota_bucket != prefer_distinct_quota
                         else 1,
                         item.priority,
-                        0 if agent.agent_id == preferred else 1,
                         agent.agent_id,
                         item,
                         agent,
@@ -167,7 +163,7 @@ def snapshot_phase_assignments(
             raise BusinessRuleError(
                 f"no enabled routing candidate for {role}.{phase} profile={worker_profile!r} tier={tier!r}"
             )
-        candidates.sort(key=lambda value: value[:4])
+        candidates.sort(key=lambda value: value[:3])
         if rotation_key:
             best_quota_rank = candidates[0][0]
             best_priority = candidates[0][1]
@@ -182,7 +178,7 @@ def snapshot_phase_assignments(
             selected = tier_pool[int.from_bytes(digest[:8], "big") % len(tier_pool)]
         else:
             selected = candidates[0]
-        _, _, _, _, item, agent, model = selected
+        _, _, _, item, agent, model = selected
         return agent, model, item
 
     coder, coder_model, coder_route = choose("dev", "code")
@@ -280,14 +276,6 @@ def validate_runtime_model_config(
         enabled,
         updated_at,
     )
-
-
-@dataclass(frozen=True)
-class RoleRoutingConfig:
-    role: str
-    phase: str
-    default_agent: str
-    updated_at: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -400,22 +388,6 @@ def validate_agent_config(
         default_effort=valid_effort,
         allowed_models=normalized_models,
         enabled=enabled,
-        updated_at=updated_at,
-    )
-
-
-def validate_role_routing(
-    *,
-    role: object,
-    phase: object,
-    default_agent: object,
-    updated_at: float = 0.0,
-) -> RoleRoutingConfig:
-    """Validate and normalize a dynamic role.phase routing entry."""
-    return RoleRoutingConfig(
-        role=_validate_slug(role, "role"),
-        phase=_validate_slug(phase, "phase"),
-        default_agent=_validate_slug(default_agent, "default_agent"),
         updated_at=updated_at,
     )
 
