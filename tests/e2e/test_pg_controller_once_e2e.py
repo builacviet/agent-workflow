@@ -40,6 +40,7 @@ from agent_workflow.application.task.use_cases.register_task_handoff import (
 from agent_workflow.composition import ci_deps, dispatch_deps, worker_deps
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
+from agent_workflow.domain.runtime.dynamic_config import RuntimeModelConfig
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.workflow_identity import REPOSITORY
 from agent_workflow.infrastructure.database.models import CITask, Task
@@ -102,7 +103,22 @@ def offline_factory(monkeypatch):
     )
     engine = create_engine("postgresql+psycopg://", creator=forbidden)
     monkeypatch.setattr(engine, "dispose", Mock(wraps=engine.dispose))
-    return PostgresFactory(engine)
+    factory = PostgresFactory(engine)
+
+    def catalog(actual_factory):
+        assert actual_factory is factory
+        return (
+            RuntimeModelConfig(
+                "codex",
+                "gpt-6-luna",
+                "openai",
+                "openai",
+                ("low", "medium", "high", "xhigh"),
+            ),
+        )
+
+    monkeypatch.setattr(dispatch_deps, "load_runtime_models", catalog)
+    return factory
 
 
 @pytest.fixture
