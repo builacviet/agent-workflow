@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 from contextlib import nullcontext
@@ -40,6 +41,9 @@ from tests.unit.infrastructure.test_agent_workflow import (
     spec,
 )
 
+# These tests exercise the opt-in compatibility surface. Keep the dedicated
+# default-off test in the Tech Lead integration suite independent of this.
+os.environ["WFC_ENABLE_LEGACY_MCP_TOOLS"] = "true"
 mcp = build_mcp_server()
 
 
@@ -55,9 +59,11 @@ from agent_workflow.interfaces.mcp import server
 
 assert not hasattr(server, "mcp")
 os.environ['WFC_AUTH_MODE'] = 'bearer'
+os.environ["WFC_ENABLE_LEGACY_MCP_TOOLS"] = "false"
 mcp = server.build_mcp_server()
 tools = asyncio.run(mcp.list_tools())
-assert {"ping", "get_server_info", "list_review_queue"} <= {tool.name for tool in tools}
+assert {"ping", "get_server_info", "get_task_snapshot"} <= {tool.name for tool in tools}
+assert "list_review_queue" not in {tool.name for tool in tools}
 """
     subprocess.run(
         [sys.executable, "-c", script],

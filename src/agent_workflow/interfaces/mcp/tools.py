@@ -58,6 +58,7 @@ from agent_workflow.application.techlead.use_cases.verify_github_identity import
 from agent_workflow.application.techlead.use_cases.verify_notion_identity import (
     VerifyNotionIdentityUseCase,
 )
+from agent_workflow.contracts.error_codes import classify_error_detail
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.protected_paths import is_protected_path
 from agent_workflow.domain.states import WorkflowStatus
@@ -70,6 +71,7 @@ from agent_workflow.interfaces.mcp.security import (
     authorize_techlead,
 )
 from agent_workflow.interfaces.mcp.task_request import PhaseAssignment
+from agent_workflow.interfaces.mcp.telemetry import instrument_tool
 from agent_workflow.interfaces.review_assignment_response import (
     coder_assignment_response,
     review_context_response,
@@ -245,100 +247,113 @@ def register_tools(
     task_reopen_provider=None,
     task_resume_provider=None,
     enable_legacy_notion_tools: bool = False,
+    enable_legacy_manual_tools: bool = False,
 ):
     """Resolve fresh dependencies only for authorized tool calls."""
 
-    @mcp.tool()
-    def list_review_queue(ctx: Context, requested_effort: str | None = None) -> dict:
-        """Authenticated: list reviewable tasks, optionally filtered by requested effort."""
-        authorize_context(ctx)
-        with review_queue_provider() as queue:
-            return {"tasks": [asdict(item) for item in queue.execute(requested_effort)]}
+    def tool(meta=None):
+        def register(handler):
+            return mcp.tool(meta=meta)(instrument_tool(handler.__name__, handler))
 
-    @mcp.tool()
-    def get_review_context(task_id: str, ctx: Context) -> dict:
-        """Authenticated: full task, immutable prior reviews/findings and GitHub references."""
-        authorize_context(ctx)
-        request = _review_request(task_id)
-        with review_reads_provider() as (context, _):
-            return review_context_response(context.execute(request))
+        return register
 
-    @mcp.tool()
-    def claim_review(task_id: str, expected_head_sha: str, ctx: Context) -> dict:
-        """Authenticated mutation: atomically lease the exact current task SHA."""
-        actor = authorize_context(ctx)
-        with review_writes_provider() as (claim, _):
-            return asdict(
-                claim.execute(ClaimReviewInput(task_id, expected_head_sha, actor))
-            )
+    if enable_legacy_manual_tools:
 
-    @mcp.tool()
-    def submit_review(submission: Submission, ctx: Context) -> dict:
-        """Authenticated mutation: submit structured verdict using claim token as idempotency identity."""
-        actor = authorize_context(ctx)
-        request = submission.to_input(actor)
-        with review_writes_provider() as (_, submit):
-            result = submit.execute(request)
-            if result.duplicate:
+        @tool()
+        def list_review_queue(
+            ctx: Context, requested_effort: str | None = None
+        ) -> dict:
+            """Authenticated: list reviewable tasks, optionally filtered by requested effort."""
+            authorize_context(ctx)
+            with review_queue_provider() as queue:
+                return {
+                    "tasks": [asdict(item) for item in queue.execute(requested_effort)]
+                }
+
+        @tool()
+        def get_review_context(task_id: str, ctx: Context) -> dict:
+            """Authenticated: full task, immutable prior reviews/findings and GitHub references."""
+            authorize_context(ctx)
+            request = _review_request(task_id)
+            with review_reads_provider() as (context, _):
+                return review_context_response(context.execute(request))
+
+        @tool()
+        def claim_review(task_id: str, expected_head_sha: str, ctx: Context) -> dict:
+            """Authenticated mutation: atomically lease the exact current task SHA."""
+            actor = authorize_context(ctx)
+            with review_writes_provider() as (claim, _):
+                return asdict(
+                    claim.execute(ClaimReviewInput(task_id, expected_head_sha, actor))
+                )
+
+        @tool()
+        def submit_review(submission: Submission, ctx: Context) -> dict:
+            """Authenticated mutation: submit structured verdict using claim token as idempotency identity."""
+            actor = authorize_context(ctx)
+            request = submission.to_input(actor)
+            with review_writes_provider() as (_, submit):
+                result = submit.execute(request)
+                if result.duplicate:
+                    return {
+                        "task_id": result.task_id,
+                        "duplicate": True,
+                        "reviewed_head_sha": result.reviewed_head_sha,
+                        "verdict": result.verdict,
+                    }
                 return {
                     "task_id": result.task_id,
-                    "duplicate": True,
-                    "reviewed_head_sha": result.reviewed_head_sha,
+                    "review_id": result.review_id,
                     "verdict": result.verdict,
+                    "review_round": result.review_round,
+                    "reviewed_head_sha": result.reviewed_head_sha,
+                    "actual_effort": result.actual_effort,
                 }
-            return {
-                "task_id": result.task_id,
-                "review_id": result.review_id,
-                "verdict": result.verdict,
-                "review_round": result.review_round,
-                "reviewed_head_sha": result.reviewed_head_sha,
-                "actual_effort": result.actual_effort,
-            }
 
-    @mcp.tool()
-    def get_review_result(task_id: str, ctx: Context) -> dict:
-        """Authenticated: persisted results, resolution history and approval validity."""
-        authorize_context(ctx)
-        request = _review_request(task_id)
-        with review_reads_provider() as (_, result):
-            return _review_result_response(result.execute(request))
+        @tool()
+        def get_review_result(task_id: str, ctx: Context) -> dict:
+            """Authenticated: persisted results, resolution history and approval validity."""
+            authorize_context(ctx)
+            request = _review_request(task_id)
+            with review_reads_provider() as (_, result):
+                return _review_result_response(result.execute(request))
 
-    @mcp.tool()
-    def register_task_handoff(
-        task_id: str,
-        repository: str,
-        branch: str,
-        base_sha: str,
-        new_head_sha: str,
-        handoff_file_path: str,
-        test_summary: str,
-        ctx: Context,
-    ) -> dict:
-        """Authenticated mutation: record reported handoff for a locally authorized task; no remote verification."""
-        authorize_context(ctx)
-        request = HandoffRequest(
-            task_id,
-            repository,
-            branch,
-            base_sha,
-            new_head_sha,
-            handoff_file_path,
-            test_summary,
-        )
-        with (
-            task_operations_provider() as (handoff_provider, _),
-            handoff_provider() as handoff,
-        ):
-            return asdict(handoff.execute(request))
+        @tool()
+        def register_task_handoff(
+            task_id: str,
+            repository: str,
+            branch: str,
+            base_sha: str,
+            new_head_sha: str,
+            handoff_file_path: str,
+            test_summary: str,
+            ctx: Context,
+        ) -> dict:
+            """Authenticated mutation: record reported handoff for a locally authorized task; no remote verification."""
+            authorize_context(ctx)
+            request = HandoffRequest(
+                task_id,
+                repository,
+                branch,
+                base_sha,
+                new_head_sha,
+                handoff_file_path,
+                test_summary,
+            )
+            with (
+                task_operations_provider() as (handoff_provider, _),
+                handoff_provider() as handoff,
+            ):
+                return asdict(handoff.execute(request))
 
-    @mcp.tool()
-    def get_coder_assignment(task_id: str, ctx: Context) -> dict:
-        """Authenticated read only: task and unresolved findings; never dispatch Codex."""
-        authorize_context(ctx)
-        with task_operations_provider() as (_, assignment):
-            return coder_assignment_response(assignment.execute(task_id))
+        @tool()
+        def get_coder_assignment(task_id: str, ctx: Context) -> dict:
+            """Authenticated read only: task and unresolved findings; never dispatch Codex."""
+            authorize_context(ctx)
+            with task_operations_provider() as (_, assignment):
+                return coder_assignment_response(assignment.execute(task_id))
 
-    @mcp.tool()
+    @tool()
     def suggest_task_paths(paths: list[str], ctx: Context) -> dict:
         """Authenticated read only: suggest referencing write/context paths and return a scope_digest."""
         authorize_context(ctx)
@@ -358,7 +373,7 @@ def register_tools(
             "scope_digest": compute_scope_digest(paths),
         }
 
-    @mcp.tool()
+    @tool()
     def create_task(
         task_id: str,
         title: str,
@@ -437,7 +452,7 @@ def register_tools(
         with task_backlog_writes_provider() as (create_uc, _):
             return _task_summary_response(create_uc.execute(request))
 
-    @mcp.tool()
+    @tool()
     def update_task(
         task_id: str,
         ctx: Context,
@@ -534,7 +549,7 @@ def register_tools(
         with task_backlog_writes_provider() as (_, update_uc):
             return _task_summary_response(update_uc.execute(request))
 
-    @mcp.tool()
+    @tool()
     def get_task(task_id: str, ctx: Context) -> dict:
         """Authenticated read only: return complete task details for any status including DRAFT."""
         authorize_context(ctx)
@@ -546,7 +561,54 @@ def register_tools(
                 raise RuntimeError("task backlog reader is not configured")
             return _task_details_response(GetTaskUseCase(reader).execute(task_id))
 
-    @mcp.tool()
+    @tool()
+    def get_task_snapshot(
+        task_id: str,
+        ctx: Context,
+        include_review: bool = True,
+        include_diagnostics: bool = True,
+        log_tail: int = 50,
+        include_pr: bool = False,
+    ) -> dict:
+        """Authenticated read only: return one bounded task snapshot."""
+        authorize_context(ctx)
+        if type(log_tail) is not int or not 0 <= log_tail <= 200:
+            raise ValueError("log_tail must be an integer from 0 through 200")
+        if task_backlog_reads_provider is None:
+            raise RuntimeError("task backlog reads provider is not configured")
+        with task_backlog_reads_provider() as list_uc:
+            reader = getattr(list_uc, "_reader", None)
+            if reader is None:
+                raise RuntimeError("task backlog reader is not configured")
+            task = GetTaskUseCase(reader).execute(task_id)
+        snapshot = {
+            "task": _task_details_response(task),
+            "latest_dispatch": None,
+            "task_events": [],
+            "log_tail": [],
+        }
+        if include_diagnostics:
+            snapshot["error_info"] = (
+                asdict(classify_error_detail(""))
+                if task.status
+                in {
+                    WorkflowStatus.BLOCKED,
+                    WorkflowStatus.PRE_PUBLISH_BLOCKED,
+                    WorkflowStatus.ESCALATED,
+                }
+                else None
+            )
+        else:
+            snapshot["error_info"] = None
+        if include_review:
+            snapshot["review_result"] = None
+            snapshot["escalation_reason"] = None
+            snapshot["findings"] = []
+        if include_pr:
+            snapshot["pr_number"] = None
+        return snapshot
+
+    @tool()
     def list_tasks(
         ctx: Context,
         status: str | None = None,
@@ -571,7 +633,7 @@ def register_tools(
                 ]
             }
 
-    @mcp.tool()
+    @tool()
     def reopen_blocked_task(task_id: str, reason: str, ctx: Context) -> dict:
         """Authenticated mutation: atomically acknowledge BLOCKED dispatch(es) and reopen task to DRAFT."""
         authorize_context(ctx)
@@ -581,7 +643,7 @@ def register_tools(
         with task_reopen_provider() as reopen_uc:
             return _task_summary_response(reopen_uc.execute(request))
 
-    @mcp.tool()
+    @tool()
     def resume_task(
         task_id: str,
         resume_mode: str,
@@ -639,7 +701,7 @@ def register_tools(
             )
         return None
 
-    @mcp.tool(meta=techlead_meta)
+    @tool(meta=techlead_meta)
     async def tl_github_identity(
         repository: GitHubRepository = DEFAULT_GITHUB_REPOSITORY,
     ) -> dict:
@@ -648,7 +710,7 @@ def register_tools(
             return challenge
         return asdict(await techlead_github_provider(repository)[0].execute())
 
-    @mcp.tool(meta=techlead_meta)
+    @tool(meta=techlead_meta)
     async def tl_github_get_pr(
         pr_number: StrictInt, repository: GitHubRepository = DEFAULT_GITHUB_REPOSITORY
     ) -> dict:
@@ -657,25 +719,27 @@ def register_tools(
             return challenge
         return asdict(await techlead_github_provider(repository)[1].execute(pr_number))
 
-    @mcp.tool(meta=techlead_meta)
-    async def tl_github_comment_review(
-        pr_number: StrictInt,
-        expected_head_sha: str,
-        body: str,
-        repository: GitHubRepository = DEFAULT_GITHUB_REPOSITORY,
-    ) -> dict:
-        """Submit a COMMENT review pinned to the current HEAD of an allowlisted test PR."""
-        if challenge := techlead_challenge():
-            return challenge
-        result = asdict(
-            await techlead_github_provider(repository)[2].execute(
-                ReviewCommand(pr_number, expected_head_sha, "COMMENT", body)
-            )
-        )
-        del result["state"]
-        return result
+    if enable_legacy_manual_tools:
 
-    @mcp.tool(meta=techlead_meta)
+        @tool(meta=techlead_meta)
+        async def tl_github_comment_review(
+            pr_number: StrictInt,
+            expected_head_sha: str,
+            body: str,
+            repository: GitHubRepository = DEFAULT_GITHUB_REPOSITORY,
+        ) -> dict:
+            """Submit a COMMENT review pinned to the current HEAD of an allowlisted test PR."""
+            if challenge := techlead_challenge():
+                return challenge
+            result = asdict(
+                await techlead_github_provider(repository)[2].execute(
+                    ReviewCommand(pr_number, expected_head_sha, "COMMENT", body)
+                )
+            )
+            del result["state"]
+            return result
+
+    @tool(meta=techlead_meta)
     async def tl_github_submit_review(
         pr_number: StrictInt,
         expected_head_sha: str,
@@ -692,16 +756,16 @@ def register_tools(
             )
         )
 
-    if enable_legacy_notion_tools:
+    if enable_legacy_notion_tools or enable_legacy_manual_tools:
 
-        @mcp.tool(meta=techlead_meta)
+        @tool(meta=techlead_meta)
         async def tl_notion_identity() -> dict:
             """Verify the dedicated Tech Lead Notion integration bot."""
             if challenge := techlead_challenge():
                 return challenge
             return asdict(await techlead_notion_provider()[0].execute())
 
-        @mcp.tool(meta=techlead_meta)
+        @tool(meta=techlead_meta)
         async def tl_notion_get_task(page_id: str) -> dict:
             """Read a bounded text preview of an allowlisted Notion task page."""
             if challenge := techlead_challenge():
@@ -710,7 +774,7 @@ def register_tools(
             result["blocks"] = list(result["blocks"])
             return result
 
-        @mcp.tool(meta=techlead_meta)
+        @tool(meta=techlead_meta)
         async def tl_notion_comment(page_id: str, body: str) -> dict:
             """Add a comment to an allowlisted Notion test page."""
             if challenge := techlead_challenge():

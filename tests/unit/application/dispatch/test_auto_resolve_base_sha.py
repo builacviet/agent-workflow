@@ -210,7 +210,7 @@ class _FakeMcp:
         self.tools: dict[str, object] = {}
         self.settings = SimpleNamespace(auth=None)
 
-    def tool(self):
+    def tool(self, *args, **kwargs):
         def decorator(fn):
             self.tools[fn.__name__] = fn
             return fn

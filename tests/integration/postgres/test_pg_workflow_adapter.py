@@ -76,7 +76,8 @@ from tests.unit.infrastructure.test_agent_workflow import (
     spec,
 )
 
-mcp = build_mcp_server()
+with patch.dict("os.environ", {"WFC_ENABLE_LEGACY_MCP_TOOLS": "1"}):
+    mcp = build_mcp_server()
 
 
 @pytest.mark.parametrize("require_ci", [True, False])
