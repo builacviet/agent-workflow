@@ -215,7 +215,50 @@ def helper(name: str, *, strict: bool = False) -> str:
     assert missing_brief.symbols == ()
 
     assert "tests/unit/test_engine_flow.py" in brief.mapped_test_paths
-    assert "tests/test_other_engine.py" in brief.mapped_test_paths
+    assert "tests/test_other_engine.py" not in brief.mapped_test_paths
+
+
+def test_ast_compiler_matches_test_stems_at_boundaries_and_keeps_ast_mapping(
+    tmp_path: Path,
+) -> None:
+    source_root = tmp_path / "source"
+    stage_dir = tmp_path / "stage"
+    (source_root / "src" / "demo_pkg").mkdir(parents=True)
+    (source_root / "tests").mkdir()
+    stage_dir.mkdir()
+    for name in ("models", "wrap"):
+        (source_root / "src" / "demo_pkg" / f"{name}.py").write_text(
+            "VALUE = 1\n", encoding="utf-8"
+        )
+    (source_root / "tests" / "test_model.py").write_text(
+        "assert True\n", encoding="utf-8"
+    )
+    (source_root / "tests" / "test_wrapper.py").write_text(
+        "assert True\n", encoding="utf-8"
+    )
+    (source_root / "tests" / "test_models.py").write_text(
+        "assert True\n", encoding="utf-8"
+    )
+    (source_root / "tests" / "test_wrap_unit.py").write_text(
+        "assert True\n", encoding="utf-8"
+    )
+    (source_root / "tests" / "test_models_import.py").write_text(
+        "from demo_pkg.models import VALUE\n", encoding="utf-8"
+    )
+
+    _, brief = AstWorkerContextCompiler().compile_and_stage(
+        source_root,
+        stage_dir,
+        _sample_assignment(["src/demo_pkg/models.py", "src/demo_pkg/wrap.py"]),
+        write_paths=["src/demo_pkg/**"],
+    )
+
+    mapped = set(brief.mapped_test_paths)
+    assert "tests/test_model.py" not in mapped
+    assert "tests/test_wrapper.py" not in mapped
+    assert "tests/test_models.py" in mapped
+    assert "tests/test_wrap_unit.py" in mapped
+    assert "tests/test_models_import.py" in mapped
 
 
 def test_ast_compiler_enforces_size_bound_and_preserves_contract(

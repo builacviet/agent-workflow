@@ -69,6 +69,41 @@ def test_suggest_marks_protected_direct_path_reference(tmp_path: Path) -> None:
     assert result["references"]["source"][0]["reasons"] == ["direct_path_or_filename"]
 
 
+def test_suggest_ignores_bare_source_python_basenames_but_keeps_qualified_and_ast_refs(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "src/pkg").mkdir(parents=True)
+    (tmp_path / "tests/unit").mkdir(parents=True)
+    (tmp_path / "src/pkg/models.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (tmp_path / "src/pkg/tools.py").write_text(
+        'MODEL = "models.py"\n', encoding="utf-8"
+    )
+    (tmp_path / "src/pkg/states.py").write_text(
+        'MODEL = "src/pkg/models.py"\n', encoding="utf-8"
+    )
+    (tmp_path / "src/pkg/consumer.py").write_text(
+        "from pkg.models import VALUE\n", encoding="utf-8"
+    )
+    (tmp_path / "tests/unit/test_models.py").write_text(
+        "def test_patch(monkeypatch):\n"
+        '    monkeypatch.setattr("pkg.models.VALUE", 2)\n',
+        encoding="utf-8",
+    )
+
+    result = MODULE.suggest(tmp_path, ["src/pkg/models.py"])
+
+    source_reasons = {
+        item["path"]: set(item["reasons"]) for item in result["references"]["source"]
+    }
+    assert "src/pkg/tools.py" not in source_reasons
+    assert source_reasons["src/pkg/states.py"] == {"direct_path_or_filename"}
+    assert "reverse_import" in source_reasons["src/pkg/consumer.py"]
+    test_reasons = {
+        item["path"]: set(item["reasons"]) for item in result["references"]["tests"]
+    }
+    assert test_reasons["tests/unit/test_models.py"] == {"monkeypatch_or_patch_target"}
+
+
 def test_suggest_scans_all_test_roots_and_limits_indirect_sources(
     tmp_path: Path,
 ) -> None:

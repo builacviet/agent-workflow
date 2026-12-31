@@ -41,6 +41,7 @@ from agent_workflow.application.runtime.dtos import (
 from agent_workflow.application.runtime.isolated_test import (
     is_valid_test_target,
     is_valid_test_target_relpath,
+    matches_stem_boundary,
 )
 from agent_workflow.application.runtime.phase_telemetry import (
     PhaseTelemetryPayload,
@@ -324,12 +325,6 @@ def _extract_imported_modules(file_path: Path) -> set[str]:
     return imported
 
 
-def _matches_stem_boundary(filename_lower: str, stem: str) -> bool:
-    return filename_lower == f"test_{stem}.py" or (
-        filename_lower.startswith(f"test_{stem}_") and filename_lower.endswith(".py")
-    )
-
-
 def _map_changed_sources_to_tests(
     source_dir: Path,
     source_root: Path,
@@ -367,9 +362,7 @@ def _map_changed_sources_to_tests(
                 mapped.add(test_rel)
                 continue
         filename_lower = PurePosixPath(test_rel).name.casefold()
-        if stems and any(
-            _matches_stem_boundary(filename_lower, stem) for stem in stems
-        ):
+        if stems and any(matches_stem_boundary(filename_lower, stem) for stem in stems):
             mapped.add(test_rel)
     return mapped
 
