@@ -100,7 +100,7 @@ def test_postgres_baseline_tables_and_version():
                 conn.execute(
                     sa.text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "pg02q_runtime_models_catalog"
+                == "pg02r_drop_role_routing"
             )
     finally:
         engine.dispose()
