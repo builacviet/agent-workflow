@@ -450,3 +450,44 @@ def test_stem_matching_uses_boundaries_with_ast_imports_primary(
         "tests/unit/test_mod.py",
         "tests/unit/test_mod_helpers.py",
     )
+
+
+def test_changed_paths_skips_unrelated_explicit_write_and_context_tests(
+    tmp_path: Path,
+) -> None:
+    unit_dir = tmp_path / "tests" / "unit"
+    unit_dir.mkdir(parents=True)
+    for name in ("test_changed.py", "test_auto_added_1.py", "test_context_only.py"):
+        (unit_dir / name).write_text(
+            "def test_ok():\n    assert True\n", encoding="utf-8"
+        )
+
+    targets = _select_scoped_test_targets(
+        tmp_path,
+        ["tests/unit/test_changed.py", "tests/unit/test_auto_added_1.py"],
+        ["tests/unit/test_context_only.py"],
+        (),
+        changed_paths=["tests/unit/test_changed.py"],
+    )
+
+    assert targets == ("tests/unit/test_changed.py",)
+
+
+def test_changed_paths_falls_back_to_write_and_context_tests_when_no_direct_match(
+    tmp_path: Path,
+) -> None:
+    unit_dir = tmp_path / "tests" / "unit"
+    unit_dir.mkdir(parents=True)
+    (unit_dir / "test_fallback_ctx.py").write_text(
+        "def test_ok():\n    assert True\n", encoding="utf-8"
+    )
+
+    targets = _select_scoped_test_targets(
+        tmp_path,
+        ["src/agent_workflow/unmapped.py"],
+        ["tests/unit/test_fallback_ctx.py"],
+        (),
+        changed_paths=["src/agent_workflow/unmapped.py"],
+    )
+
+    assert targets == ("tests/unit/test_fallback_ctx.py",)
