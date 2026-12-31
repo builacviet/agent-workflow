@@ -112,6 +112,7 @@ def run_watch_loop(
         raise InvalidApplicationRequestError("WatchLoopConfig is required")
 
     ci_startup = True
+    warned_dispatch_ids: set[str] = set()
 
     def ci_tick() -> bool:
         nonlocal ci_startup
@@ -132,7 +133,6 @@ def run_watch_loop(
 
     def dispatch_tick() -> bool:
         blocked_items: tuple[BlockedDispatchSummary, ...] = ()
-        warned_dispatch_ids: set[str] = set()
 
         @contextmanager
         def observing_compose(
@@ -197,13 +197,14 @@ def run_watch_loop(
             except Exception as exc:
                 notice = getattr(exc, "dispatch_blocked_notice", None)
                 if isinstance(notice, DispatchBlockedNotice):
-                    warned_dispatch_ids.add(notice.dispatch_id)
-                    _log_blocked_warning(
-                        task_id=notice.task_id,
-                        dispatch_id=notice.dispatch_id,
-                        status=notice.status,
-                        slot_released=notice.slot_released,
-                    )
+                    if notice.dispatch_id not in warned_dispatch_ids:
+                        warned_dispatch_ids.add(notice.dispatch_id)
+                        _log_blocked_warning(
+                            task_id=notice.task_id,
+                            dispatch_id=notice.dispatch_id,
+                            status=notice.status,
+                            slot_released=notice.slot_released,
+                        )
                 emit_blocked_items()
                 raise
             emit_blocked_items()

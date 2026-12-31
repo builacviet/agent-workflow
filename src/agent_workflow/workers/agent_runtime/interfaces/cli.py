@@ -115,7 +115,7 @@ def run(args: list[str], *, phase: str = "test") -> int:
 
 
 _SAFE_NODE_SEGMENT_RE = re.compile(
-    r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[A-Za-z0-9_.,:+\-=/]+\])?$"
+    r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[A-Za-z0-9_.,:+\-=/ ]+\])?$"
 )
 
 
@@ -156,6 +156,8 @@ def _run_scoped_tests(
 ) -> int:
     source = sys.stdin if stdin is None else stdin
     errors = sys.stderr if stderr is None else stderr
+    rejection_reason = "invalid_request_shape"
+    rejected_count = 0
     try:
         raw = source.read(65537)
         if len(raw) > 65536:
@@ -166,11 +168,18 @@ def _run_scoped_tests(
         targets = request["targets"]
         if not isinstance(targets, list) or not 1 <= len(targets) <= 50:
             raise ValueError
-        for target in targets:
-            if not _is_valid_test_target(target):
-                raise ValueError
+        invalid_targets = [
+            target for target in targets if not _is_valid_test_target(target)
+        ]
+        if invalid_targets:
+            rejected_count = len(invalid_targets)
+            rejection_reason = "unsafe_target"
+            raise ValueError
     except (ValueError, TypeError):
-        errors.write("invalid scoped test request\n")
+        errors.write(
+            "invalid scoped test request: "
+            f"reason={rejection_reason} rejected_targets={rejected_count}\n"
+        )
         return 1
     return run(
         [

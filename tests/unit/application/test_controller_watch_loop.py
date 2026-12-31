@@ -212,14 +212,14 @@ def test_watch_warns_on_existing_blocked_dispatches_without_secrets(caplog):
     summary = watch_controller.run_watch_loop(
         ci_config=_resolved_settings(with_worker=False),
         dispatch_config=_resolved_settings(with_worker=True),
-        watch_config=WatchLoopConfig(max_ticks=1),
+        watch_config=WatchLoopConfig(max_ticks=2),
         compose_ci=lambda _: nullcontext(ci),
         compose_review=lambda _: nullcontext(review),
         compose_dispatch=lambda _: nullcontext(dispatch),
         sleep=lambda _: None,
     )
 
-    assert summary.ticks_completed == 1
+    assert summary.ticks_completed == 2
     assert (
         "BLOCKED task=T-PRE dispatch=disp-pre status=PRE_PUBLISH_BLOCKED: slot released"
         in caplog.text
@@ -228,6 +228,8 @@ def test_watch_warns_on_existing_blocked_dispatches_without_secrets(caplog):
         "BLOCKED task=T-BLK dispatch=disp-blk status=BLOCKED: slot retained"
         in caplog.text
     )
+    assert caplog.text.count("dispatch=disp-pre") == 1
+    assert caplog.text.count("dispatch=disp-blk") == 1
 
 
 def test_controller_cli_watch_routes_and_rejects_invalid_flags(monkeypatch, tmp_path):
