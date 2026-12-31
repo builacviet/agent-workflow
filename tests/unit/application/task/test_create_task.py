@@ -685,3 +685,72 @@ def test_create_authorization_inherits_runtime_models_and_rejects_disabled_model
         )
     assert uow.committed == commits
     assert "CATALOG-DISABLED" not in repo.tasks
+
+
+def test_authorize_never_selects_cross_role_agents_when_sharing_model():
+    reader = FakeDynamicConfigReader(
+        (
+            _agent("agy-review", "google", "gemini-4-neon"),
+            _agent("agy-reviewer", "google", "gemini-4-neon"),
+            _agent("agy-dev", "google", "gemini-4-neon"),
+            _agent("codex-dev", "openai", "gpt-6-luna"),
+            _agent("codex-coder", "openai", "gpt-6-luna"),
+            _agent("codex-review", "openai", "gpt-6-luna"),
+        )
+    )
+    for idx in range(15):
+        task_id = f"SH-ROLE-{idx}"
+        result = CreateTaskUseCase(
+            FakeUoW(), InMemoryBacklogRepo(), agent_config_reader=reader
+        ).execute(
+            _create_input(
+                task_id=task_id,
+                risk_level="high",
+                branch=f"task/{task_id.lower()}",
+                base_sha=BASE_SHA,
+                authorize=True,
+            )
+        )
+        assert result.phase_assignments["dev.code"].agent == "agy-dev"
+        assert result.phase_assignments["reviewer.review"].agent == "codex-review"
+
+    only_review_for_dev = FakeDynamicConfigReader(
+        (
+            _agent("agy-review", "google", "gemini-4-neon"),
+            _agent("codex-review", "openai", "gpt-6-luna"),
+        )
+    )
+    uow, repo = FakeUoW(), InMemoryBacklogRepo()
+    with pytest.raises(
+        BusinessRuleError, match="missing enabled default agent for dev.code"
+    ):
+        CreateTaskUseCase(uow, repo, agent_config_reader=only_review_for_dev).execute(
+            _create_input(
+                task_id="SH-NO-DEV",
+                risk_level="high",
+                branch="task/sh-no-dev",
+                base_sha=BASE_SHA,
+                authorize=True,
+            )
+        )
+    assert uow.committed == 0
+    assert "SH-NO-DEV" not in repo.tasks
+
+    only_dev_for_reviewer = FakeDynamicConfigReader(
+        (
+            _agent("agy-dev", "google", "gemini-4-neon"),
+            _agent("codex-dev", "openai", "gpt-6-luna"),
+        )
+    )
+    with pytest.raises(BusinessRuleError, match="cross-provider reviewer"):
+        CreateTaskUseCase(uow, repo, agent_config_reader=only_dev_for_reviewer).execute(
+            _create_input(
+                task_id="SH-NO-REV",
+                risk_level="high",
+                branch="task/sh-no-rev",
+                base_sha=BASE_SHA,
+                authorize=True,
+            )
+        )
+    assert uow.committed == 0
+    assert "SH-NO-REV" not in repo.tasks

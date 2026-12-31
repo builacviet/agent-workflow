@@ -774,10 +774,28 @@ def test_snapshot_phase_assignments_never_pairs_suffix_with_conflicting_effort()
     assert standard["dev.code"].model == "gemini-4-hydrogen-low"
     assert standard["dev.code"].effort == "low"
 
+    codex_dev = AgentConfig(
+        agent_id="codex-dev",
+        runtime="codex",
+        provider="openai",
+        default_model="gpt-6-luna",
+        default_effort="high",
+        allowed_models=("gpt-6-luna",),
+        enabled=True,
+    )
+    agy_review_only_suffix = AgentConfig(
+        agent_id="agy-review",
+        runtime="agy",
+        provider="google",
+        default_model="gemini-4-hydrogen-low",
+        default_effort="medium",
+        allowed_models=("gemini-4-hydrogen-low",),
+        enabled=True,
+    )
     strict_agy_reviewer = snapshot_phase_assignments(
         risk_level="high",
         allowed_write_paths=("src/example.py",),
-        agents=(codex_review, agy_only_suffix),
+        agents=(codex_dev, agy_review_only_suffix),
         routing_matrix=(
             RoutingMatrixConfig(
                 "dev",
@@ -1473,3 +1491,209 @@ def test_runtime_model_reader_rejects_persisted_invalid_slug(field):
         session.commit()
         with pytest.raises(CorruptedPersistenceDataError):
             PostgresDynamicConfigReader(session).list_runtime_models()
+
+
+def test_snapshot_phase_assignments_excludes_cross_role_agent_suffixes() -> None:
+    agy_dev = AgentConfig(
+        agent_id="agy-dev",
+        runtime="agy",
+        provider="google",
+        default_model="gemini-4-neon",
+        default_effort="medium",
+        allowed_models=("gemini-4-neon",),
+        enabled=True,
+    )
+    agy_review = AgentConfig(
+        agent_id="agy-review",
+        runtime="agy",
+        provider="google",
+        default_model="gemini-4-neon",
+        default_effort="medium",
+        allowed_models=("gemini-4-neon",),
+        enabled=True,
+    )
+    agy_reviewer = AgentConfig(
+        agent_id="agy-reviewer",
+        runtime="agy",
+        provider="google",
+        default_model="gemini-4-neon",
+        default_effort="medium",
+        allowed_models=("gemini-4-neon",),
+        enabled=True,
+    )
+    codex_dev = AgentConfig(
+        agent_id="codex-dev",
+        runtime="codex",
+        provider="openai",
+        default_model="gpt-6-luna",
+        default_effort="medium",
+        allowed_models=("gpt-6-luna",),
+        enabled=True,
+    )
+    codex_coder = AgentConfig(
+        agent_id="codex-coder",
+        runtime="codex",
+        provider="openai",
+        default_model="gpt-6-luna",
+        default_effort="medium",
+        allowed_models=("gpt-6-luna",),
+        enabled=True,
+    )
+    codex_review = AgentConfig(
+        agent_id="codex-review",
+        runtime="codex",
+        provider="openai",
+        default_model="gpt-6-luna",
+        default_effort="medium",
+        allowed_models=("gpt-6-luna",),
+        enabled=True,
+    )
+    matrix = (
+        RoutingMatrixConfig(
+            "dev",
+            "code",
+            "backend-py",
+            "standard",
+            "gemini-4-neon",
+            "medium",
+            10,
+            "gemini",
+        ),
+        RoutingMatrixConfig(
+            "reviewer",
+            "review",
+            "backend-py",
+            "standard",
+            "gpt-6-luna",
+            "medium",
+            10,
+            "openai",
+        ),
+    )
+    for idx in range(20):
+        assignments = snapshot_phase_assignments(
+            risk_level="medium",
+            allowed_write_paths=("src/example.py",),
+            agents=(
+                agy_review,
+                agy_reviewer,
+                agy_dev,
+                codex_dev,
+                codex_coder,
+                codex_review,
+            ),
+            routing_matrix=matrix,
+            rotation_key=f"SH-CFG-{idx}",
+        )
+        assert assignments["dev.code"].agent == "agy-dev"
+        assert assignments["reviewer.review"].agent == "codex-review"
+
+    neutral_agy = AgentConfig(
+        agent_id="agy-general",
+        runtime="agy",
+        provider="google",
+        default_model="gemini-4-neon",
+        default_effort="medium",
+        allowed_models=("gemini-4-neon",),
+        enabled=True,
+    )
+    neutral_codex = AgentConfig(
+        agent_id="codex-general",
+        runtime="codex",
+        provider="openai",
+        default_model="gpt-6-luna",
+        default_effort="medium",
+        allowed_models=("gpt-6-luna",),
+        enabled=True,
+    )
+    neutral_assignments = snapshot_phase_assignments(
+        risk_level="medium",
+        allowed_write_paths=("src/example.py",),
+        agents=(neutral_agy, neutral_codex),
+        routing_matrix=matrix,
+        rotation_key="SH-CFG-NEUTRAL",
+    )
+    assert neutral_assignments["dev.code"].agent == "agy-general"
+    assert neutral_assignments["reviewer.review"].agent == "codex-general"
+
+
+def test_snapshot_phase_assignments_fails_closed_when_no_role_compatible_agent() -> (
+    None
+):
+    matrix = (
+        RoutingMatrixConfig(
+            "dev",
+            "code",
+            "backend-py",
+            "standard",
+            "gemini-4-neon",
+            "medium",
+            10,
+            "gemini",
+        ),
+        RoutingMatrixConfig(
+            "reviewer",
+            "review",
+            "backend-py",
+            "standard",
+            "gpt-6-luna",
+            "medium",
+            10,
+            "openai",
+        ),
+    )
+    agy_review_only = AgentConfig(
+        agent_id="agy-review",
+        runtime="agy",
+        provider="google",
+        default_model="gemini-4-neon",
+        default_effort="medium",
+        allowed_models=("gemini-4-neon",),
+        enabled=True,
+    )
+    codex_review = AgentConfig(
+        agent_id="codex-review",
+        runtime="codex",
+        provider="openai",
+        default_model="gpt-6-luna",
+        default_effort="medium",
+        allowed_models=("gpt-6-luna",),
+        enabled=True,
+    )
+    with pytest.raises(
+        BusinessRuleError, match="missing enabled default agent for dev.code"
+    ):
+        snapshot_phase_assignments(
+            risk_level="medium",
+            allowed_write_paths=("src/example.py",),
+            agents=(agy_review_only, codex_review),
+            routing_matrix=matrix,
+        )
+
+    agy_dev = AgentConfig(
+        agent_id="agy-dev",
+        runtime="agy",
+        provider="google",
+        default_model="gemini-4-neon",
+        default_effort="medium",
+        allowed_models=("gemini-4-neon",),
+        enabled=True,
+    )
+    codex_coder_only = AgentConfig(
+        agent_id="codex-coder",
+        runtime="codex",
+        provider="openai",
+        default_model="gpt-6-luna",
+        default_effort="medium",
+        allowed_models=("gpt-6-luna",),
+        enabled=True,
+    )
+    with pytest.raises(
+        BusinessRuleError, match="no enabled routing candidate for reviewer.review"
+    ):
+        snapshot_phase_assignments(
+            risk_level="medium",
+            allowed_write_paths=("src/example.py",),
+            agents=(agy_dev, codex_coder_only),
+            routing_matrix=matrix,
+        )
