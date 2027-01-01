@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
@@ -137,12 +137,43 @@ class ReviewBundleTask:
         }
 
 
+AUTHORIZATION_EVIDENCE_SOURCE = "task_db"
+
+
+@dataclass(frozen=True)
+class AuthorizationEvidence:
+    """Read-only protected-path authorization sourced strictly from the Task DB record.
+
+    Fail-closed default: no approval, no approved paths, every touched protected
+    path is unapproved. Never derived from handoff text, PR comments, or diffs.
+    """
+
+    allow_protected_paths: bool = False
+    approved_protected_paths: tuple[str, ...] = ()
+    authorized_at: float | None = None
+    unapproved_protected_paths_touched: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "source": AUTHORIZATION_EVIDENCE_SOURCE,
+            "allow_protected_paths": self.allow_protected_paths,
+            "approved_protected_paths": list(self.approved_protected_paths),
+            "authorized_at": self.authorized_at,
+            "unapproved_protected_paths_touched": list(
+                self.unapproved_protected_paths_touched
+            ),
+        }
+
+
 @dataclass(frozen=True)
 class ReviewBundle:
     task: ReviewBundleTask
     deterministic_checks: DeterministicChecks
     ci_digest: CiDigest | None
     diff: ReviewBundleDiff
+    authorization_evidence: AuthorizationEvidence = field(
+        default_factory=AuthorizationEvidence
+    )
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -150,6 +181,7 @@ class ReviewBundle:
             "deterministic_checks": self.deterministic_checks.to_dict(),
             "ci_digest": None if self.ci_digest is None else self.ci_digest.to_dict(),
             "diff": self.diff.to_dict(),
+            "authorization_evidence": self.authorization_evidence.to_dict(),
         }
 
     def to_json(self) -> str:
