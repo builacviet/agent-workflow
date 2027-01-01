@@ -5,6 +5,7 @@ Dependencies: Starlette, Pydantic schemas, Basic Auth middleware, SSE streamers,
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Mapping
@@ -141,7 +142,9 @@ class IWebApiBackend(Protocol):
         self, *, since_event_id: int = 0, limit: int = 50
     ) -> tuple[Any, ...]: ...
 
-    def read_task_logs(self, task_id: str, *, limit: int = 100) -> list[Any]: ...
+    def read_task_logs(
+        self, task_id: str, *, limit: int = 100, since_ns: int | None = None
+    ) -> list[Any]: ...
 
 
 def _json_error(status_code: int, detail: str) -> JSONResponse:
@@ -250,24 +253,10 @@ def create_web_api_app(
     async def get_task(request: Request) -> Response:
         task_id = request.path_params["task_id"]
         try:
-            detail = backend.get_task_detail(task_id)
+            detail = await asyncio.to_thread(backend.get_task_detail, task_id)
             if detail is None:
                 return _json_error(404, "unknown task")
-            task_events: tuple[Any, ...] = ()
-            if str(getattr(detail, "status", "") or "").strip().upper() in {
-                "BLOCKED",
-                "PRE_PUBLISH_BLOCKED",
-                "ESCALATED",
-            }:
-                try:
-                    task_events = backend.list_task_events(since_event_id=0, limit=500)
-                except (
-                    CorruptedPersistenceDataError,
-                    PersistenceUnavailableError,
-                    OSError,
-                    ValueError,
-                ):
-                    task_events = ()
+            task_events = getattr(detail, "task_events", ())
             return JSONResponse(
                 {"task": serialize_task_detail(detail, task_events=task_events)}
             )
@@ -277,11 +266,13 @@ def create_web_api_app(
     async def get_task_phases(request: Request) -> Response:
         task_id = request.path_params["task_id"]
         try:
-            detail = backend.get_task_detail(task_id)
+            detail = await asyncio.to_thread(backend.get_task_detail, task_id)
             if detail is None:
                 return _json_error(404, "unknown task")
             try:
-                log_entries = backend.read_task_logs(task_id, limit=500)
+                log_entries = await asyncio.to_thread(
+                    backend.read_task_logs, task_id, limit=500
+                )
             except (
                 CorruptedPersistenceDataError,
                 PersistenceUnavailableError,
@@ -570,12 +561,15 @@ def create_web_api_app(
         task_id = request.path_params["task_id"]
         try:
             # Validate task_id eagerly before opening stream
-            backend.read_task_logs(task_id, limit=1)
+            await asyncio.to_thread(backend.read_task_logs, task_id, limit=1)
         except Exception as exc:
             return _handle_exception(exc)
         return StreamingResponse(
             stream_task_logs(
                 lambda tid, limit: backend.read_task_logs(tid, limit=limit),
+                read_logs_since=lambda tid, limit, cursor: backend.read_task_logs(
+                    tid, limit=limit, since_ns=cursor
+                ),
                 task_id=task_id,
                 poll_interval=poll_interval,
                 max_iterations=max_sse_iterations,

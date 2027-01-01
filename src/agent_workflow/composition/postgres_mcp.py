@@ -3,8 +3,10 @@ Responsibility: Assemble scoped PostgreSQL dependencies for MCP workflow tools.
 Dependencies: Application use cases and PostgreSQL adapters.
 """
 
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from time import time
 from uuid import uuid4
 
@@ -46,6 +48,10 @@ from agent_workflow.infrastructure.database.readers.review_queue_reader import (
 from agent_workflow.infrastructure.database.readers.task_backlog_reader import (
     PostgresTaskBacklogReader,
 )
+from agent_workflow.infrastructure.database.readers.task_snapshot_reader import (
+    TaskSnapshotReader,
+    TaskSnapshotReviewReader,
+)
 from agent_workflow.infrastructure.database.repositories.review_lease_repository import (
     PostgresReviewLeaseRepository,
 )
@@ -57,6 +63,7 @@ from agent_workflow.infrastructure.database.repositories.task_backlog_repository
 )
 from agent_workflow.infrastructure.database.session_factory import PostgresFactory
 from agent_workflow.infrastructure.database.unit_of_work import SqlAlchemyUnitOfWork
+from agent_workflow.infrastructure.logging.task_log_reader import TaskLogReader
 
 
 @contextmanager
@@ -205,4 +212,33 @@ def postgres_mcp_task_resume(
             SqlAlchemyUnitOfWork(session),
             PostgresTaskBacklogRepository(session),
             clock=time,
+        )
+
+
+@contextmanager
+def postgres_mcp_task_snapshot(
+    app_config: AppConfig,
+) -> Iterator[tuple[TaskSnapshotReader, GetTaskUseCase, TaskLogReader]]:
+    """Scope all persisted task reads to one invocation."""
+    with (
+        PostgresFactory.open(app_config) as factory,
+        factory.get_scoped_session() as session,
+    ):
+        yield (
+            TaskSnapshotReader(
+                session,
+                GetReviewResultUseCase(
+                    GetReviewContextUseCase(TaskSnapshotReviewReader(session))
+                ),
+            ),
+            GetTaskUseCase(PostgresTaskBacklogReader(session)),
+            TaskLogReader(
+                loki_url=os.environ.get("LOKI_URL"),
+                controller_log_path=Path(
+                    os.environ.get(
+                        "CONTROLLER_LOG_PATH",
+                        "/var/log/agent-workflow/logs/controller.jsonl",
+                    )
+                ),
+            ),
         )

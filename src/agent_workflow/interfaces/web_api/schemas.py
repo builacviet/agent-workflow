@@ -408,6 +408,8 @@ def serialize_task_detail(
     task_events: Sequence[Any] = (),
 ) -> dict[str, Any]:
     data = asdict(detail)
+    if not task_events:
+        task_events = getattr(detail, "task_events", ())
     data["acceptance_criteria"] = list(detail.acceptance_criteria)
     data["depends_on"] = list(detail.depends_on)
     data["context_paths"] = list(detail.context_paths)

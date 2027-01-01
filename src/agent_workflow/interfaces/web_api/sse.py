@@ -5,6 +5,7 @@ Dependencies: AnyIO, observability redaction, and Web API backend protocol.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from typing import Any
@@ -111,25 +112,41 @@ async def stream_task_logs(
     poll_interval: float = 1.0,
     max_iterations: int | None = None,
     limit: int = 100,
+    read_logs_since: Callable[[str, int, int], Any] | None = None,
 ) -> AsyncIterator[str]:
     """Yield SSE frames for compact redacted log lines scoped to task_id."""
-    emitted_count = 0
+    cursor: int | None = None
+    seen: set[str] = set()
     iteration = 0
     while max_iterations is None or iteration < max_iterations:
         iteration += 1
-        entries = await anyio.to_thread.run_sync(read_logs, task_id, limit)
-        if len(entries) > emitted_count:
-            for entry in entries[emitted_count:]:
-                line = format_log_line(entry)
-                yield format_sse_event(
-                    event="log",
-                    data={
-                        "task_id": task_id,
-                        "line": line,
-                    },
-                )
-            emitted_count = len(entries)
+        if cursor is not None and read_logs_since is not None:
+            entries = await asyncio.to_thread(read_logs_since, task_id, limit, cursor)
         else:
+            entries = await asyncio.to_thread(read_logs, task_id, limit)
+        emitted = False
+        batch_seen: set[str] = set()
+        for entry in entries:
+            line = format_log_line(entry)
+            stamp = getattr(entry, "timestamp_ns", None)
+            if stamp is not None:
+                if cursor is not None and stamp <= cursor:
+                    continue
+            elif line in seen:
+                continue
+            batch_seen.add(line)
+            emitted = True
+            yield format_sse_event(event="log", data={"task_id": task_id, "line": line})
+        stamps = [
+            entry.timestamp_ns
+            for entry in entries
+            if getattr(entry, "timestamp_ns", None) is not None
+        ]
+        if stamps:
+            cursor = max(stamps + ([cursor] if cursor is not None else []))
+        if batch_seen:
+            seen = batch_seen
+        if not emitted:
             yield ": keepalive\n\n"
         if max_iterations is not None and iteration >= max_iterations:
             break

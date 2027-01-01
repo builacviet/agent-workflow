@@ -3,6 +3,7 @@ Responsibility: Authorize MCP tool calls, invoke scoped dependencies and map wir
 Dependencies: MCP SDK, Application use cases and ports, and MCP security.
 """
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
@@ -58,7 +59,6 @@ from agent_workflow.application.techlead.use_cases.verify_github_identity import
 from agent_workflow.application.techlead.use_cases.verify_notion_identity import (
     VerifyNotionIdentityUseCase,
 )
-from agent_workflow.contracts.error_codes import classify_error_detail
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.protected_paths import is_protected_path
 from agent_workflow.domain.states import WorkflowStatus
@@ -248,6 +248,7 @@ def register_tools(
     task_resume_provider=None,
     enable_legacy_notion_tools: bool = False,
     enable_legacy_manual_tools: bool = False,
+    task_snapshot_provider=None,
 ):
     """Resolve fresh dependencies only for authorized tool calls."""
 
@@ -562,50 +563,69 @@ def register_tools(
             return _task_details_response(GetTaskUseCase(reader).execute(task_id))
 
     @tool()
-    def get_task_snapshot(
+    async def get_task_snapshot(
         task_id: str,
         ctx: Context,
         include_review: bool = True,
         include_diagnostics: bool = True,
-        log_tail: int = 50,
+        log_tail: StrictInt = 50,
         include_pr: bool = False,
     ) -> dict:
         """Authenticated read only: return one bounded task snapshot."""
         authorize_context(ctx)
         if type(log_tail) is not int or not 0 <= log_tail <= 200:
             raise ValueError("log_tail must be an integer from 0 through 200")
-        if task_backlog_reads_provider is None:
-            raise RuntimeError("task backlog reads provider is not configured")
-        with task_backlog_reads_provider() as list_uc:
-            reader = getattr(list_uc, "_reader", None)
-            if reader is None:
-                raise RuntimeError("task backlog reader is not configured")
-            task = GetTaskUseCase(reader).execute(task_id)
-        snapshot = {
-            "task": _task_details_response(task),
-            "latest_dispatch": None,
-            "task_events": [],
-            "log_tail": [],
-        }
-        if include_diagnostics:
-            snapshot["error_info"] = (
-                asdict(classify_error_detail(""))
-                if task.status
-                in {
-                    WorkflowStatus.BLOCKED,
-                    WorkflowStatus.PRE_PUBLISH_BLOCKED,
-                    WorkflowStatus.ESCALATED,
+        if task_snapshot_provider is None:
+            raise RuntimeError("task snapshot provider is not configured")
+
+        def read_snapshot() -> dict:
+            with task_snapshot_provider() as (reader, task_uc, logs):
+                detail = reader.read(task_id, include_review=include_review)
+                if detail is None:
+                    raise BusinessRuleError("unknown task")
+                task = task_uc.execute(task_id)
+                data = asdict(detail)
+                entries, source = logs.read_with_source(
+                    task_id,
+                    limit=log_tail if include_diagnostics else 0,
+                    created_at=detail.created_at,
+                    updated_at=detail.updated_at,
+                    status=detail.status,
+                )
+                snapshot = {
+                    "task": _task_details_response(task),
+                    "latest_dispatch": data["latest_dispatch"],
+                    "recent_dispatches": data["recent_dispatches"],
+                    "ci_summary": data["ci_summary"],
+                    "task_events": data["task_events"],
+                    "error_info": data["error_info"] if include_diagnostics else None,
+                    "log_tail": [asdict(entry) for entry in entries],
+                    "log_source": source,
                 }
-                else None
-            )
-        else:
-            snapshot["error_info"] = None
-        if include_review:
-            snapshot["review_result"] = None
-            snapshot["escalation_reason"] = None
-            snapshot["findings"] = []
+                if include_review:
+                    review = data["review"]
+                    snapshot.update(
+                        review=review,
+                        review_result=review,
+                        escalation_reason=review["escalation_reason"]
+                        if review
+                        else None,
+                        findings=review["findings"] if review else [],
+                        prior_resolutions=review["prior_resolutions"] if review else [],
+                    )
+                return snapshot
+
+        snapshot = await asyncio.to_thread(read_snapshot)
         if include_pr:
-            snapshot["pr_number"] = None
+            ci = snapshot["ci_summary"]
+            pr_number = ci["pr_number"] if ci else None
+            snapshot["pr_number"] = pr_number
+            snapshot["pr"] = None
+            if pr_number is not None:
+                repository = snapshot["task"]["repository"]
+                snapshot["pr"] = asdict(
+                    await techlead_github_provider(repository)[1].execute(pr_number)
+                )
         return snapshot
 
     @tool()

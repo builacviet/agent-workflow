@@ -119,3 +119,8 @@ def techlead_notion_provider() -> tuple[
         GetNotionTaskUseCase(notion=notion),
         CommentNotionTaskUseCase(notion=notion),
     )
+
+
+def task_snapshot_provider():
+    """Assemble read-only task, review and log readers for one invocation."""
+    return postgres_mcp.postgres_mcp_task_snapshot(_workflow_config())
