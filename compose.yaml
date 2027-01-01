@@ -29,6 +29,7 @@ services:
     environment:
       WFC_MCP_HOST: 0.0.0.0
       WFC_PUBLIC_HOST: ${NGROK_DOMAIN:-caddy-reopen-scotch.ngrok-free.dev}
+      LOKI_URL: ${LOKI_URL:-http://loki:3100}
     ports:
       - "127.0.0.1:18001:8000"
     volumes:
