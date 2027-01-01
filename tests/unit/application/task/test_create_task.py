@@ -391,7 +391,7 @@ def test_strict_tier_rejects_explicit_same_provider_reviewer():
         )
 
 
-def test_strict_tier_rejects_when_no_cross_provider_reviewer_is_available():
+def test_strict_tier_rejects_when_no_cross_bucket_reviewer_is_available():
     reader = FakeDynamicConfigReader(
         (
             _agent("agy-dev", "google", "gemini-4-neon"),
@@ -399,7 +399,7 @@ def test_strict_tier_rejects_when_no_cross_provider_reviewer_is_available():
         )
     )
 
-    with pytest.raises(BusinessRuleError, match="cross-provider reviewer"):
+    with pytest.raises(BusinessRuleError, match="cross-bucket"):
         CreateTaskUseCase(
             FakeUoW(), InMemoryBacklogRepo(), agent_config_reader=reader
         ).execute(
@@ -600,7 +600,7 @@ def test_strict_tier_resolves_none_providers_from_db_before_cross_provider_check
     assert result.phase_assignments["dev.code"].provider == "google"
     assert result.phase_assignments["reviewer.review"].provider == "openai"
 
-    with pytest.raises(BusinessRuleError, match="cross-provider reviewer"):
+    with pytest.raises(BusinessRuleError, match="cross-bucket"):
         CreateTaskUseCase(
             FakeUoW(),
             InMemoryBacklogRepo(),
@@ -711,8 +711,11 @@ def test_authorize_never_selects_cross_role_agents_when_sharing_model():
                 authorize=True,
             )
         )
-        assert result.phase_assignments["dev.code"].agent == "agy-dev"
-        assert result.phase_assignments["reviewer.review"].agent == "codex-review"
+        coder = result.phase_assignments["dev.code"]
+        reviewer = result.phase_assignments["reviewer.review"]
+        assert coder.agent in {"agy-dev", "codex-dev", "codex-coder"}
+        assert reviewer.agent in {"agy-review", "agy-reviewer", "codex-review"}
+        assert coder.provider != reviewer.provider
 
     only_review_for_dev = FakeDynamicConfigReader(
         (
@@ -742,7 +745,9 @@ def test_authorize_never_selects_cross_role_agents_when_sharing_model():
             _agent("codex-dev", "openai", "gpt-6-luna"),
         )
     )
-    with pytest.raises(BusinessRuleError, match="cross-provider reviewer"):
+    with pytest.raises(
+        BusinessRuleError, match="no enabled routing candidate for reviewer.review"
+    ):
         CreateTaskUseCase(uow, repo, agent_config_reader=only_dev_for_reviewer).execute(
             _create_input(
                 task_id="SH-NO-REV",

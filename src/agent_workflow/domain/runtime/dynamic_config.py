@@ -91,7 +91,7 @@ def snapshot_phase_assignments(
     worker_profile: str = "backend-py",
     rotation_key: str | None = None,
 ) -> dict[str, PhaseAssignment]:
-    """Choose enabled coder/reviewer agents and snapshot their effective runtime settings."""
+    """Snapshot a cross-bucket pair, rotating viable active routes by task key."""
     tier = routing_tier(risk_level, allowed_write_paths)
     matrix = tuple(
         sorted(
@@ -109,27 +109,20 @@ def snapshot_phase_assignments(
         )
     enabled = tuple(agent for agent in agents if agent.enabled)
 
-    def choose(
-        role: str,
-        phase: str,
-        *,
-        prefer_distinct_quota: str | None = None,
-        exclude_provider: str | None = None,
-    ):
-        entries = tuple(
-            item for item in matrix if (item.role, item.phase) == (role, phase)
-        )
+    def candidates_for(
+        role: str, phase: str
+    ) -> list[tuple[RoutingMatrixConfig, AgentConfig, str]]:
         candidates = []
-        for item in entries:
+        for item in matrix:
+            if (item.role, item.phase) != (role, phase):
+                continue
             for agent in enabled:
                 if not _agent_matches_role(agent.agent_id, role):
                     continue
                 model = _model_match(
                     effective_agent_models(agent, runtime_models), item.preferred_model
                 )
-                if model is None or (
-                    exclude_provider and agent.provider == exclude_provider
-                ):
+                if model is None:
                     continue
                 catalog_entry = next(
                     (
@@ -151,63 +144,75 @@ def snapshot_phase_assignments(
                     )
                 ):
                     continue
-                candidates.append(
-                    (
-                        0
-                        if prefer_distinct_quota is None
-                        or item.quota_bucket != prefer_distinct_quota
-                        else 1,
-                        item.priority,
-                        agent.agent_id,
-                        item,
-                        agent,
-                        model,
-                    )
-                )
+                candidates.append((item, agent, model))
         if not candidates:
-            if role == "reviewer" and tier == "strict" and exclude_provider:
-                raise BusinessRuleError(
-                    "strict tier requires a cross-provider reviewer"
-                )
             if role == "dev" and phase == "code":
                 raise BusinessRuleError("missing enabled default agent for dev.code")
             raise BusinessRuleError(
                 f"no enabled routing candidate for {role}.{phase} profile={worker_profile!r} tier={tier!r}"
             )
-        candidates.sort(key=lambda value: value[:3])
-        if rotation_key:
-            best_quota_rank = candidates[0][0]
-            best_priority = candidates[0][1]
-            tier_pool = [
+        return candidates
+
+    def choose(
+        candidates: list[tuple[RoutingMatrixConfig, AgentConfig, str]],
+        role: str,
+        phase: str,
+    ) -> tuple[RoutingMatrixConfig, AgentConfig, str]:
+        candidates = sorted(
+            candidates,
+            key=lambda value: (
+                value[0].priority,
+                value[1].agent_id,
+                value[2],
+                value[0].quota_bucket,
+                value[0].preferred_effort or "",
+            ),
+        )
+        # All active priorities share rotation; fallback retains priority ordering.
+        pool = [candidate for candidate in candidates if candidate[0].priority < 50]
+        if not pool:
+            pool = [
                 candidate
                 for candidate in candidates
-                if candidate[0] == best_quota_rank and candidate[1] == best_priority
+                if candidate[0].priority == candidates[0][0].priority
             ]
+        if rotation_key:
             digest = hashlib.sha256(
                 f"{rotation_key}:{role}:{phase}:{tier}".encode("utf-8")
             ).digest()
-            selected = tier_pool[int.from_bytes(digest[:8], "big") % len(tier_pool)]
-        else:
-            selected = candidates[0]
-        _, _, _, item, agent, model = selected
-        return agent, model, item
+            return pool[int.from_bytes(digest[:8], "big") % len(pool)]
+        return pool[0]
 
-    coder, coder_model, coder_route = choose("dev", "code")
-    desired_coder_effort = coder_route.preferred_effort
+    coder_candidates = candidates_for("dev", "code")
+    reviewer_candidates = candidates_for("reviewer", "review")
+    # Filter before choosing a priority band so an unpairable active coder cannot
+    # hide a viable fallback coder. Bucket separation is mandatory in every tier.
+    paired_coders = [
+        candidate
+        for candidate in coder_candidates
+        if any(
+            reviewer[0].quota_bucket != candidate[0].quota_bucket
+            for reviewer in reviewer_candidates
+        )
+    ]
+    if not paired_coders:
+        raise BusinessRuleError("no valid cross-bucket dev/reviewer routing pair")
+    coder_route, coder, coder_model = choose(paired_coders, "dev", "code")
+    reviewer_route, reviewer, reviewer_model = choose(
+        [
+            candidate
+            for candidate in reviewer_candidates
+            if candidate[0].quota_bucket != coder_route.quota_bucket
+        ],
+        "reviewer",
+        "review",
+    )
     coder_assignment = PhaseAssignment(
         agent=coder.agent_id,
         provider=coder.provider,
         model=coder_model,
-        effort=_resolve_compatible_effort(coder_model, desired_coder_effort),
+        effort=_resolve_compatible_effort(coder_model, coder_route.preferred_effort),
     )
-    reviewer, reviewer_model, reviewer_route = choose(
-        "reviewer",
-        "review",
-        prefer_distinct_quota=coder_route.quota_bucket,
-        exclude_provider=coder.provider if tier == "strict" else None,
-    )
-    if tier == "strict" and reviewer.provider == coder.provider:
-        raise BusinessRuleError("strict tier requires a cross-provider reviewer")
 
     return {
         "dev.code": coder_assignment,

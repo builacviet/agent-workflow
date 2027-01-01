@@ -982,7 +982,7 @@ def test_routing_matrix_prefers_distinct_quota_bucket_and_rotates_deterministica
     assert chosen_standard["reviewer.review"].agent == "agy-claude"
     assert chosen_standard["reviewer.review"].provider == "google"
 
-    # Strict tier enforces distinct provider even when quota_bucket differs.
+    # Strict tier also permits the same provider with distinct quota buckets.
     strict_matrix = (
         RoutingMatrixConfig(
             "dev",
@@ -1005,13 +1005,16 @@ def test_routing_matrix_prefers_distinct_quota_bucket_and_rotates_deterministica
             "claude",
         ),
     )
-    with pytest.raises(BusinessRuleError, match="cross-provider reviewer"):
-        snapshot_phase_assignments(
-            risk_level="high",
-            allowed_write_paths=("src/example.py",),
-            agents=(agy_gemini, agy_claude),
-            routing_matrix=strict_matrix,
-        )
+    chosen_strict = snapshot_phase_assignments(
+        risk_level="high",
+        allowed_write_paths=("src/example.py",),
+        agents=(agy_gemini, agy_claude),
+        routing_matrix=strict_matrix,
+    )
+    assert chosen_strict["dev.code"].agent == "agy-gemini"
+    assert chosen_strict["reviewer.review"].agent == "agy-claude"
+    assert chosen_strict["dev.code"].provider == "google"
+    assert chosen_strict["reviewer.review"].provider == "google"
 
     # Deterministic rotation distributes selections across eligible candidates.
     selected_agents = {
@@ -1697,3 +1700,152 @@ def test_snapshot_phase_assignments_fails_closed_when_no_role_compatible_agent()
             agents=(agy_dev, codex_coder_only),
             routing_matrix=matrix,
         )
+
+
+@pytest.fixture
+def quota_routing_pool():
+    agents = tuple(
+        AgentConfig(
+            f"{bucket}-{suffix}",
+            "codex" if bucket == "openai" else "agy",
+            "openai" if bucket == "openai" else "google",
+            f"{bucket}-model",
+            "medium",
+            (f"{bucket}-model",),
+            True,
+        )
+        for bucket in ("openai", "gemini", "claude")
+        for suffix in ("dev", "review")
+    )
+    matrix = tuple(
+        RoutingMatrixConfig(
+            role,
+            phase,
+            "backend-py",
+            tier,
+            f"{bucket}-model",
+            "medium",
+            priority,
+            bucket,
+        )
+        for tier in ("fast", "standard", "strict")
+        for role, phase in (("dev", "code"), ("reviewer", "review"))
+        for bucket, priority in (("openai", 10), ("gemini", 49), ("claude", 50))
+    )
+    return agents, matrix
+
+
+@pytest.mark.parametrize("risk_level", ["low", "medium", "high"])
+def test_routing_rejects_same_bucket_even_with_different_providers(
+    quota_routing_pool, risk_level
+):
+    agents, matrix = quota_routing_pool
+    agents = tuple(
+        agent for agent in agents if agent.agent_id in ("openai-dev", "gemini-review")
+    )
+    matrix = tuple(replace(route, quota_bucket="shared") for route in matrix)
+    with pytest.raises(BusinessRuleError, match="cross-bucket"):
+        snapshot_phase_assignments(
+            risk_level=risk_level,
+            allowed_write_paths=(),
+            agents=agents,
+            routing_matrix=matrix,
+            rotation_key="SAME-BUCKET",
+        )
+
+
+@pytest.mark.parametrize("dev_bucket", ["claude", "gemini"])
+def test_strict_routing_allows_agy_cross_bucket_in_both_directions(
+    quota_routing_pool, dev_bucket
+):
+    agents, matrix = quota_routing_pool
+    reviewer_bucket = "gemini" if dev_bucket == "claude" else "claude"
+    agents = tuple(
+        agent
+        for agent in agents
+        if agent.agent_id in (f"{dev_bucket}-dev", f"{reviewer_bucket}-review")
+    )
+    result = snapshot_phase_assignments(
+        risk_level="high", allowed_write_paths=(), agents=agents, routing_matrix=matrix
+    )
+    assert result["dev.code"].agent == f"{dev_bucket}-dev"
+    assert result["reviewer.review"].agent == f"{reviewer_bucket}-review"
+    assert result["dev.code"].provider == result["reviewer.review"].provider == "google"
+
+
+@pytest.mark.parametrize("viable_priority", [20, 50])
+def test_routing_backtracks_to_pairable_dev_before_selecting_priority_band(
+    quota_routing_pool, viable_priority
+):
+    agents, matrix = quota_routing_pool
+    agents = tuple(
+        replace(
+            agent,
+            enabled=agent.agent_id in ("openai-dev", "gemini-dev", "openai-review"),
+        )
+        for agent in agents
+    )
+    matrix = tuple(
+        replace(route, priority=viable_priority)
+        if route.role == "dev" and route.quota_bucket == "gemini"
+        else route
+        for route in matrix
+    )
+    for idx in range(20):
+        result = snapshot_phase_assignments(
+            risk_level="low",
+            allowed_write_paths=(),
+            agents=agents,
+            routing_matrix=matrix,
+            rotation_key=f"BACKTRACK-{idx}",
+        )
+        assert result["dev.code"].agent == "gemini-dev"
+        assert result["reviewer.review"].agent == "openai-review"
+
+
+@pytest.mark.parametrize("role,phase", [("dev", "code"), ("reviewer", "review")])
+def test_routing_rotates_active_priorities_and_uses_fallback_only_when_needed(
+    quota_routing_pool, role, phase
+):
+    agents, matrix = quota_routing_pool
+    # The other role uses a separate bucket, leaving both active priorities and
+    # the priority=50 fallback eligible for the role under test.
+    matrix = tuple(
+        replace(route, quota_bucket="independent") if route.role != role else route
+        for route in matrix
+    )
+    selected = set()
+    for idx in range(60):
+        kwargs = dict(
+            risk_level="medium",
+            allowed_write_paths=(),
+            agents=agents,
+            routing_matrix=matrix,
+            rotation_key=f"ROTATE-{idx}",
+        )
+        result = snapshot_phase_assignments(**kwargs)
+        assert snapshot_phase_assignments(**kwargs) == result
+        assert (
+            snapshot_phase_assignments(
+                **{**kwargs, "agents": agents[::-1], "routing_matrix": matrix[::-1]}
+            )
+            == result
+        )
+        selected.add(result[f"{role}.{phase}"].agent)
+    suffix = "dev" if role == "dev" else "review"
+    assert selected == {f"openai-{suffix}", f"gemini-{suffix}"}
+
+    disabled_active = tuple(
+        replace(agent, enabled=False)
+        if agent.agent_id in (f"openai-{suffix}", f"gemini-{suffix}")
+        else agent
+        for agent in agents
+    )
+    fallback = snapshot_phase_assignments(
+        risk_level="medium",
+        allowed_write_paths=(),
+        agents=disabled_active,
+        routing_matrix=matrix,
+        rotation_key="FALLBACK",
+    )
+    assert fallback[f"{role}.{phase}"].agent == f"claude-{suffix}"
