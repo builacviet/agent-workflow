@@ -1,6 +1,7 @@
 """Layer: Infrastructure
 Responsibility: Build deterministic Review Evidence Bundles from local Git and persisted CI state.
-Dependencies: Application review bundle contracts, Domain SHA validation, subprocess Git and filesystem.
+Dependencies: Application review bundle contracts, Domain SHA and protected-path policy,
+subprocess Git and filesystem.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from agent_workflow.application.exceptions import (
 )
 from agent_workflow.application.review.bundle import (
     DEFAULT_MAX_DIFF_CHARS,
+    AuthorizationEvidence,
     CiDigest,
     DeterministicChecks,
     ICiDigestReader,
@@ -28,6 +30,7 @@ from agent_workflow.application.review.bundle import (
     ReviewBundleTask,
     StagedReviewBundle,
 )
+from agent_workflow.application.review.dtos import ReviewEvent
 from agent_workflow.application.review.use_cases.get_review_context import (
     GetReviewContextOutput,
 )
@@ -38,12 +41,18 @@ from agent_workflow.domain.protected_paths import (
     PROTECTED_PREFIXES as PROTECTED_PREFIXES,
 )
 from agent_workflow.domain.protected_paths import (
+    find_protected_paths,
     is_protected_path,
     normalize_repo_path,
 )
 from agent_workflow.domain.workflow_identity import validate_sha
 
 _ATTEMPT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+# Task DB event actions that record an Owner/TL authorization of the task contract.
+_AUTHORIZATION_EVENT_ACTIONS = frozenset(
+    {"TASK_AUTHORIZED", "TASK_QUEUED", "LOCAL_AUTHORIZATION"}
+)
 
 
 def _normalize_repo_path(path: str) -> str:
@@ -218,6 +227,71 @@ def _extract_task_metadata(
     return title, tuple(raw_ac), dod, allowed
 
 
+def _latest_authorization_timestamp(events: Sequence[ReviewEvent]) -> float | None:
+    timestamps = [
+        event.timestamp
+        for event in events
+        if event.action in _AUTHORIZATION_EVENT_ACTIONS
+        and type(event.timestamp) in (int, float)
+    ]
+    return float(max(timestamps)) if timestamps else None
+
+
+def _explicit_allow_flag(spec_json: str) -> bool | None:
+    """Return a persisted allow_protected_paths flag when present; reject non-bools."""
+    try:
+        data = json.loads(spec_json)
+    except (TypeError, ValueError):
+        raise CorruptedPersistenceDataError("invalid task spec_json") from None
+    if not isinstance(data, Mapping) or "allow_protected_paths" not in data:
+        return None
+    flag = data["allow_protected_paths"]
+    if type(flag) is not bool:
+        raise CorruptedPersistenceDataError(
+            "task spec_json has invalid allow_protected_paths"
+        )
+    return flag
+
+
+def compute_authorization_evidence(
+    *,
+    spec_json: str,
+    persisted_write_paths: Sequence[str],
+    events: Sequence[ReviewEvent],
+    protected_paths_touched: Sequence[str],
+) -> AuthorizationEvidence:
+    """Derive read-only protected-path authorization strictly from the Task DB record.
+
+    Task create/update/resume use cases only persist protected entries in
+    allowed_write_paths with explicit Owner approval (allow_protected_paths=True),
+    so persisted protected entries plus a recorded authorization event constitute
+    the approval. Fails closed (no approval) when the authorization event is
+    absent, the persisted flag is false, or no protected path was persisted.
+    """
+    authorized_at = _latest_authorization_timestamp(events)
+    explicit_flag = _explicit_allow_flag(spec_json)
+    approved = tuple(sorted(set(find_protected_paths(persisted_write_paths))))
+    allow = authorized_at is not None and bool(approved) and explicit_flag is not False
+    if not allow:
+        return AuthorizationEvidence(
+            allow_protected_paths=False,
+            approved_protected_paths=(),
+            authorized_at=authorized_at,
+            unapproved_protected_paths_touched=tuple(protected_paths_touched),
+        )
+    unapproved = tuple(
+        path
+        for path in protected_paths_touched
+        if not any(_matches_allowed_path(path, pattern) for pattern in approved)
+    )
+    return AuthorizationEvidence(
+        allow_protected_paths=True,
+        approved_protected_paths=approved,
+        authorized_at=authorized_at,
+        unapproved_protected_paths_touched=unapproved,
+    )
+
+
 class LocalReviewBundleBuilder:
     """Build deterministic ReviewBundle JSON from host Git checkout and stage under scratch."""
 
@@ -296,6 +370,15 @@ class LocalReviewBundleBuilder:
         if self._ci_digest_reader is not None:
             ci_digest = self._ci_digest_reader.read(task.task_id, head_sha)
 
+        # Authorization evidence uses only the persisted Task DB record, never the
+        # configured override map, handoff text, PR comments, or diff contents.
+        authorization_evidence = compute_authorization_evidence(
+            spec_json=task.spec_json,
+            persisted_write_paths=metadata_write_paths,
+            events=context.events,
+            protected_paths_touched=deterministic_checks.protected_paths_touched,
+        )
+
         bundle = ReviewBundle(
             task=ReviewBundleTask(
                 task_id=task.task_id,
@@ -321,6 +404,7 @@ class LocalReviewBundleBuilder:
                 content=bounded_diff,
                 truncated=truncated,
             ),
+            authorization_evidence=authorization_evidence,
         )
 
         # Re-check staging path safety immediately before writing.

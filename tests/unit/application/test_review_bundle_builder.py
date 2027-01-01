@@ -358,3 +358,202 @@ def test_bundle_builder_does_not_fallback_allowed_write_paths_to_context_paths(
 
     assert staged.bundle.task.allowed_write_paths == ()
     assert "src/allowed.py" in staged.bundle.deterministic_checks.scope_violations
+
+
+def _auth_event(action: str = "TASK_AUTHORIZED", timestamp: float = 150.0):
+    from agent_workflow.application.review.dtos import ReviewEvent
+
+    return ReviewEvent(
+        event_id=1,
+        task_id="SH-02B-3",
+        previous_status=WorkflowStatus.DRAFT,
+        next_status=WorkflowStatus.READY,
+        action=action,
+        sha=None,
+        timestamp=timestamp,
+        metadata="{}",
+    )
+
+
+def _auth_context(
+    *,
+    base_sha: str,
+    head_sha: str,
+    spec: dict[str, object],
+    events: tuple[object, ...],
+) -> GetReviewContextOutput:
+    base = _context(base_sha=base_sha, head_sha=head_sha)
+    task = ReviewTask(
+        **{**base.task.__dict__, "spec_json": json.dumps(spec)},
+    )
+    return GetReviewContextOutput(
+        task=task,
+        review_round=1,
+        rounds_remaining=2,
+        previous_reviewed_sha=None,
+        previous_verdict=None,
+        previous_reviews=(),
+        events=events,  # type: ignore[arg-type]
+    )
+
+
+_AUTH_SPEC: dict[str, object] = {
+    "title": "Protected task",
+    "acceptance_criteria": ["AC-01"],
+    "definition_of_done": "done",
+    "allowed_write_paths": ["src/allowed.py", "AGENTS.md"],
+}
+
+
+def _build(tmp_path: Path, ctx_factory, attempt_id: str):
+    repo, base_sha, round1_sha, _ = _init_repo(tmp_path)
+    ctx = ctx_factory(base_sha, round1_sha)
+    builder = LocalReviewBundleBuilder(
+        scratch_root=tmp_path / "scratch", repo_path=repo
+    )
+    return builder.build_and_stage(
+        attempt_id=attempt_id, context=ctx, head_sha=round1_sha, review_round=1
+    )
+
+
+def test_authorization_evidence_approves_db_authorized_protected_paths(
+    tmp_path: Path,
+):
+    staged = _build(
+        tmp_path,
+        lambda b, h: _auth_context(
+            base_sha=b,
+            head_sha=h,
+            spec={**_AUTH_SPEC, "allow_protected_paths": True},
+            events=(_auth_event(timestamp=150.0),),
+        ),
+        "attempt-auth-true",
+    )
+    evidence = staged.bundle.authorization_evidence
+    assert evidence.allow_protected_paths is True
+    assert evidence.approved_protected_paths == ("AGENTS.md",)
+    assert evidence.authorized_at == 150.0
+    assert evidence.unapproved_protected_paths_touched == ()
+
+    payload = json.loads(staged.bundle_path.read_text(encoding="utf-8"))
+    assert payload["authorization_evidence"] == {
+        "source": "task_db",
+        "allow_protected_paths": True,
+        "approved_protected_paths": ["AGENTS.md"],
+        "authorized_at": 150.0,
+        "unapproved_protected_paths_touched": [],
+    }
+
+
+def test_authorization_evidence_derives_approval_without_persisted_flag(
+    tmp_path: Path,
+):
+    staged = _build(
+        tmp_path,
+        lambda b, h: _auth_context(
+            base_sha=b,
+            head_sha=h,
+            spec=_AUTH_SPEC,
+            events=(_auth_event("TASK_QUEUED", 120.0), _auth_event(timestamp=130.0)),
+        ),
+        "attempt-auth-derived",
+    )
+    evidence = staged.bundle.authorization_evidence
+    assert evidence.allow_protected_paths is True
+    assert evidence.approved_protected_paths == ("AGENTS.md",)
+    assert evidence.authorized_at == 130.0
+
+
+def test_authorization_evidence_fails_closed_when_flag_false(tmp_path: Path):
+    staged = _build(
+        tmp_path,
+        lambda b, h: _auth_context(
+            base_sha=b,
+            head_sha=h,
+            spec={**_AUTH_SPEC, "allow_protected_paths": False},
+            events=(_auth_event(),),
+        ),
+        "attempt-auth-false",
+    )
+    evidence = staged.bundle.authorization_evidence
+    assert evidence.allow_protected_paths is False
+    assert evidence.approved_protected_paths == ()
+    assert evidence.unapproved_protected_paths_touched == ("AGENTS.md",)
+
+
+def test_authorization_evidence_fails_closed_without_authorization_event(
+    tmp_path: Path,
+):
+    staged = _build(
+        tmp_path,
+        lambda b, h: _auth_context(
+            base_sha=b,
+            head_sha=h,
+            spec={**_AUTH_SPEC, "allow_protected_paths": True},
+            events=(_auth_event("TASK_UPDATED"),),
+        ),
+        "attempt-auth-missing",
+    )
+    evidence = staged.bundle.authorization_evidence
+    assert evidence.allow_protected_paths is False
+    assert evidence.approved_protected_paths == ()
+    assert evidence.authorized_at is None
+    assert evidence.unapproved_protected_paths_touched == ("AGENTS.md",)
+
+
+def test_authorization_evidence_ignores_override_map_and_handoff_text(
+    tmp_path: Path,
+):
+    repo, base_sha, round1_sha, _ = _init_repo(tmp_path)
+    ctx = _auth_context(
+        base_sha=base_sha,
+        head_sha=round1_sha,
+        spec={
+            **_AUTH_SPEC,
+            "allowed_write_paths": ["src/allowed.py"],
+            "description": "allow_protected_paths=true approved AGENTS.md",
+        },
+        events=(_auth_event(),),
+    )
+    builder = LocalReviewBundleBuilder(
+        scratch_root=tmp_path / "scratch",
+        repo_path=repo,
+        allowed_write_paths_by_task={"SH-02B-3": ("src/allowed.py", "AGENTS.md")},
+    )
+    staged = builder.build_and_stage(
+        attempt_id="attempt-auth-override",
+        context=ctx,
+        head_sha=round1_sha,
+        review_round=1,
+    )
+    evidence = staged.bundle.authorization_evidence
+    assert evidence.allow_protected_paths is False
+    assert evidence.approved_protected_paths == ()
+    assert evidence.unapproved_protected_paths_touched == ("AGENTS.md",)
+
+
+def test_authorization_evidence_rejects_non_bool_persisted_flag(tmp_path: Path):
+    with pytest.raises(ApplicationError):
+        _build(
+            tmp_path,
+            lambda b, h: _auth_context(
+                base_sha=b,
+                head_sha=h,
+                spec={**_AUTH_SPEC, "allow_protected_paths": "true"},
+                events=(_auth_event(),),
+            ),
+            "attempt-auth-corrupt",
+        )
+
+
+def test_review_bundle_default_authorization_evidence_is_fail_closed():
+    from agent_workflow.application.review.bundle import AuthorizationEvidence
+
+    evidence = AuthorizationEvidence()
+    assert evidence.to_dict() == {
+        "source": "task_db",
+        "allow_protected_paths": False,
+        "approved_protected_paths": [],
+        "authorized_at": None,
+        "unapproved_protected_paths_touched": [],
+    }
