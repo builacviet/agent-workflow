@@ -24,6 +24,7 @@ from agent_workflow.composition.mcp_deps import (
     task_operations_provider,
     task_reopen_provider,
     task_resume_provider,
+    task_snapshot_provider,
     techlead_github_provider,
     techlead_notion_provider,
 )
@@ -175,6 +176,7 @@ def build_mcp_server() -> FastMCP:
         task_backlog_reads_provider,
         task_reopen_provider,
         task_resume_provider,
+        task_snapshot_provider=task_snapshot_provider,
         enable_legacy_notion_tools=os.environ.get("WFC_ENABLE_LEGACY_MCP_TOOLS", "")
         .strip()
         .lower()

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import threading
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -44,7 +47,7 @@ from agent_workflow.domain.runtime.dynamic_config import (
 )
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.interfaces.web_api.app import create_web_api_app
-from agent_workflow.interfaces.web_api.sse import format_log_line
+from agent_workflow.interfaces.web_api.sse import format_log_line, stream_task_logs
 from agent_workflow.observability.redaction import sanitize_log_text
 
 
@@ -1103,6 +1106,9 @@ def test_task_detail_error_info_resolution(tmp_path: Path) -> None:
                     error_code=error_code,
                 ),
                 ci_summary=None,
+                task_events=tuple(
+                    event for event in backend.events if event.task_id == task_id
+                ),
             )
 
         backend.get_task_detail = _custom_get  # type: ignore[method-assign]
@@ -1496,3 +1502,95 @@ def test_runtime_models_api_delete_rejects_bad_key(tmp_path):
         == 400
     )
     assert not backend.runtime_models
+
+
+def test_log_sse_uses_thread_and_timestamp_cursor_with_constant_batch_size():
+    async def scenario():
+        loop_thread = threading.get_ident()
+        calls = []
+
+        def initial(task_id, limit):
+            assert threading.get_ident() != loop_thread
+            return [LogEntry("t1", "INFO", "code", "start", "first", timestamp_ns=10)]
+
+        def incremental(task_id, limit, cursor):
+            assert threading.get_ident() != loop_thread
+            calls.append(cursor)
+            if cursor == 10:
+                return [
+                    LogEntry("t2", "INFO", "code", "end", "second", timestamp_ns=20)
+                ]
+            return []
+
+        frames = [
+            frame
+            async for frame in stream_task_logs(
+                initial,
+                read_logs_since=incremental,
+                task_id="TASK-1",
+                max_iterations=3,
+                poll_interval=0,
+            )
+        ]
+        assert len([frame for frame in frames if "event: log" in frame]) == 2
+        assert "second" in frames[1]
+        assert "keepalive" in frames[2]
+        assert calls == [10, 20]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "endpoint", ["/api/tasks/TASK-1/phases", "/api/tasks/TASK-1/logs/stream"]
+)
+def test_web_api_log_reads_run_off_event_loop(tmp_path, endpoint):
+    client, backend = _make_client(tmp_path)
+
+    async def scenario():
+        loop_thread = threading.get_ident()
+        called = []
+        original = backend.read_task_logs
+
+        def read(task_id, *, limit=100, since_ns=None):
+            assert threading.get_ident() != loop_thread
+            called.append(limit)
+            return original(task_id, limit=limit)
+
+        backend.read_task_logs = read
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=client.app), base_url="http://test"
+        ) as async_client:
+            response = await async_client.get(
+                endpoint, headers=_basic_auth_header("admin", "super-secret-password")
+            )
+        assert response.status_code == 200
+        assert called
+
+    asyncio.run(scenario())
+
+
+def test_web_api_task_detail_exposes_shared_snapshot_fields(tmp_path):
+    client, backend = _make_client(tmp_path)
+    detail = backend.get_task_detail("TASK-1")
+    enriched = replace(
+        detail,
+        recent_dispatches=(detail.latest_dispatch,),
+        task_events=(backend.events[0],),
+        review={
+            "verdict": "ESCALATED",
+            "escalation_reason": "owner help",
+            "findings": [{"finding_id": "f1"}],
+            "prior_resolutions": [],
+        },
+    )
+    backend.get_task_detail = lambda task_id: enriched
+    response = client.get(
+        "/api/tasks/TASK-1",
+        headers=_basic_auth_header("admin", "super-secret-password"),
+    )
+    assert response.status_code == 200
+    task = response.json()["task"]
+    assert task["review"]["findings"][0]["finding_id"] == "f1"
+    assert task["task_events"][0]["task_id"] == "TASK-1"
+    assert task["recent_dispatches"][0] == task["latest_dispatch"]
+    assert task["title"] == detail.title

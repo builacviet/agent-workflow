@@ -9,6 +9,9 @@ from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock
 
+import httpx
+import pytest
+
 from agent_workflow.app_config import (
     AppConfig,
     GitHubSettings,
@@ -16,6 +19,7 @@ from agent_workflow.app_config import (
     WorkerSettings,
     WorkerTaskSettings,
 )
+from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.infrastructure.logging.structured_logger import (
     JSONL_SCHEMA_FIELDS,
     CompactFormatter,
@@ -23,6 +27,7 @@ from agent_workflow.infrastructure.logging.structured_logger import (
     dual_sink_log_scope,
     service_log_scope,
 )
+from agent_workflow.infrastructure.logging.task_log_reader import TaskLogReader
 from agent_workflow.interfaces.cli import watch_controller
 from agent_workflow.interfaces.mcp import server as mcp_server
 from agent_workflow.interfaces.webhook import server as webhook_server
@@ -422,3 +427,154 @@ def test_dual_sink_runtime_rollover_failure_disables_file_sink_without_secret_le
         for line in terminal_lines
     )
     assert any("continued terminal logging" in line for line in terminal_lines)
+
+
+@pytest.mark.parametrize(
+    "status,end",
+    [("IN_PROGRESS", 5000), ("BLOCKED", 2300), ("ESCALATED", 2300), ("MERGED", 2300)],
+)
+def test_task_log_reader_lifecycle_window_and_incremental_cursor(
+    monkeypatch, status, end
+):
+    monkeypatch.setattr(
+        "agent_workflow.infrastructure.logging.task_log_reader.time", lambda: 5000
+    )
+    requests = []
+
+    def handler(request):
+        requests.append(dict(request.url.params))
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "result": [
+                        {
+                            "values": [
+                                [
+                                    "1500000000000",
+                                    json.dumps(
+                                        {
+                                            "task_id": "TASK-1",
+                                            "ts": "1970-01-01T00:25:00Z",
+                                            "message": SECRET_GH,
+                                        }
+                                    ),
+                                ]
+                            ]
+                        }
+                    ]
+                }
+            },
+        )
+
+    reader = TaskLogReader(
+        loki_url="http://loki", transport=httpx.MockTransport(handler)
+    )
+    entries, source = reader.read_with_source(
+        "TASK-1", created_at=1000, updated_at=2000, status=status
+    )
+    assert source == "loki"
+    assert SECRET_GH not in entries[0].message
+    assert entries[0].timestamp_ns == 1500000000000
+    assert requests[0]["start"] == str(700 * 10**9)
+    assert requests[0]["end"] == str(end * 10**9)
+    assert '|= "TASK-1" | json | task_id="TASK-1"' in requests[0]["query"]
+    reader.read_task_logs(
+        "TASK-1",
+        created_at=1000,
+        updated_at=2000,
+        status=status,
+        since_ns=1500000000000,
+    )
+    assert requests[1]["start"] == "1500000000001"
+    assert requests[1]["direction"] == "FORWARD"
+
+
+def test_task_log_reader_jsonl_fallback_cursor_and_bounds(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "agent_workflow.infrastructure.logging.task_log_reader.time", lambda: 5000
+    )
+    path = tmp_path / "controller.jsonl"
+    path.write_text(
+        "\n".join(
+            [
+                "invalid json",
+                "[]",
+                json.dumps(
+                    {
+                        "task_id": "OTHER",
+                        "ts": "1970-01-01T00:25:00Z",
+                        "message": "other",
+                    }
+                ),
+                *[
+                    json.dumps(
+                        {
+                            "task_id": "TASK-1",
+                            "ts": f"1970-01-01T00:25:0{i}Z",
+                            "message": SECRET_GH,
+                        }
+                    )
+                    for i in range(4)
+                ],
+            ]
+        )
+        + "\n"
+    )
+    reader = TaskLogReader(
+        loki_url="http://loki",
+        controller_log_path=path,
+        transport=httpx.MockTransport(lambda request: httpx.Response(503)),
+    )
+    entries, source = reader.read_with_source(
+        "TASK-1", created_at=1000, status="IN_PROGRESS", limit=2
+    )
+    assert source == "jsonl"
+    assert [entry.timestamp_ns for entry in entries] == [1502 * 10**9, 1503 * 10**9]
+    entries = reader.read_task_logs(
+        "TASK-1", created_at=1000, since_ns=1500 * 10**9, limit=2
+    )
+    assert [entry.timestamp_ns for entry in entries] == [1501 * 10**9, 1502 * 10**9]
+    assert all(SECRET_GH not in entry.message for entry in entries)
+    assert reader.read_task_logs("TASK-1", limit=0) == []
+    assert TaskLogReader().read_with_source("TASK-1") == ([], "unavailable")
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"task_id": "../bad"},
+        {"task_id": ""},
+        {"task_id": "OK", "limit": -1},
+        {"task_id": "OK", "limit": True},
+        {"task_id": "OK", "since_ns": -1},
+    ],
+)
+def test_task_log_reader_rejects_invalid_input_without_io(kwargs):
+    handler = Mock()
+    reader = TaskLogReader(
+        loki_url="http://loki", transport=httpx.MockTransport(handler)
+    )
+    with pytest.raises(BusinessRuleError):
+        reader.read_task_logs(**kwargs)
+    handler.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [],
+        None,
+        {"data": []},
+        {"data": {"result": None}},
+        {"data": {"result": [{"values": None}]}},
+    ],
+)
+def test_task_log_reader_malformed_loki_fails_to_fallback(payload):
+    reader = TaskLogReader(
+        loki_url="http://loki",
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json=payload)
+        ),
+    )
+    assert reader.read_with_source("TASK-1") == ([], "unavailable")

@@ -7,7 +7,7 @@ import json
 import os
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from mcp.server.auth.middleware.auth_context import auth_context_var
@@ -17,15 +17,27 @@ from mcp.server.fastmcp.exceptions import ToolError
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session
 
+from agent_workflow.application.exceptions import CorruptedPersistenceDataError
+from agent_workflow.application.review.dtos import PreviousReview, ReviewFinding
+from agent_workflow.application.review.use_cases.get_review_context import (
+    GetReviewContextInput,
+    GetReviewContextUseCase,
+)
+from agent_workflow.application.review.use_cases.get_review_result import (
+    GetReviewResultUseCase,
+)
 from agent_workflow.application.task.backlog_dtos import (
     CreateTaskInput,
     ListTasksInput,
+    TaskDetails,
     TaskSummary,
     UpdateTaskInput,
 )
 from agent_workflow.application.task.use_cases.create_task import CreateTaskUseCase
 from agent_workflow.application.task.use_cases.list_tasks import ListTasksUseCase
 from agent_workflow.application.task.use_cases.update_task import UpdateTaskUseCase
+from agent_workflow.application.techlead.dtos import GitHubPullRequest
+from agent_workflow.composition import postgres_mcp
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.infrastructure.database.models import (
@@ -39,6 +51,10 @@ from agent_workflow.infrastructure.database.readers.review_queue_reader import (
 from agent_workflow.infrastructure.database.readers.task_backlog_reader import (
     PostgresTaskBacklogReader,
 )
+from agent_workflow.infrastructure.database.readers.task_snapshot_reader import (
+    TaskSnapshotReader,
+    TaskSnapshotReviewReader,
+)
 from agent_workflow.infrastructure.database.repositories.review_writes import (
     PostgresReviewWrites,
 )
@@ -51,6 +67,8 @@ from agent_workflow.infrastructure.database.repositories.task_handoff import (
 from agent_workflow.infrastructure.database.repositories.task_repository import (
     SqlAlchemyTaskRepository,
 )
+from agent_workflow.infrastructure.logging.task_log_reader import TaskLogReader
+from agent_workflow.interfaces.mcp import server as mcp_server
 from agent_workflow.interfaces.mcp.server import build_mcp_server
 from agent_workflow.interfaces.mcp.tools import _validate_phase_assignment_agent_ids
 
@@ -323,8 +341,6 @@ def test_mcp_backlog_tools_require_auth_and_dispatch_in_auth0_and_bearer(monkeyp
     list_uc = Mock()
     list_uc.execute.return_value = (summary,)
 
-    from agent_workflow.composition import postgres_mcp
-
     monkeypatch.setattr(
         postgres_mcp,
         "postgres_mcp_task_backlog_writes",
@@ -493,8 +509,6 @@ def test_phase_assignments_persist_in_metadata_and_validate_strictly(monkeypatch
         monkeypatch.setenv("WFC_AUTH0_SCOPE", "wfc:workflow")
         monkeypatch.setenv("PG_RUNTIME_DSN", DSN)
 
-        from agent_workflow.composition import postgres_mcp
-
         monkeypatch.setattr(
             postgres_mcp,
             "postgres_mcp_task_backlog_writes",
@@ -619,8 +633,6 @@ def test_mcp_suggest_task_paths_and_scope_digest_gate(tmp_path, monkeypatch):
         monkeypatch.setenv("WFC_AUTH0_ALLOWED_SUB", SUBJECT)
         monkeypatch.setenv("WFC_AUTH0_SCOPE", "wfc:workflow")
         monkeypatch.setenv("PG_RUNTIME_DSN", DSN)
-
-        from agent_workflow.composition import postgres_mcp
 
         monkeypatch.setattr(
             postgres_mcp,
@@ -868,8 +880,6 @@ def test_mcp_list_tasks_compact_payload_and_update_task_direct_lookup(monkeypatc
         monkeypatch.setenv("WFC_AUTH0_SCOPE", "wfc:workflow")
         monkeypatch.setenv("PG_RUNTIME_DSN", DSN)
 
-        from agent_workflow.composition import postgres_mcp
-
         monkeypatch.setattr(
             postgres_mcp,
             "postgres_mcp_task_backlog_writes",
@@ -960,7 +970,6 @@ def test_mcp_create_and_update_task_skip_pre_uow_agent_query(monkeypatch):
     from datetime import UTC, datetime
 
     from agent_workflow.application.task.backlog_dtos import TaskSummary
-    from agent_workflow.composition import postgres_mcp
     from agent_workflow.domain.states import WorkflowStatus
 
     summary = TaskSummary(
@@ -1052,3 +1061,345 @@ def test_mcp_create_and_update_task_skip_pre_uow_agent_query(monkeypatch):
         )
     finally:
         auth_context_var.reset(ctx_reset)
+
+
+def _snapshot_session(status, dispatch_status=None):
+    row = SimpleNamespace(
+        task_id="SNAP-1",
+        metadata_text=json.dumps({"title": "Snapshot", "description": "Contract"}),
+        repository=REPO,
+        branch="task/snapshot",
+        base_sha=BASE_SHA,
+        current_head_sha=BASE_SHA,
+        requested_effort="medium",
+        require_verified_effort=False,
+        max_review_rounds=2,
+        completed_review_rounds=1,
+        status=status,
+        priority=100,
+        parent_task_id=None,
+        created_at=1000.0,
+        updated_at=1100.0,
+    )
+    dispatch = SimpleNamespace(
+        dispatch_id="d1",
+        role="dev",
+        phase="code",
+        status=dispatch_status
+        or ("PRE_PUBLISH_BLOCKED" if status == "BLOCKED" else "DONE"),
+        round_number=1,
+        input_sha=BASE_SHA,
+        result_sha=None,
+        deadline=1200.0,
+        detail="token=ghp_SecretGitHubToken999 worker timeout",
+        error_code="WORKER_TIMEOUT",
+    )
+    ci = SimpleNamespace(
+        pr_number=42,
+        head_sha=BASE_SHA,
+        verdict="FAILURE",
+        repair_heads=1,
+        pr_checked_at=1100.0,
+    )
+    observation = SimpleNamespace(
+        reason="checks pending", observed_at="2027-01-01T00:00:00Z"
+    )
+    event = SimpleNamespace(
+        event_id=3,
+        task_id="SNAP-1",
+        previous_status="READY",
+        next_status=status,
+        action="DISPATCH_BLOCKED",
+        sha=BASE_SHA,
+        timestamp=1100.0,
+    )
+    session = Mock()
+    session.get.side_effect = [row, ci]
+    results = []
+    for values in [[], [dispatch], [observation], [event]]:
+        result = Mock()
+        result.scalars.return_value.all.return_value = values
+        result.scalars.return_value.first.return_value = values[0] if values else None
+        results.append(result)
+    session.execute.side_effect = results
+    return session
+
+
+@pytest.mark.parametrize("status", ["DRAFT", "BLOCKED", "ESCALATED"])
+def test_task_snapshot_reader_populates_bounded_task_sources(status):
+    session = _snapshot_session(status)
+    review = Mock()
+    review.execute.return_value = SimpleNamespace(
+        context=SimpleNamespace(previous_reviews=(), previous_verdict=None),
+        escalation_reason="manual help" if status == "ESCALATED" else None,
+    )
+    detail = TaskSnapshotReader(session, review).read("SNAP-1")
+    assert detail.title == "Snapshot"
+    assert detail.ci_summary.pr_number == 42
+    assert detail.ci_summary.latest_observation_reason == "checks pending"
+    assert len(detail.recent_dispatches) == 1
+    assert "ghp_SecretGitHubToken999" not in detail.latest_dispatch.detail
+    assert detail.task_events[0].task_id == "SNAP-1"
+    if status != "DRAFT":
+        assert detail.error_info["code"] == "WORKER_TIMEOUT"
+    assert detail.review["escalation_reason"] == (
+        "manual help" if status == "ESCALATED" else None
+    )
+    queries = [
+        str(call.args[0].compile(compile_kwargs={"literal_binds": True}))
+        for call in session.execute.call_args_list
+    ]
+    assert "LIMIT 5" in queries[1]
+    assert "task_events.task_id = 'SNAP-1'" in queries[-1]
+    assert "LIMIT 20" in queries[-1]
+    session.commit.assert_not_called()
+    session.add.assert_not_called()
+
+
+@pytest.mark.parametrize("task_id", ["", " ", "../bad", 'bad"query', None])
+def test_task_snapshot_reader_rejects_invalid_id_before_database(task_id):
+    session = Mock()
+    with pytest.raises(BusinessRuleError):
+        TaskSnapshotReader(session).read(task_id)
+    session.get.assert_not_called()
+    session.execute.assert_not_called()
+
+
+def test_task_snapshot_reader_unknown_and_review_opt_out():
+    session = Mock()
+    session.get.return_value = None
+    review = Mock()
+    assert TaskSnapshotReader(session, review).read("UNKNOWN") is None
+    review.execute.assert_not_called()
+    session = _snapshot_session("DRAFT")
+    detail = TaskSnapshotReader(session, review).read("SNAP-1", include_review=False)
+    assert detail.review is None
+    review.execute.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "status,dispatch_status",
+    [
+        ("DRAFT", "DONE"),
+        ("BLOCKED", "BLOCKED"),
+        ("BLOCKED", "PRE_PUBLISH_BLOCKED"),
+        ("ESCALATED", "DONE"),
+    ],
+)
+def test_mcp_task_snapshot_real_reader(monkeypatch, tmp_path, status, dispatch_status):
+    monkeypatch.setenv("WFC_AUTH_MODE", "bearer")
+    monkeypatch.setenv("WFC_AUTH_TOKEN", "synthetic")
+    monkeypatch.setenv("WFC_AUTH0_ALLOWED_SUB", SUBJECT)
+    monkeypatch.setenv("WFC_AUTH0_SCOPE", "wfc:workflow")
+    monkeypatch.setenv("PG_RUNTIME_DSN", DSN)
+    session = _snapshot_session(status, dispatch_status)
+    review = Mock()
+    review.execute.return_value = SimpleNamespace(
+        context=SimpleNamespace(previous_reviews=(), previous_verdict=None),
+        escalation_reason="needs owner" if status == "ESCALATED" else None,
+    )
+    task = TaskDetails(
+        task_id="SNAP-1",
+        status=WorkflowStatus(status),
+        current_head_sha=BASE_SHA,
+        priority=100,
+        parent_task_id=None,
+        max_review_rounds=2,
+        completed_review_rounds=1,
+        created_at=1000,
+        updated_at=1100,
+        title="Snapshot",
+        description="Contract",
+        acceptance_criteria=("AC",),
+        definition_of_done="Done",
+        repository=REPO,
+        branch="task/snapshot",
+        base_sha=BASE_SHA,
+        requested_effort="medium",
+        risk_level="medium",
+        require_verified_effort=False,
+        context_paths=(),
+        allowed_write_paths=(),
+        synthetic=False,
+        depends_on=(),
+        dependencies_met=True,
+    )
+    task_uc = Mock()
+    task_uc.execute.return_value = task
+    reader = TaskSnapshotReader(session, review)
+    log_path = tmp_path / "controller.jsonl"
+    log_path.write_text(
+        json.dumps(
+            {
+                "task_id": "SNAP-1",
+                "ts": "1970-01-01T00:18:20Z",
+                "message": "ghp_SecretGitHubToken999",
+            }
+        )
+        + "\n"
+    )
+    github = Mock()
+    github.execute = AsyncMock(
+        return_value=GitHubPullRequest(
+            REPO, 42, BASE_SHA, "open", True, "https://example.invalid/pr/42"
+        )
+    )
+    github_provider = Mock(return_value=(None, github, None))
+    monkeypatch.setattr(mcp_server, "techlead_github_provider", github_provider)
+    monkeypatch.setattr(
+        mcp_server,
+        "task_snapshot_provider",
+        lambda: nullcontext(
+            (reader, task_uc, TaskLogReader(controller_log_path=log_path))
+        ),
+    )
+    mcp = build_mcp_server()
+    monkeypatch.setenv("WFC_AUTH_MODE", "auth0")
+    token = AccessToken(
+        token="synthetic", client_id="test", scopes=["wfc:workflow"], subject=SUBJECT
+    )
+    reset = auth_context_var.set(AuthenticatedUser(token))
+    try:
+        result = asyncio.run(mcp.call_tool("get_task_snapshot", {"task_id": "SNAP-1"}))
+        payload = (
+            json.loads(result[0][0].text)
+            if isinstance(result, tuple)
+            else json.loads(result[0].text)
+        )
+        assert payload["task"]["status"] == status
+        assert payload["ci_summary"]["pr_number"] == 42
+        assert payload["task_events"][0]["task_id"] == "SNAP-1"
+        assert payload["latest_dispatch"] is not None
+        assert payload["log_source"] == "jsonl"
+        assert len(payload["log_tail"]) == 1
+        assert "ghp_SecretGitHubToken999" not in payload["log_tail"][0]["message"]
+        assert payload["latest_dispatch"]["status"] == dispatch_status
+        github_provider.assert_not_called()
+        assert payload["review"]["escalation_reason"] == (
+            "needs owner" if status == "ESCALATED" else None
+        )
+        reader = TaskSnapshotReader(_snapshot_session(status, dispatch_status), review)
+        review.reset_mock()
+        result = asyncio.run(
+            mcp.call_tool(
+                "get_task_snapshot",
+                {
+                    "task_id": "SNAP-1",
+                    "include_review": False,
+                    "include_diagnostics": False,
+                    "include_pr": True,
+                },
+            )
+        )
+        payload = (
+            json.loads(result[0][0].text)
+            if isinstance(result, tuple)
+            else json.loads(result[0].text)
+        )
+        assert "review" not in payload
+        assert payload["error_info"] is None
+        assert payload["log_tail"] == []
+        assert payload["pr"]["head_sha"] == BASE_SHA
+        github.execute.assert_awaited_once_with(42)
+        review.execute.assert_not_called()
+    finally:
+        auth_context_var.reset(reset)
+
+
+def test_task_snapshot_review_findings_and_resolutions_are_redacted():
+    finding = ReviewFinding(
+        review_id="r1",
+        finding_id="f1",
+        task_id="SNAP-1",
+        severity="high",
+        acceptance_criterion="AC1",
+        file_path="src/file.py",
+        line=2,
+        description="ghp_SecretGitHubToken999",
+        suggested_correction="fix",
+        required_verification="verify",
+    )
+    previous = PreviousReview(
+        review_id="r1",
+        task_id="SNAP-1",
+        round_number=1,
+        base_sha=BASE_SHA,
+        reviewed_head_sha=BASE_SHA,
+        verdict=WorkflowStatus.ESCALATED,
+        summary="owner help",
+        requested_effort="medium",
+        actual_effort="medium",
+        verification_evidence="checked",
+        reviewer="reviewer",
+        reviewed_at=1000,
+        imported_at=None,
+        prior_resolutions=(("f0", "ghp_SecretGitHubToken999"),),
+        findings=(finding,),
+    )
+    context = Mock()
+    context.execute.return_value = SimpleNamespace(
+        task=SimpleNamespace(status=WorkflowStatus.ESCALATED),
+        previous_reviews=(previous,),
+        previous_verdict=WorkflowStatus.ESCALATED,
+    )
+    detail = TaskSnapshotReader(
+        _snapshot_session("ESCALATED"), GetReviewResultUseCase(context)
+    ).read("SNAP-1")
+    assert detail.review["verdict"] == "ESCALATED"
+    assert detail.review["escalation_reason"] == "owner help"
+    assert detail.review["findings"][0]["finding_id"] == "f1"
+    assert "ghp_SecretGitHubToken999" not in json.dumps(detail.review)
+
+
+@pytest.mark.parametrize("status", ["UNKNOWN", "PRE_PUBLISH_BLOCKED"])
+def test_task_snapshot_reader_rejects_invalid_persisted_workflow_status(status):
+    with pytest.raises(CorruptedPersistenceDataError):
+        TaskSnapshotReader(_snapshot_session(status)).read("SNAP-1")
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    ["[]", "{", '{"title": 42}', '{"title": "Title", "context_paths": "wrong"}'],
+)
+def test_task_snapshot_reader_rejects_invalid_persisted_metadata(metadata):
+    session = Mock()
+    session.get.return_value = SimpleNamespace(metadata_text=metadata)
+    with pytest.raises(CorruptedPersistenceDataError):
+        TaskSnapshotReader(session).read("SNAP-1")
+    session.execute.assert_not_called()
+
+
+def test_task_snapshot_review_reader_supports_draft_without_review_eligibility_gate():
+    session = _snapshot_session("DRAFT")
+    row = next(session.get.side_effect)
+    session.get.side_effect = None
+    session.get.return_value = row
+    no_reviews = Mock()
+    no_reviews.all.return_value = []
+    session.scalars.side_effect = [no_reviews, []]
+    use_case = GetReviewResultUseCase(
+        GetReviewContextUseCase(TaskSnapshotReviewReader(session))
+    )
+    result = use_case.execute(GetReviewContextInput("SNAP-1"))
+    assert result.context.task.status == WorkflowStatus.DRAFT
+    assert result.context.previous_reviews == ()
+    assert result.escalation_reason is None
+    session.get.assert_called_once_with(Task, "SNAP-1")
+    session.commit.assert_not_called()
+
+
+def test_task_snapshot_lifecycle_poll_avoids_unrelated_queries():
+    session = Mock()
+    session.get.return_value = SimpleNamespace(
+        created_at=1000, updated_at=2000, status="BLOCKED"
+    )
+    lifecycle = TaskSnapshotReader(session).read_lifecycle("SNAP-1")
+    assert (lifecycle.created_at, lifecycle.updated_at, lifecycle.status) == (
+        1000,
+        2000,
+        "BLOCKED",
+    )
+    session.execute.assert_not_called()
+    session.scalars.assert_not_called()
+    with pytest.raises(BusinessRuleError):
+        TaskSnapshotReader(session).read_lifecycle("../bad")
