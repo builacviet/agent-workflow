@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
 import time
 from collections.abc import Callable, Mapping
@@ -119,6 +120,15 @@ def _resolve_agent_and_credential(
 
 def _dispatch_id_for_attempt(attempt_id: str) -> str:
     return hashlib.sha256(attempt_id.encode("utf-8")).hexdigest()[:32]
+
+
+def _review_container_name(request: ReviewExecutionRequest) -> str:
+    task_slug = re.sub(r"[^a-z0-9._-]", "-", request.task_id.lower())[:48]
+    stem = f"my-wfc-review-{task_slug}-r{request.review_round}"
+    stem = re.sub(r"[^a-z0-9._-]", "-", stem)[:95]
+    # Hash the original identity so normalization/truncation cannot alias retries.
+    identity = json.dumps([request.task_id, request.review_round, request.attempt_id])
+    return f"{stem}-{_dispatch_id_for_attempt(identity)}"
 
 
 def _read_bundle_metrics(
@@ -242,6 +252,8 @@ class EphemeralDockerReviewExecutor:
             "docker",
             "run",
             "--rm",
+            "--name",
+            _review_container_name(request),
             "--pull=never",
             "--read-only",
             "--cap-drop=ALL",

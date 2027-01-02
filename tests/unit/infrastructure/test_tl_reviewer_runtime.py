@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -342,6 +344,11 @@ def test_ephemeral_docker_reviewer_mounts_ro_uses_rm_and_no_github_or_db_creds(
     cmd = captured["cmd"]
     assert isinstance(cmd, list)
     assert "--rm" in cmd
+    assert cmd.count("--name") == 1
+    assert re.fullmatch(
+        r"my-wfc-review-sh-02b-3-r1-[a-f0-9]{32}",
+        cmd[cmd.index("--name") + 1],
+    )
     assert "--read-only" in cmd
     assert f"type=bind,src={bundle},dst={CONTAINER_BUNDLE_PATH},readonly" in cmd
     # MAJOR-01: pass --env <name> only on argv, never KEY=VALUE or secret value
@@ -366,6 +373,73 @@ def test_ephemeral_docker_reviewer_mounts_ro_uses_rm_and_no_github_or_db_creds(
     wire_req = decode_request(captured["stdin"])
     assert wire_req.role == "reviewer"
     assert wire_req.input_sha == "c" * 40
+
+
+@pytest.mark.parametrize(
+    "task_id",
+    ["SH-OBS-1", "--TASK / Unsafe:ID\n", "任務🚀", "A" * 1000, "...___---"],
+)
+def test_review_container_name_is_safe_deterministic_and_attempt_specific(
+    tmp_path: Path, task_id: str
+):
+    bundle = tmp_path / "review_bundle.json"
+    bundle.write_text("{}", encoding="utf-8")
+    agent = _agent("claude-reviewer")
+    executor = EphemeralDockerReviewExecutor(agents=(agent,), environ={})
+    request = ReviewExecutionRequest(
+        attempt_id="retry / ONE",
+        task_id=task_id,
+        reviewed_head_sha="c" * 40,
+        review_round=1,
+        bundle_path=bundle,
+        runtime_spec=RuntimeSpec(
+            runtime="claude", provider="anthropic", model="claude-sonnet-4-6"
+        ),
+    )
+
+    def name_for(req: ReviewExecutionRequest) -> str:
+        cmd = executor.build_docker_command(req, agent=agent, credential=None)
+        assert cmd.count("--name") == 1
+        name = cmd[cmd.index("--name") + 1]
+        assert re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", name)
+        assert name.startswith("my-wfc-review-")
+        assert f"-r{req.review_round}-" in name
+        return name
+
+    name = name_for(request)
+    assert name_for(request) == name
+    assert name_for(replace(request, review_round=2)) != name
+    assert name_for(replace(request, attempt_id="retry / TWO")) != name
+    # Distinguish task IDs even when their readable slugs normalize identically.
+    assert name_for(replace(request, task_id=task_id.lower() + "/")) != name
+
+
+@pytest.mark.parametrize(
+    "task_ids", [("TASK/ID", "TASK:ID"), ("A" * 100, "A" * 99 + "B")]
+)
+def test_review_container_name_distinguishes_normalized_or_truncated_task_ids(
+    tmp_path: Path, task_ids: tuple[str, str]
+):
+    bundle = tmp_path / "review_bundle.json"
+    bundle.write_text("{}", encoding="utf-8")
+    agent = _agent("claude-reviewer")
+    executor = EphemeralDockerReviewExecutor(agents=(agent,), environ={})
+    names = []
+    for task_id in task_ids:
+        request = ReviewExecutionRequest(
+            attempt_id="same-attempt",
+            task_id=task_id,
+            reviewed_head_sha="c" * 40,
+            review_round=1,
+            bundle_path=bundle,
+            runtime_spec=RuntimeSpec(
+                runtime="claude", provider="anthropic", model="claude-sonnet-4-6"
+            ),
+        )
+        cmd = executor.build_docker_command(request, agent=agent, credential=None)
+        names.append(cmd[cmd.index("--name") + 1])
+    assert names[0].rsplit("-", 1)[0] == names[1].rsplit("-", 1)[0]
+    assert names[0] != names[1]
 
 
 @pytest.mark.parametrize(
