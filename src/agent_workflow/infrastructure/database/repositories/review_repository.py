@@ -3,7 +3,6 @@ Responsibility: Project persisted review history and events in the caller's scop
 Dependencies: Application review DTOs, SQLAlchemy models and the caller's Session.
 """
 
-from pydantic import TypeAdapter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -13,12 +12,15 @@ from agent_workflow.application.review.dtos import (
     ReviewFinding,
 )
 from agent_workflow.domain.states import WorkflowStatus
+from agent_workflow.infrastructure.database.json_schemas import (
+    decode_prior_resolutions,
+    decode_task_event_metadata,
+    decode_verification_evidence,
+)
 from agent_workflow.infrastructure.database.models import Review, TaskEvent
 from agent_workflow.infrastructure.database.models import (
     ReviewFinding as ReviewFindingRow,
 )
-
-_PRIOR_RESOLUTIONS = TypeAdapter(dict[str, str])
 
 
 class SqlAlchemyReviewRepository:
@@ -40,7 +42,7 @@ class SqlAlchemyReviewRepository:
         self, row: Review, findings: tuple[ReviewFinding, ...]
     ) -> PreviousReview:
         try:
-            prior_resolutions = _PRIOR_RESOLUTIONS.validate_json(row.prior_resolutions)
+            prior_resolutions = decode_prior_resolutions(row.prior_resolutions)
         except ValueError:
             raise ValueError("Invalid persisted review prior resolutions") from None
 
@@ -54,7 +56,9 @@ class SqlAlchemyReviewRepository:
             summary=row.summary,
             requested_effort=row.requested_effort,
             actual_effort=row.actual_effort,
-            verification_evidence=row.verification_evidence,
+            verification_evidence=decode_verification_evidence(
+                row.verification_evidence
+            ),
             reviewer=row.reviewer,
             reviewed_at=row.reviewed_at,
             imported_at=row.imported_at,
@@ -109,7 +113,12 @@ class SqlAlchemyReviewRepository:
                 action=row.action,
                 sha=row.sha,
                 timestamp=row.timestamp,
-                metadata=row.metadata_text,
+                metadata=_validated_event_metadata(row.metadata_text),
             )
             for row in rows
         )
+
+
+def _validated_event_metadata(text: str) -> str:
+    decode_task_event_metadata(text)
+    return text

@@ -5,7 +5,6 @@ Dependencies: Application task backlog DTOs, PostgreSQL models, lock keys, and S
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 
 from sqlalchemy import delete, select, text, update
@@ -19,6 +18,9 @@ from agent_workflow.domain.task.backlog import (
     TaskMetadata,
     decode_stored_task_metadata,
     encode_stored_task_metadata,
+)
+from agent_workflow.infrastructure.database.json_schemas import (
+    encode_task_event_metadata,
 )
 from agent_workflow.infrastructure.database.lock_keys import (
     WORKFLOW_LOCK_NAMESPACE,
@@ -160,7 +162,7 @@ class PostgresTaskBacklogRepository:
                 next_status=record.status.value,
                 action=event_action,
                 timestamp=now,
-                metadata_text="{}",
+                metadata_text=encode_task_event_metadata({}),
             )
         )
         self._session.add(task)
@@ -206,7 +208,7 @@ class PostgresTaskBacklogRepository:
                 next_status=record.status.value,
                 action=event_action,
                 timestamp=now,
-                metadata_text="{}",
+                metadata_text=encode_task_event_metadata({}),
             )
         )
         self._session.flush()
@@ -261,12 +263,7 @@ class PostgresTaskBacklogRepository:
                 next_status=WorkflowStatus.DRAFT.value,
                 action="TASK_REOPENED_FROM_BLOCKED",
                 timestamp=now,
-                metadata_text=json.dumps(
-                    {"reason": reason},
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    allow_nan=False,
-                ),
+                metadata_text=encode_task_event_metadata({"reason": reason}),
             )
         )
         self._session.flush()
@@ -328,16 +325,13 @@ class PostgresTaskBacklogRepository:
                 action="TASK_RESUMED",
                 sha=row.current_head_sha,
                 timestamp=now,
-                metadata_text=json.dumps(
+                metadata_text=encode_task_event_metadata(
                     {
                         "resume_mode": resume_mode,
                         "reason": reason,
                         "added_allowed_write_paths": list(added_allowed_write_paths),
                         "completed_review_rounds": completed_review_rounds,
-                    },
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    allow_nan=False,
+                    }
                 ),
             )
         )

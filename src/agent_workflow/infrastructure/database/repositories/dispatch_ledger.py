@@ -38,6 +38,10 @@ from agent_workflow.domain.task.backlog import (
 )
 from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
 from agent_workflow.infrastructure.database import transaction_options
+from agent_workflow.infrastructure.database.json_schemas import (
+    encode_inference_telemetry,
+    encode_task_event_metadata,
+)
 from agent_workflow.infrastructure.database.lock_keys import (
     WORKFLOW_LOCK_NAMESPACE,
     TransactionLockDomain,
@@ -346,7 +350,7 @@ class PostgresDispatchLedger:
                             action="BASE_SHA_AUTO_RESOLVED",
                             sha=auto_resolved_base_sha,
                             timestamp=now,
-                            metadata_text="{}",
+                            metadata_text=encode_task_event_metadata({}),
                         )
                     )
                 task.status = WorkflowStatus.IN_PROGRESS
@@ -472,7 +476,7 @@ class PostgresDispatchLedger:
                     runtime_name=runtime_name,
                     declared_runtime_version=declared_version,
                     observed_image_id=image_id,
-                    inference_telemetry=telemetry,
+                    inference_telemetry=encode_inference_telemetry(telemetry),
                     tested_digest=tested_digest,
                     published_head_sha=published_head_sha,
                     recorded_at=self.clock(),
@@ -528,7 +532,7 @@ class PostgresDispatchLedger:
                     runtime_name=prior.runtime_name,
                     declared_runtime_version=prior.declared_runtime_version,
                     observed_image_id=prior.observed_image_id,
-                    inference_telemetry="UNVERIFIED",
+                    inference_telemetry=encode_inference_telemetry("UNVERIFIED"),
                     tested_digest=prior.tested_digest,
                     published_head_sha=published_head_sha,
                     recorded_at=self.clock(),
@@ -608,7 +612,7 @@ class PostgresDispatchLedger:
                             action="DEV_DISPATCH_BLOCKED",
                             sha=task.current_head_sha,
                             timestamp=task.updated_at,
-                            metadata_text="{}",
+                            metadata_text=encode_task_event_metadata({}),
                         )
                     )
                 cleaned = " ".join(detail.split()) if isinstance(detail, str) else ""
@@ -665,7 +669,7 @@ class PostgresDispatchLedger:
                     action="LOCAL_TEST_RETRY_EXHAUSTED",
                     sha=task.current_head_sha,
                     timestamp=task.updated_at,
-                    metadata_text="{}",
+                    metadata_text=encode_task_event_metadata({}),
                 )
             )
             row.status = DispatchStatus.PRE_PUBLISH_BLOCKED.value
@@ -844,7 +848,7 @@ class PostgresDispatchLedger:
                         action="ORPHAN_DISPATCH_RECOVERED",
                         sha=task.current_head_sha,
                         timestamp=task.updated_at,
-                        metadata_text="{}",
+                        metadata_text=encode_task_event_metadata({}),
                     )
                 )
             session.flush()
@@ -881,7 +885,7 @@ class PostgresDispatchLedger:
                             action="DEV_DISPATCH_ACKNOWLEDGED",
                             sha=task.current_head_sha,
                             timestamp=task.updated_at,
-                            metadata_text="{}",
+                            metadata_text=encode_task_event_metadata({}),
                         )
                     )
             row.status, row.slot = DispatchStatus.ACKNOWLEDGED.value, None

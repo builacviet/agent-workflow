@@ -5,7 +5,6 @@ Dependencies: Application dynamic config domain models, ORM models, and SQLAlche
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 
 from sqlalchemy import select
@@ -21,6 +20,10 @@ from agent_workflow.domain.runtime.dynamic_config import (
     validate_routing_matrix_config,
     validate_runtime_model_config,
 )
+from agent_workflow.infrastructure.database.json_schemas import (
+    decode_allowed_models,
+    decode_supported_efforts,
+)
 from agent_workflow.infrastructure.database.models import (
     AgentConfigRow,
     RoutingMatrixRow,
@@ -31,7 +34,7 @@ from agent_workflow.infrastructure.database.models import (
 def decode_agent_row(row: AgentConfigRow) -> AgentConfig:
     """Decode and validate a persisted AgentConfigRow, failing closed on corruption."""
     try:
-        raw_allowed = json.loads(row.allowed_models)
+        raw_allowed = decode_allowed_models(row.allowed_models)
         if not isinstance(raw_allowed, list):
             raise TypeError
         return validate_agent_config(
@@ -57,7 +60,7 @@ def decode_runtime_model_row(row: RuntimeModelRow) -> RuntimeModelConfig:
             model=row.model,
             provider=row.provider,
             quota_bucket=row.quota_bucket,
-            supported_efforts=json.loads(row.supported_efforts),
+            supported_efforts=decode_supported_efforts(row.supported_efforts),
             enabled=row.enabled,
             updated_at=float(row.updated_at),
         )

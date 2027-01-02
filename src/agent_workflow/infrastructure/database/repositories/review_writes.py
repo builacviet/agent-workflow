@@ -3,8 +3,6 @@ Responsibility: Persist claim and submit operations in the caller's transaction.
 Dependencies: Review write contracts, canonical PostgreSQL models and SQLAlchemy Session.
 """
 
-import json
-
 from sqlalchemy import select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -15,6 +13,12 @@ from agent_workflow.domain.review.events import ReviewEventAction
 from agent_workflow.domain.review.policy import ClaimFacts, TaskFacts
 from agent_workflow.domain.states import CiVerdict, WorkflowStatus
 from agent_workflow.domain.task.handoff import TaskEventAction
+from agent_workflow.infrastructure.database.json_schemas import (
+    decode_submitted_payload,
+    encode_prior_resolutions,
+    encode_task_event_metadata,
+    encode_verification_evidence,
+)
 from agent_workflow.infrastructure.database.models import (
     CITask,
     Review,
@@ -25,13 +29,16 @@ from agent_workflow.infrastructure.database.models import (
 )
 
 
-def _encode(value: object) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-
-
 def _claim_facts(row: ReviewAttempt | None) -> ClaimFacts | None:
     if row is None:
         return None
+    if row.submitted_payload is not None:
+        try:
+            decode_submitted_payload(row.submitted_payload)
+        except (TypeError, ValueError, RecursionError):
+            raise CorruptedPersistenceDataError(
+                "invalid persisted review submission"
+            ) from None
     return ClaimFacts(
         row.token,
         row.reviewer,
@@ -136,7 +143,7 @@ class PostgresReviewWrites:
                 action=action,
                 sha=task.head,
                 timestamp=now,
-                metadata_text=_encode(metadata),
+                metadata_text=encode_task_event_metadata(metadata),
             )
         )
         self._session.flush()
@@ -191,6 +198,8 @@ class PostgresReviewWrites:
         actual: str | None,
         evidence: str,
     ) -> None:
+        decode_submitted_payload(canonical)
+        encoded_evidence = encode_verification_evidence(evidence)
         self._session.add(
             Review(
                 review_id=review_id,
@@ -202,11 +211,13 @@ class PostgresReviewWrites:
                 summary=submission.summary,
                 requested_effort=task.effort,
                 actual_effort=actual,
-                verification_evidence=evidence,
+                verification_evidence=encoded_evidence,
                 reviewer=reviewer,
                 reviewed_at=now,
                 imported_at=None,
-                prior_resolutions=_encode(dict(submission.prior_resolutions)),
+                prior_resolutions=encode_prior_resolutions(
+                    dict(submission.prior_resolutions)
+                ),
             )
         )
         self._session.flush()
