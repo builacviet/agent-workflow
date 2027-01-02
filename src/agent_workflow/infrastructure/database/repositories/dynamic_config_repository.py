@@ -5,8 +5,6 @@ Dependencies: Dynamic config domain objects, reader decoders, ORM models, and SQ
 
 from __future__ import annotations
 
-import json
-
 from sqlalchemy.orm import Session
 
 from agent_workflow.domain.runtime.dynamic_config import (
@@ -14,6 +12,10 @@ from agent_workflow.domain.runtime.dynamic_config import (
     RoutingMatrixConfig,
     RuntimeModelConfig,
     validate_routing_matrix_config,
+)
+from agent_workflow.infrastructure.database.json_schemas import (
+    encode_allowed_models,
+    encode_supported_efforts,
 )
 from agent_workflow.infrastructure.database.models import (
     AgentConfigRow,
@@ -28,7 +30,7 @@ from agent_workflow.infrastructure.database.readers.dynamic_config_reader import
 
 
 def _encode_allowed_models(allowed_models: tuple[str, ...]) -> str:
-    return json.dumps(list(allowed_models), separators=(",", ":"), allow_nan=False)
+    return encode_allowed_models(list(allowed_models))
 
 
 class PostgresDynamicConfigRepository:
@@ -174,15 +176,14 @@ class PostgresDynamicConfigRepository:
     def upsert_runtime_model(
         self, config: RuntimeModelConfig, now: float
     ) -> RuntimeModelConfig:
+        encoded_efforts = encode_supported_efforts(list(config.supported_efforts))
         row = self._session.get(RuntimeModelRow, (config.runtime, config.model))
         if row is None:
             row = RuntimeModelRow(runtime=config.runtime, model=config.model)
             self._session.add(row)
         row.provider = config.provider
         row.quota_bucket = config.quota_bucket
-        row.supported_efforts = json.dumps(
-            list(config.supported_efforts), separators=(",", ":"), allow_nan=False
-        )
+        row.supported_efforts = encoded_efforts
         row.enabled = config.enabled
         row.updated_at = now
         self._session.flush()

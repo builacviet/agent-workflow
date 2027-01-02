@@ -3,8 +3,6 @@ Responsibility: Persist handoff transitions in the caller's PostgreSQL transacti
 Dependencies: Task handoff contracts, canonical mappings and SQLAlchemy Session.
 """
 
-import json
-
 from sqlalchemy import exists, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -16,10 +14,15 @@ from agent_workflow.application.exceptions import (
 )
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import CiVerdict, WorkflowStatus
+from agent_workflow.domain.task.backlog import decode_stored_task_metadata
 from agent_workflow.domain.task.handoff import (
     HandoffRequest,
     HandoffTask,
     TaskEventAction,
+)
+from agent_workflow.infrastructure.database.json_schemas import (
+    decode_task_event_metadata,
+    encode_task_event_metadata,
 )
 from agent_workflow.infrastructure.database.models import (
     CIObservation,
@@ -43,12 +46,9 @@ class PostgresHandoffRepository:
             return None
         try:
             status = WorkflowStatus(row.status)
-            paths = json.loads(row.metadata_text)["context_paths"]
-            if not isinstance(paths, list) or not all(
-                isinstance(path, str) for path in paths
-            ):
-                raise ValueError
-        except (ValueError, TypeError, KeyError, RecursionError):
+            task_metadata, _ = decode_stored_task_metadata(row.metadata_text)
+            paths = task_metadata.context_paths
+        except (ValueError, TypeError, KeyError, RecursionError, BusinessRuleError):
             raise CorruptedPersistenceDataError(
                 "invalid persisted handoff task"
             ) from None
@@ -79,7 +79,7 @@ class PostgresHandoffRepository:
         if metadata is None:
             return False, None
         try:
-            path = json.loads(metadata).get("handoff_file_path")
+            path = decode_task_event_metadata(metadata).get("handoff_file_path")
             if path is not None and not isinstance(path, str):
                 raise ValueError
         except (ValueError, AttributeError, RecursionError):
@@ -156,6 +156,7 @@ class PostgresHandoffRepository:
         metadata: dict[str, str | int],
         now: float,
     ) -> None:
+        encoded_metadata = encode_task_event_metadata(metadata)
         self._session.execute(
             update(Task)
             .where(Task.task_id == task.task_id)
@@ -173,9 +174,7 @@ class PostgresHandoffRepository:
                 action=action,
                 sha=request.new_head_sha,
                 timestamp=now,
-                metadata_text=json.dumps(
-                    metadata, sort_keys=True, separators=(",", ":"), allow_nan=False
-                ),
+                metadata_text=encoded_metadata,
             )
         )
         self._session.flush()

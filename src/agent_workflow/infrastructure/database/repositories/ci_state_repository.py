@@ -3,7 +3,6 @@ Responsibility: Persist CI binding, observations and inbox acknowledgments.
 Dependencies: SQLAlchemy Session and domain CI snapshots.
 """
 
-import json
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -21,6 +20,9 @@ from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import CiVerdict, WorkflowStatus
 from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
 from agent_workflow.infrastructure.database import transaction_options
+from agent_workflow.infrastructure.database.json_schemas import (
+    encode_task_event_metadata,
+)
 from agent_workflow.infrastructure.database.lock_keys import (
     WORKFLOW_LOCK_NAMESPACE,
     TransactionLockDomain,
@@ -156,7 +158,7 @@ class SqlAlchemyCiStateRepository:
                 action="TASK_PROMOTED_FROM_QUEUED",
                 sha=main_head_sha,
                 timestamp=now,
-                metadata_text=json.dumps(
+                metadata_text=encode_task_event_metadata(
                     {"source": "watch_main_head", "branch": "main"}
                 ),
             )
@@ -325,7 +327,7 @@ class SqlAlchemyCiStateRepository:
                     action="TASK_PROMOTED_FROM_QUEUED",
                     sha=merge_commit_sha,
                     timestamp=now,
-                    metadata_text=json.dumps(
+                    metadata_text=encode_task_event_metadata(
                         {
                             "parent_task_id": parent_task_id,
                             "pr_number": pr_number,
@@ -373,7 +375,7 @@ class SqlAlchemyCiStateRepository:
                 else "PR_CANCELLED",
                 sha=target.head_sha,
                 timestamp=now,
-                metadata_text=json.dumps(
+                metadata_text=encode_task_event_metadata(
                     {"pr_number": target.pr_number, "source": "github_api"}
                 ),
             )
