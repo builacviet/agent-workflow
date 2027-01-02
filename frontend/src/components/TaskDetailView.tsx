@@ -63,6 +63,7 @@ function getRecommendedAction(
     case 'PRE_LAUNCH_CONFIG_ERROR':
       return { kind: 'agents', label: 'Agents & Routing' };
     case 'ORPHAN_DISPATCH_EXPIRED':
+    case 'HANDOFF_ONLY_OUTPUT':
       return { kind: 'reopen', label: 'Reopen Task' };
     case 'LOCAL_TEST_RETRY_EXHAUSTED':
       return hasPriorHead
@@ -510,7 +511,9 @@ export function TaskDetailView({
 
                 {canReopen &&
                   !showSmartResume &&
-                  recommendedAction?.kind !== 'resume' && (
+                  recommendedAction?.kind !== 'resume' &&
+                  errorInfo?.code !== 'HANDOFF_ONLY_OUTPUT' &&
+                  hasPriorHead && (
                     <button
                       type="button"
                       onClick={() =>
