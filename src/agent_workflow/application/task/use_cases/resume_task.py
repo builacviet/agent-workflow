@@ -13,6 +13,7 @@ from agent_workflow.application.exceptions import InvalidApplicationRequestError
 from agent_workflow.application.shared.unit_of_work import IUnitOfWork
 from agent_workflow.application.task.backlog_dtos import ResumeTaskInput, TaskSummary
 from agent_workflow.application.task.backlog_ports import ITaskResumeRepository
+from agent_workflow.contracts.error_codes import WorkflowErrorCode
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.protected_paths import find_protected_paths
 from agent_workflow.domain.states import DispatchStatus, WorkflowStatus
@@ -85,6 +86,16 @@ class ResumeTaskUseCase:
             open_statuses = self._repository.lock_open_dispatch_statuses(task_id)
             if DispatchStatus.ACTIVE.value in open_statuses:
                 raise BusinessRuleError("cannot resume task with an ACTIVE dispatch")
+
+            if (
+                request.resume_mode in ("resume_code", "retry_publish")
+                and self._repository.latest_dispatch_error_code(task_id)
+                == WorkflowErrorCode.HANDOFF_ONLY_OUTPUT.value
+            ):
+                raise BusinessRuleError(
+                    "cannot resume a HANDOFF_ONLY_OUTPUT task; use "
+                    "reopen_blocked_task to amend scope/contract in DRAFT"
+                )
 
             if (
                 request.resume_mode == "resume_code"

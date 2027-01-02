@@ -229,6 +229,14 @@ class PostgresTaskBacklogRepository:
             )
         )
 
+    def latest_dispatch_error_code(self, task_id: str) -> str | None:
+        return self._session.scalar(
+            select(AgentDispatch.error_code)
+            .where(AgentDispatch.task_id == task_id)
+            .order_by(AgentDispatch.deadline.desc(), AgentDispatch.dispatch_id.desc())
+            .limit(1)
+        )
+
     def reopen_from_blocked(
         self,
         task_id: str,

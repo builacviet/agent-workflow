@@ -84,6 +84,8 @@ class ITaskResumeRepository(Protocol):
 
     def lock_open_dispatch_statuses(self, task_id: str) -> tuple[str, ...]: ...
 
+    def latest_dispatch_error_code(self, task_id: str) -> str | None: ...
+
     def resume_task(
         self,
         *,

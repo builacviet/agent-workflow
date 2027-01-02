@@ -25,7 +25,13 @@ class _Uow:
 
 
 class _Repository:
-    def __init__(self, status=WorkflowStatus.BLOCKED, current_head_sha="b" * 40):
+    def __init__(
+        self,
+        status=WorkflowStatus.BLOCKED,
+        current_head_sha="b" * 40,
+        latest_error_code: str | None = None,
+    ):
+        self.latest_error_code = latest_error_code
         self.record = TaskBacklogRecord(
             task_id="T-1",
             title="Task",
@@ -55,6 +61,9 @@ class _Repository:
 
     def lock_open_dispatch_statuses(self, _task_id):
         return ("BLOCKED",)
+
+    def latest_dispatch_error_code(self, _task_id):
+        return self.latest_error_code
 
     def get_task_statuses(self, _task_ids):
         return {}
@@ -161,3 +170,19 @@ def test_extra_review_round_keeps_two_round_cap_and_rewinds_counter():
     )
     assert result.status is WorkflowStatus.CHANGES_REQUESTED
     assert repo.saved["completed_review_rounds"] == 1
+
+
+@pytest.mark.parametrize("mode", ("resume_code", "retry_publish"))
+def test_resume_rejects_handoff_only_output(mode: str):
+    uow = _Uow()
+    repo = _Repository(
+        status=WorkflowStatus.ESCALATED,
+        current_head_sha="b" * 40,
+        latest_error_code="HANDOFF_ONLY_OUTPUT",
+    )
+    with pytest.raises(BusinessRuleError, match="HANDOFF_ONLY_OUTPUT"):
+        ResumeTaskUseCase(uow, repo).execute(
+            ResumeTaskInput("T-1", mode, "try resuming")
+        )
+    assert not uow.committed
+    assert repo.saved is None
