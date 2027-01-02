@@ -9,11 +9,51 @@ import json
 import math
 import re
 from dataclasses import asdict, dataclass, fields
+from enum import StrEnum
+from types import MappingProxyType
 from typing import Self
 
 WIRE_VERSION = 1
 RECEIPT_VERSION = 2
 ALLOWED_AGENT_ROLES = frozenset(("dev", "reviewer"))
+
+
+class WorkerErrorCode(StrEnum):
+    """Worker-only failure codes; independent of persisted workflow errors."""
+
+    NETWORK_TRANSIENT = "NETWORK_TRANSIENT"
+    UPSTREAM_UNAVAILABLE = "UPSTREAM_UNAVAILABLE"
+    RATE_LIMIT = "RATE_LIMIT"
+    TIMEOUT = "TIMEOUT"
+    AUTH_ERROR = "AUTH_ERROR"
+    MODEL_NOT_FOUND = "MODEL_NOT_FOUND"
+    INVALID_REQUEST = "INVALID_REQUEST"
+    UNKNOWN = "UNKNOWN"
+
+
+@dataclass(frozen=True)
+class WorkerRetryPolicy:
+    retryable: bool
+    max_retries: int
+
+
+WORKER_RETRY_POLICIES = MappingProxyType(
+    {
+        WorkerErrorCode.NETWORK_TRANSIENT: WorkerRetryPolicy(True, 3),
+        WorkerErrorCode.UPSTREAM_UNAVAILABLE: WorkerRetryPolicy(True, 3),
+        WorkerErrorCode.RATE_LIMIT: WorkerRetryPolicy(True, 2),
+        WorkerErrorCode.TIMEOUT: WorkerRetryPolicy(True, 1),
+        WorkerErrorCode.AUTH_ERROR: WorkerRetryPolicy(False, 0),
+        WorkerErrorCode.MODEL_NOT_FOUND: WorkerRetryPolicy(False, 0),
+        WorkerErrorCode.INVALID_REQUEST: WorkerRetryPolicy(False, 0),
+        WorkerErrorCode.UNKNOWN: WorkerRetryPolicy(False, 0),
+    }
+)
+
+
+def worker_retry_delays(error_code: WorkerErrorCode) -> tuple[float, ...]:
+    """Canonical bounded backoff; callers also enforce their dispatch budget."""
+    return (5.0, 15.0, 30.0)[: WORKER_RETRY_POLICIES[error_code].max_retries]
 
 
 def _identifier(value: object) -> bool:
@@ -122,6 +162,8 @@ class ExecuteAgentResponse:
     declared_runtime_version: str
     exit_code: int
     telemetry: dict[str, int] | None = None
+    error_code: WorkerErrorCode | None = None
+    retryable: bool | None = None
 
     def __post_init__(self) -> None:
         self.validate()
@@ -135,6 +177,22 @@ class ExecuteAgentResponse:
         _identity(self.version, self.dispatch_id, self.input_sha, self.spec)
         if not _text(self.declared_runtime_version) or type(self.exit_code) is not int:
             raise ValueError("invalid agent response")
+        if self.error_code is not None and not isinstance(
+            self.error_code, WorkerErrorCode
+        ):
+            raise ValueError("invalid worker error code")
+        if self.retryable is not None and type(self.retryable) is not bool:
+            raise ValueError("invalid worker retryable flag")
+        if (
+            self.error_code is not None
+            and self.retryable is not None
+            and self.retryable != WORKER_RETRY_POLICIES[self.error_code].retryable
+        ):
+            raise ValueError("inconsistent worker error metadata")
+        if self.exit_code == 0 and (
+            self.error_code is not None or self.retryable is not None
+        ):
+            raise ValueError("successful response cannot carry error metadata")
         if self.telemetry is not None and (
             type(self.telemetry) is not dict
             or set(self.telemetry) - {"tokens", "turns", "tool_calls"}
@@ -149,9 +207,14 @@ class ExecuteAgentResponse:
         if type(value) is not dict:
             raise ValueError("invalid agent wire object")
         expected = {field.name for field in fields(cls)}
-        if set(value) not in (expected, expected - {"telemetry"}):
+        optional = {"telemetry", "error_code", "retryable"}
+        if not expected - optional <= set(value) <= expected:
             raise ValueError("invalid agent wire object")
-        data = value
+        data = dict(value)
+        if data.get("error_code") is not None:
+            if not isinstance(data["error_code"], str):
+                raise ValueError("invalid worker error code")
+            data["error_code"] = WorkerErrorCode(data["error_code"])
         return cls(**{**data, "spec": AgentSpec.from_mapping(data["spec"])})
 
 

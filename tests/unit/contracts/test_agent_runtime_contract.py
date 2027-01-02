@@ -8,9 +8,12 @@ import pytest
 from agent_workflow.application.exceptions import RuntimeContractError
 from agent_workflow.application.runtime.dtos import RuntimeSpec
 from agent_workflow.contracts.agent_runtime import (
+    WORKER_RETRY_POLICIES,
     AgentSpec,
     ExecuteAgentRequest,
     ExecuteAgentResponse,
+    WorkerErrorCode,
+    worker_retry_delays,
 )
 from agent_workflow.workers.agent_runtime.interfaces.schemas import (
     MAX_REQUEST_CHARS,
@@ -167,7 +170,7 @@ def test_response_roundtrip_and_shape():
     data = json.loads(encode_response(response))
     assert ExecuteAgentResponse.from_mapping(data) == response
     for key in list(data):
-        if key == "telemetry":
+        if key in {"telemetry", "error_code", "retryable"}:
             continue
         bad = dict(data)
         del bad[key]
@@ -208,3 +211,78 @@ def test_v2_response_embeds_structured_telemetry_and_v1_mapping_remains_valid():
     for telemetry in ({"tokens": -1}, {"unknown": 1}, {"turns": True}, []):
         with pytest.raises(ValueError):
             replace(receipt, telemetry=telemetry)
+
+
+@pytest.mark.parametrize(
+    "code, retryable, count",
+    [
+        ("NETWORK_TRANSIENT", True, 3),
+        ("UPSTREAM_UNAVAILABLE", True, 3),
+        ("RATE_LIMIT", True, 2),
+        ("TIMEOUT", True, 1),
+        ("AUTH_ERROR", False, 0),
+        ("MODEL_NOT_FOUND", False, 0),
+        ("INVALID_REQUEST", False, 0),
+        ("UNKNOWN", False, 0),
+    ],
+)
+def test_worker_retry_policy_and_failure_metadata(code, retryable, count):
+    enum_code = WorkerErrorCode(code)
+    assert enum_code.value == code
+    assert WORKER_RETRY_POLICIES[enum_code].retryable is retryable
+    assert WORKER_RETRY_POLICIES[enum_code].max_retries == count
+    assert worker_retry_delays(enum_code) == (5.0, 15.0, 30.0)[:count]
+    req = request()
+    receipt = ExecuteAgentResponse(
+        2,
+        req.dispatch_id,
+        req.input_sha,
+        req.spec,
+        "1.0",
+        1,
+        error_code=enum_code,
+        retryable=retryable,
+    )
+    parsed = ExecuteAgentResponse.from_mapping(json.loads(json.dumps(asdict(receipt))))
+    assert parsed == receipt
+    assert parsed.error_code is enum_code
+    with pytest.raises(ValueError):
+        replace(receipt, retryable=not retryable)
+    with pytest.raises(ValueError):
+        replace(receipt, exit_code=0)
+
+
+@pytest.mark.parametrize("code", ["", "unknown", "BOGUS", True, 1, [], {}])
+def test_worker_error_code_rejects_invalid_values(code):
+    req = request()
+    receipt = ExecuteAgentResponse(
+        2, req.dispatch_id, req.input_sha, req.spec, "1.0", 1
+    )
+    with pytest.raises(ValueError):
+        ExecuteAgentResponse.from_mapping({**asdict(receipt), "error_code": code})
+    with pytest.raises(ValueError):
+        replace(receipt, error_code=code)
+
+
+@pytest.mark.parametrize("flag", [0, 1, "true", [], {}])
+def test_worker_retryable_rejects_non_boolean(flag):
+    req = request()
+    with pytest.raises(ValueError):
+        ExecuteAgentResponse(
+            2, req.dispatch_id, req.input_sha, req.spec, "1.0", 1, retryable=flag
+        )
+
+
+def test_legacy_receipts_allow_independently_omitted_optional_fields():
+    req = request()
+    for exit_code in (0, 1):
+        receipt = ExecuteAgentResponse(
+            1, req.dispatch_id, req.input_sha, req.spec, "1.0", exit_code
+        )
+        data = asdict(receipt)
+        for key in ("telemetry", "error_code", "retryable"):
+            data.pop(key)
+            assert ExecuteAgentResponse.from_mapping(data) == receipt
+    assert set(WORKER_RETRY_POLICIES) == set(WorkerErrorCode)
+    with pytest.raises(TypeError):
+        WORKER_RETRY_POLICIES[WorkerErrorCode.UNKNOWN] = None

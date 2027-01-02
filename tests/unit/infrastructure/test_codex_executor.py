@@ -14,6 +14,7 @@ from agent_workflow.application.exceptions import RuntimeExecutionError
 from agent_workflow.contracts.agent_runtime import (
     AgentSpec,
     ExecuteAgentRequest,
+    WorkerErrorCode,
     encode_request,
 )
 from agent_workflow.workers.agent_runtime.composition.dependencies import (
@@ -539,3 +540,25 @@ def test_review_passes_reasoning_effort_without_requiring_env(
         cmd[-2],
         "-",
     ]
+
+
+@pytest.mark.parametrize(
+    "diagnostic, code",
+    [
+        ("fetch failed", WorkerErrorCode.NETWORK_TRANSIENT),
+        ("502 bad gateway", WorkerErrorCode.UPSTREAM_UNAVAILABLE),
+        ("rate limit exceeded", WorkerErrorCode.RATE_LIMIT),
+        ("timed out", WorkerErrorCode.TIMEOUT),
+        ("403 forbidden 503", WorkerErrorCode.AUTH_ERROR),
+        ("model_not_found fetch failed", WorkerErrorCode.MODEL_NOT_FOUND),
+        ("invalid request 503", WorkerErrorCode.INVALID_REQUEST),
+        ("unexpected failure", WorkerErrorCode.UNKNOWN),
+    ],
+)
+def test_codex_failures_carry_typed_metadata(execution, diagnostic, code):
+    request, process, *_ = execution
+    process.return_value = SimpleNamespace(returncode=1, stderr=diagnostic)
+    with pytest.raises(RuntimeExecutionError) as raised:
+        create_codex_execute_agent().execute(request)
+    assert raised.value.error_code is code
+    assert type(raised.value.retryable) is bool

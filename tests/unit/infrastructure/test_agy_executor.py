@@ -17,6 +17,7 @@ from agent_workflow.contracts.agent_runtime import (
     WIRE_VERSION,
     AgentSpec,
     ExecuteAgentRequest,
+    WorkerErrorCode,
     encode_request,
 )
 from agent_workflow.workers.agent_runtime.application.executor_helpers import (
@@ -701,3 +702,46 @@ def test_agy_executor_contract_base_slug_and_rejects_contradictory_suffix_effort
     review_cmd = captured_cmds[-1]
     assert review_cmd[review_cmd.index("--model") + 1] == "gemini-4-hydrogen"
     assert "--effort" not in review_cmd
+
+
+@pytest.mark.parametrize(
+    "diagnostic, code",
+    [
+        ("fetch failed ECONNRESET", WorkerErrorCode.NETWORK_TRANSIENT),
+        ("HTTP 503 service unavailable", WorkerErrorCode.UPSTREAM_UNAVAILABLE),
+        ("RESOURCE_EXHAUSTED 429", WorkerErrorCode.RATE_LIMIT),
+        ("request timed out", WorkerErrorCode.TIMEOUT),
+        ("401 unauthorized; connection reset", WorkerErrorCode.AUTH_ERROR),
+        ("model_not_found; fetch failed", WorkerErrorCode.MODEL_NOT_FOUND),
+        ("invalid_request_error 503", WorkerErrorCode.INVALID_REQUEST),
+        ("unrecognized failure", WorkerErrorCode.UNKNOWN),
+    ],
+)
+@pytest.mark.parametrize("phase", ["code", "review"])
+def test_agy_failures_carry_typed_metadata(
+    tmp_path, monkeypatch, diagnostic, code, phase
+):
+    _setup_agy_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        agy_executor.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=1, stderr=diagnostic),
+    )
+    executor = AgyCliExecutor()
+    with pytest.raises(SafeRuntimeExecutionError) as raised:
+        if phase == "code":
+            executor.execute(_request())
+        else:
+            bundle = tmp_path / "bundle.json"
+            bundle.write_text("{}")
+            executor.execute_review(_request(), bundle)
+    assert raised.value.error_code is code
+    assert raised.value.retryable is (
+        code
+        in {
+            WorkerErrorCode.NETWORK_TRANSIENT,
+            WorkerErrorCode.UPSTREAM_UNAVAILABLE,
+            WorkerErrorCode.RATE_LIMIT,
+            WorkerErrorCode.TIMEOUT,
+        }
+    )

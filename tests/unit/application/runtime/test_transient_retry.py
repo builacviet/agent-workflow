@@ -5,6 +5,10 @@ from agent_workflow.application.runtime.services.transient_retry import (
     is_transient_infra_error,
     run_with_transient_retry,
 )
+from agent_workflow.contracts.agent_runtime import (
+    WORKER_RETRY_POLICIES,
+    WorkerErrorCode,
+)
 from agent_workflow.contracts.exceptions import BusinessRuleError
 
 
@@ -64,7 +68,18 @@ def test_retry_checks_fences_then_sleeps_before_each_retry():
     )
 
     assert result == "ok"
-    assert calls == ["leadership", "budget", 5.0, "leadership", "budget", 15.0]
+    assert calls == [
+        "leadership",
+        "budget",
+        5.0,
+        "leadership",
+        "budget",
+        "leadership",
+        "budget",
+        15.0,
+        "leadership",
+        "budget",
+    ]
 
 
 def test_retry_stops_when_budget_check_fails():
@@ -425,3 +440,91 @@ def test_transient_network_substrings_are_retryable(message: str) -> None:
 )
 def test_non_transient_auth_and_model_errors_fail_closed(message: str) -> None:
     assert not is_transient_infra_error(RuntimeError(message))
+
+
+@pytest.mark.parametrize("code", list(WorkerErrorCode))
+def test_typed_policy_overrides_message_and_caps_retries(code):
+    error = RuntimeError("connection reset 503 unauthorized")
+    error.error_code = code
+    error.retryable = WORKER_RETRY_POLICIES[code].retryable
+    assert is_transient_infra_error(error) is error.retryable
+    attempts = []
+
+    def operation():
+        attempts.append(1)
+        raise error
+
+    with pytest.raises(RuntimeError):
+        run_with_transient_retry(
+            operation,
+            phase="code",
+            delays_s=(0,) * 5,
+            require_leadership=lambda: None,
+            check_budget=lambda: None,
+            sleep=lambda _: None,
+            retryable=lambda _: True,
+        )
+    assert len(attempts) == 1 + WORKER_RETRY_POLICIES[code].max_retries
+
+
+@pytest.mark.parametrize(
+    "code, flag, expected",
+    [
+        ("NETWORK_TRANSIENT", None, True),
+        ("NETWORK_TRANSIENT", False, False),
+        ("AUTH_ERROR", True, False),
+        ("UNKNOWN", True, False),
+        ("unknown", True, False),
+        ([], True, False),
+        (None, True, True),
+        (None, False, False),
+        (None, 1, False),
+        (None, "true", False),
+    ],
+)
+def test_partial_or_invalid_metadata_fails_closed(code, flag, expected):
+    error = TimeoutError("connection reset")
+    error.error_code = code
+    error.retryable = flag
+    assert is_transient_infra_error(error) is expected
+
+
+@pytest.mark.parametrize("fence", ["leadership", "budget"])
+def test_retry_rechecks_fences_after_backoff(fence):
+    expired = False
+    attempts = []
+
+    def operation():
+        attempts.append(1)
+        raise ConnectionError("temporary")
+
+    def guard():
+        if expired:
+            raise PermissionError("expired while sleeping")
+
+    def sleep(_):
+        nonlocal expired
+        expired = True
+
+    with pytest.raises(PermissionError, match="expired while sleeping"):
+        run_with_transient_retry(
+            operation,
+            phase="code",
+            delays_s=(0,),
+            require_leadership=guard if fence == "leadership" else lambda: None,
+            check_budget=guard if fence == "budget" else lambda: None,
+            sleep=sleep,
+        )
+    assert attempts == [1]
+
+
+@pytest.mark.parametrize("delay", [float("nan"), float("inf"), -1, True])
+def test_invalid_delays_rejected_before_operation(delay):
+    with pytest.raises(ValueError):
+        run_with_transient_retry(
+            lambda: pytest.fail("operation must not run"),
+            phase="code",
+            delays_s=(delay,),
+            require_leadership=lambda: None,
+            check_budget=lambda: None,
+        )

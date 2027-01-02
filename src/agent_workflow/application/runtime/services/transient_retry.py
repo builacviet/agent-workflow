@@ -6,11 +6,16 @@ Dependencies: Application/domain errors, logging and an injected sleep operation
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Callable, Sequence
 from typing import TypeVar
 
 from agent_workflow.application.exceptions import RuntimeContractError
+from agent_workflow.contracts.agent_runtime import (
+    WORKER_RETRY_POLICIES,
+    WorkerErrorCode,
+)
 from agent_workflow.contracts.exceptions import BusinessRuleError
 
 _T = TypeVar("_T")
@@ -38,7 +43,21 @@ def is_transient_infra_error(exc: BaseException) -> bool:
     """Return true only for the narrow, explicitly supported transient whitelist."""
     if isinstance(exc, BusinessRuleError):
         return False
+    code = getattr(exc, "error_code", None)
+    flag = getattr(exc, "retryable", None)
+    if code is not None or flag is not None:
+        if flag is not None and type(flag) is not bool:
+            return False
+        if code is not None:
+            try:
+                policy = WORKER_RETRY_POLICIES[WorkerErrorCode(code)]
+            except (TypeError, ValueError, KeyError):
+                return False
+            return policy.retryable and flag is not False
+        return flag is True
     message = str(exc).lower()
+    if any(token in message for token in _NON_TRANSIENT_SUBSTRINGS):
+        return False
     if "invalid codex receipt: expecting value" in message:
         return True
     if isinstance(exc, RuntimeContractError):
@@ -51,8 +70,6 @@ def is_transient_infra_error(exc: BaseException) -> bool:
     status = getattr(exc, "status_code", getattr(exc, "response_status", None))
     if type(status) is int and status in _TRANSIENT_HTTP_STATUSES:
         return True
-    if any(token in message for token in _NON_TRANSIENT_SUBSTRINGS):
-        return False
     if any(token in message for token in _TRANSIENT_NETWORK_SUBSTRINGS):
         return True
     return False
@@ -71,14 +88,34 @@ def run_with_transient_retry(
     """Run an operation with bounded retries, checking fences before every retry."""
     if not isinstance(phase, str) or not phase.strip():
         raise ValueError("phase must be nonempty")
-    if any(type(delay) not in (int, float) or delay < 0 for delay in delays_s):
+    if any(
+        type(delay) not in (int, float) or not math.isfinite(delay) or delay < 0
+        for delay in delays_s
+    ):
         raise ValueError("retry delays must be non-negative numbers")
     attempt = 1
     while True:
         try:
             return operation()
         except Exception as exc:
-            if attempt > len(delays_s) or not retryable(exc):
+            code = getattr(exc, "error_code", None)
+            retry_limit = len(delays_s)
+            if code is not None:
+                try:
+                    retry_limit = min(
+                        retry_limit,
+                        WORKER_RETRY_POLICIES[WorkerErrorCode(code)].max_retries,
+                    )
+                except (TypeError, ValueError, KeyError):
+                    raise exc
+            has_metadata = (
+                code is not None or getattr(exc, "retryable", None) is not None
+            )
+            if (
+                attempt > retry_limit
+                or (has_metadata and not is_transient_infra_error(exc))
+                or not retryable(exc)
+            ):
                 raise
             delay = float(delays_s[attempt - 1])
             require_leadership()
@@ -93,4 +130,6 @@ def run_with_transient_retry(
                 },
             )
             sleep(delay)
+            require_leadership()
+            check_budget()
             attempt += 1

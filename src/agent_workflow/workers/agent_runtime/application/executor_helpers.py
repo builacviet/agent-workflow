@@ -10,6 +10,10 @@ import sys
 from collections.abc import Callable, Mapping
 from typing import NoReturn
 
+from agent_workflow.contracts.agent_runtime import (
+    WORKER_RETRY_POLICIES,
+    WorkerErrorCode,
+)
 from agent_workflow.contracts.exceptions import RuntimeExecutionError
 
 PLUGIN_RUNTIME_ENV = "WFC_PLUGIN_RUNTIME"
@@ -130,10 +134,61 @@ def sanitize_diagnostic(raw: object) -> str:
     return _sanitize_text(raw, max_chars=_MAX_DIAGNOSTIC_CHARS, keep_tail=False)
 
 
+# Permanent failures take precedence when provider diagnostics contain multiple causes.
+_CLI_ERROR_PATTERNS = (
+    (
+        WorkerErrorCode.AUTH_ERROR,
+        r"permission denied|unauthorized|forbidden|authentication|invalid.api.key|\b(?:401|403)\b",
+    ),
+    (
+        WorkerErrorCode.MODEL_NOT_FOUND,
+        r"model_not_found|model[^\n]*(?:not found|does not exist)|unknown model",
+    ),
+    (
+        WorkerErrorCode.INVALID_REQUEST,
+        r"invalid_request|invalid request|bad request|\b400\b",
+    ),
+    (WorkerErrorCode.RATE_LIMIT, r"rate.?limit|resource_exhausted|\b429\b"),
+    (
+        WorkerErrorCode.UPSTREAM_UNAVAILABLE,
+        r"server unavailable|service unavailable|bad gateway|gateway timeout|\b(?:502|503|504)\b",
+    ),
+    (
+        WorkerErrorCode.NETWORK_TRANSIENT,
+        r"fetch failed|econnreset|connection reset|connection refused|econnrefused|eai_again",
+    ),
+    (WorkerErrorCode.TIMEOUT, r"timed out|timeout|deadline.exceeded"),
+)
+
+
+def classify_cli_error(
+    diagnostic: object, *, error_type: str | None = None
+) -> WorkerErrorCode:
+    """Classify shared Codex/Agy/Gemini failures once at the worker boundary."""
+    if isinstance(diagnostic, bytes):
+        diagnostic = diagnostic.decode("utf-8", errors="replace")
+    if not isinstance(diagnostic, str):
+        diagnostic = ""
+    for code, pattern in _CLI_ERROR_PATTERNS:
+        if error_type == "TimeoutExpired" and WORKER_RETRY_POLICIES[code].retryable:
+            return WorkerErrorCode.TIMEOUT
+        if re.search(pattern, diagnostic, flags=re.IGNORECASE):
+            return code
+    if error_type == "TimeoutExpired":
+        return WorkerErrorCode.TIMEOUT
+    return WorkerErrorCode.UNKNOWN
+
+
 class SafeRuntimeExecutionError(RuntimeExecutionError):
     """RuntimeExecutionError carrying an explicitly sanitized, bounded diagnostic."""
 
-    def __init__(self, message: str) -> None:
+    def __init__(
+        self, message: str, *, error_code: WorkerErrorCode = WorkerErrorCode.UNKNOWN
+    ) -> None:
+        if not isinstance(error_code, WorkerErrorCode):
+            raise ValueError("invalid worker error code")
+        self.error_code = error_code
+        self.retryable = WORKER_RETRY_POLICIES[error_code].retryable
         sanitized = sanitize_diagnostic(message)
         self.safe_message = sanitized
         super().__init__(sanitized or "agent runtime failed")
@@ -152,8 +207,13 @@ def fail_cli_execution(
     duration_ms: float | None = None,
     stderr_tail: str = "",
     error_type: str | None = None,
+    error_code: WorkerErrorCode | None = None,
 ) -> NoReturn:
     """Log sanitized container_failed context, emit stderr diagnostic, and raise fail-closed."""
+    if error_code is None:
+        error_code = classify_cli_error(
+            f"{reason} {stderr_tail}", error_type=error_type
+        )
     safe_tail = sanitize_stderr(stderr_tail)
     rounded_duration = round(float(duration_ms), 1) if duration_ms is not None else None
     logger.error(
@@ -175,11 +235,13 @@ def fail_cli_execution(
             "returncode": returncode,
             "duration_ms": rounded_duration,
             "stderr_tail": safe_tail or None,
+            "error_code": error_code.value,
+            "retryable": WORKER_RETRY_POLICIES[error_code].retryable,
         },
     )
     message = f"{runtime_label} execution failed: {reason}"
     print(message, file=sys.stderr, flush=True)
-    raise SafeRuntimeExecutionError(message) from None
+    raise SafeRuntimeExecutionError(message, error_code=error_code) from None
 
 
 def check_cli_subprocess_result(
@@ -219,6 +281,11 @@ def check_cli_subprocess_result(
         duration_ms=duration_ms,
         stderr_tail=snippet,
         error_type=error_type,
+        error_code=(
+            classify_cli_error(raw_stderr)
+            if type(returncode) is int
+            else WorkerErrorCode.UNKNOWN
+        ),
     )
 
 
@@ -249,6 +316,9 @@ def handle_cli_subprocess_timeout(
         duration_ms=duration_ms,
         stderr_tail=snippet,
         error_type="TimeoutExpired",
+        error_code=classify_cli_error(
+            getattr(exc, "stderr", None), error_type="TimeoutExpired"
+        ),
     )
 
 
