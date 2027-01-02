@@ -5,7 +5,6 @@ Dependencies: Application task backlog DTOs, PostgreSQL models, and SQLAlchemy S
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 
 from sqlalchemy import select
@@ -17,7 +16,8 @@ from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import WorkflowStatus
 from agent_workflow.domain.task.backlog import (
     PhaseAssignment,
-    validate_phase_assignments,
+    TaskMetadata,
+    decode_stored_task_metadata,
 )
 from agent_workflow.infrastructure.database.models import Task, TaskDependency
 
@@ -25,73 +25,39 @@ from agent_workflow.infrastructure.database.models import Task, TaskDependency
 def _parse_summary_metadata(
     metadata_text: str,
 ) -> tuple[str, str, tuple[str, ...], Mapping[str, PhaseAssignment]]:
+    metadata = _read_metadata(metadata_text)
+    return (
+        metadata.title,
+        metadata.risk_level,
+        metadata.allowed_write_paths,
+        metadata.phase_assignments,
+    )
+
+
+def _read_metadata(metadata_text: str) -> TaskMetadata:
     try:
-        metadata = json.loads(metadata_text)
-        if not isinstance(metadata, dict):
-            raise TypeError
-        title = metadata["title"]
-        risk_level = metadata.get("risk_level", "")
-        allowed_write_paths = metadata.get("allowed_write_paths", [])
-        raw_phase_assignments = metadata.get("phase_assignments", {})
-        if (
-            not isinstance(title, str)
-            or not isinstance(risk_level, str)
-            or not isinstance(allowed_write_paths, list)
-            or not all(isinstance(path, str) for path in allowed_write_paths)
-            or not isinstance(raw_phase_assignments, dict)
-        ):
-            raise TypeError
-        phase_assignments = validate_phase_assignments(raw_phase_assignments)
-    except (KeyError, TypeError, ValueError, RecursionError, BusinessRuleError):
+        metadata, _ = decode_stored_task_metadata(metadata_text, summary=True)
+        return metadata
+    except BusinessRuleError:
         raise CorruptedPersistenceDataError("invalid persisted task metadata") from None
-    return title, risk_level, tuple(allowed_write_paths), phase_assignments
 
 
 def _parse_details_metadata(metadata_text: str) -> dict[str, object]:
-    try:
-        metadata = json.loads(metadata_text)
-        if not isinstance(metadata, dict):
-            raise TypeError
-        title = metadata["title"]
-        description = metadata.get("description", "")
-        acceptance_criteria = metadata.get("acceptance_criteria", [])
-        definition_of_done = metadata.get("definition_of_done", "")
-        risk_level = metadata.get("risk_level", "")
-        require_verified_effort = metadata.get("require_verified_effort", False)
-        context_paths = metadata.get("context_paths", [])
-        allowed_write_paths = metadata.get("allowed_write_paths", [])
-        raw_phase_assignments = metadata.get("phase_assignments", {})
-        synthetic = metadata.get("synthetic", False)
-        if (
-            not isinstance(title, str)
-            or not isinstance(description, str)
-            or not isinstance(acceptance_criteria, list)
-            or not all(isinstance(item, str) for item in acceptance_criteria)
-            or not isinstance(definition_of_done, str)
-            or not isinstance(risk_level, str)
-            or type(require_verified_effort) is not bool
-            or not isinstance(context_paths, list)
-            or not all(isinstance(path, str) for path in context_paths)
-            or not isinstance(allowed_write_paths, list)
-            or not all(isinstance(path, str) for path in allowed_write_paths)
-            or not isinstance(raw_phase_assignments, dict)
-            or type(synthetic) is not bool
-        ):
-            raise TypeError
-        phase_assignments = validate_phase_assignments(raw_phase_assignments)
-    except (KeyError, TypeError, ValueError, RecursionError, BusinessRuleError):
-        raise CorruptedPersistenceDataError("invalid persisted task metadata") from None
+    metadata = _read_metadata(metadata_text)
     return {
-        "title": title,
-        "description": description,
-        "acceptance_criteria": tuple(acceptance_criteria),
-        "definition_of_done": definition_of_done,
-        "risk_level": risk_level,
-        "require_verified_effort": require_verified_effort,
-        "context_paths": tuple(context_paths),
-        "allowed_write_paths": tuple(allowed_write_paths),
-        "phase_assignments": phase_assignments,
-        "synthetic": synthetic,
+        name: getattr(metadata, name)
+        for name in (
+            "title",
+            "description",
+            "acceptance_criteria",
+            "definition_of_done",
+            "risk_level",
+            "require_verified_effort",
+            "context_paths",
+            "allowed_write_paths",
+            "phase_assignments",
+            "synthetic",
+        )
     }
 
 

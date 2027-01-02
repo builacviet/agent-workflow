@@ -5,9 +5,10 @@ Dependencies: Canonical domain exceptions, workflow states, and task authorizati
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from types import MappingProxyType
 
 from agent_workflow.domain.exceptions import BusinessRuleError
@@ -15,9 +16,10 @@ from agent_workflow.domain.task.authorization import TaskAuthorizationSpec
 from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
 
 _LOCAL_EFFORTS = frozenset(("instant", "medium", "high"))
-_PHASE_KEY_RE = re.compile(
+PHASE_ASSIGNMENT_KEY_PATTERN = (
     r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
 )
+_PHASE_KEY_RE = re.compile(PHASE_ASSIGNMENT_KEY_PATTERN)
 _NAME_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 _TEXT_RE = re.compile(r"^\S(?:.*\S)?$")
 _PHASE_ASSIGNMENT_FIELDS = frozenset(("agent", "provider", "model", "effort"))
@@ -301,3 +303,156 @@ def validate_authorization_contract(
         context_paths=tuple(context_paths),
         synthetic=False,
     )
+
+
+@dataclass(frozen=True)
+class TaskMetadata:
+    """Canonical task metadata; column-backed values may be absent in legacy rows."""
+
+    title: str
+    task_id: str = ""
+    description: str = ""
+    acceptance_criteria: tuple[str, ...] = ()
+    definition_of_done: str = ""
+    repository: str = ""
+    branch: str | None = None
+    base_sha: str | None = None
+    requested_effort: str = ""
+    risk_level: str = ""
+    require_verified_effort: bool = False
+    context_paths: tuple[str, ...] = ()
+    allowed_write_paths: tuple[str, ...] = ()
+    phase_assignments: Mapping[str, PhaseAssignment] = field(default_factory=dict)
+    synthetic: bool = False
+
+    def __post_init__(self) -> None:
+        for name in (
+            "task_id",
+            "title",
+            "description",
+            "definition_of_done",
+            "repository",
+            "requested_effort",
+            "risk_level",
+        ):
+            validate_storage_text(getattr(self, name), name)
+        for name in ("branch", "base_sha"):
+            value = getattr(self, name)
+            if value is not None:
+                validate_storage_text(value, name)
+        for name in ("require_verified_effort", "synthetic"):
+            if type(getattr(self, name)) is not bool:
+                raise BusinessRuleError(f"{name} must be a boolean")
+        for name in ("acceptance_criteria", "context_paths", "allowed_write_paths"):
+            values = getattr(self, name)
+            if type(values) not in (list, tuple):
+                raise BusinessRuleError(f"{name} must be a list of strings")
+            for value in values:
+                validate_storage_text(value, name)
+            object.__setattr__(self, name, tuple(values))
+        if not isinstance(self.phase_assignments, Mapping):
+            raise BusinessRuleError("phase_assignments must be a mapping")
+        object.__setattr__(
+            self,
+            "phase_assignments",
+            validate_phase_assignments(self.phase_assignments),
+        )
+
+    @classmethod
+    def from_mapping(cls, payload: object, *, summary: bool = False) -> TaskMetadata:
+        """Validate JSON shape, with title-only compatibility for read projections."""
+        if type(payload) is not dict:
+            raise BusinessRuleError("task metadata must be an object")
+        names = {item.name for item in fields(cls)}
+        required = (
+            {"title"}
+            if summary
+            else {
+                "title",
+                "description",
+                "acceptance_criteria",
+                "definition_of_done",
+                "risk_level",
+                "context_paths",
+                "task_id",
+                "repository",
+                "requested_effort",
+            }
+        )
+        if set(payload) - names or required - set(payload):
+            raise BusinessRuleError("task metadata has unsupported or missing fields")
+        for name in ("acceptance_criteria", "context_paths", "allowed_write_paths"):
+            if name in payload and type(payload[name]) is not list:
+                raise BusinessRuleError(f"{name} must be a list of strings")
+        if (
+            "phase_assignments" in payload
+            and type(payload["phase_assignments"]) is not dict
+        ):
+            raise BusinessRuleError("phase_assignments must be an object")
+        return cls(**payload)
+
+    def to_mapping(self) -> dict[str, object]:
+        payload = {item.name: getattr(self, item.name) for item in fields(self)}
+        for name in ("acceptance_criteria", "context_paths", "allowed_write_paths"):
+            payload[name] = list(payload[name])
+        payload["phase_assignments"] = {
+            key: {
+                "agent": value.agent,
+                "provider": value.provider,
+                "model": value.model,
+                "effort": value.effort,
+            }
+            for key, value in sorted(self.phase_assignments.items())
+        }
+        return payload
+
+    def encode(self) -> str:
+        return json.dumps(
+            self.to_mapping(), sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+
+
+def _load_metadata_object(text: str) -> dict[str, object]:
+    def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise BusinessRuleError("duplicate task metadata key")
+            result[key] = value
+        return result
+
+    try:
+        payload = json.loads(text, object_pairs_hook=unique_object)
+    except (TypeError, ValueError, RecursionError):
+        raise BusinessRuleError("invalid task metadata JSON") from None
+    if type(payload) is not dict:
+        raise BusinessRuleError("task metadata must be an object")
+    return payload
+
+
+def decode_task_metadata(text: str, *, summary: bool = False) -> TaskMetadata:
+    """Decode canonical metadata, rejecting duplicate JSON object keys."""
+    return TaskMetadata.from_mapping(_load_metadata_object(text), summary=summary)
+
+
+def decode_stored_task_metadata(
+    text: str,
+    *,
+    summary: bool = False,
+) -> tuple[TaskMetadata, str | None]:
+    """Separate the existing one-shot retry marker from canonical contract fields."""
+    payload = _load_metadata_object(text)
+    if "resume_mode" in payload and payload["resume_mode"] != "retry_publish":
+        raise BusinessRuleError("invalid persisted resume mode")
+    resume_mode = payload.pop("resume_mode", None)
+    return TaskMetadata.from_mapping(payload, summary=summary), resume_mode
+
+
+def encode_stored_task_metadata(metadata: TaskMetadata, resume_mode: str | None) -> str:
+    if resume_mode is None:
+        return metadata.encode()
+    if resume_mode != "retry_publish":
+        raise BusinessRuleError("invalid persisted resume mode")
+    payload = metadata.to_mapping()
+    payload["resume_mode"] = resume_mode
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)

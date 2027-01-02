@@ -15,7 +15,11 @@ from agent_workflow.application.exceptions import CorruptedPersistenceDataError
 from agent_workflow.application.task.backlog_dtos import TaskBacklogRecord
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import DispatchStatus, WorkflowStatus
-from agent_workflow.domain.task.backlog import validate_phase_assignments
+from agent_workflow.domain.task.backlog import (
+    TaskMetadata,
+    decode_stored_task_metadata,
+    encode_stored_task_metadata,
+)
 from agent_workflow.infrastructure.database.lock_keys import (
     WORKFLOW_LOCK_NAMESPACE,
     TransactionLockDomain,
@@ -29,90 +33,40 @@ from agent_workflow.infrastructure.database.models import (
 
 
 def _encode_metadata(record: TaskBacklogRecord) -> str:
-    payload = {
-        "task_id": record.task_id,
-        "title": record.title,
-        "description": record.description,
-        "acceptance_criteria": list(record.acceptance_criteria),
-        "definition_of_done": record.definition_of_done,
-        "repository": record.repository,
-        "branch": record.branch,
-        "base_sha": record.base_sha,
-        "requested_effort": record.requested_effort,
-        "risk_level": record.risk_level,
-        "require_verified_effort": record.require_verified_effort,
-        "context_paths": list(record.context_paths),
-        "allowed_write_paths": list(record.allowed_write_paths),
-        "phase_assignments": {
-            key: {
-                "agent": value.agent,
-                "provider": value.provider,
-                "model": value.model,
-                "effort": value.effort,
-            }
-            for key, value in sorted(record.phase_assignments.items())
-        },
-        "synthetic": record.synthetic,
-    }
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return TaskMetadata(
+        **{name: getattr(record, name) for name in TaskMetadata.__dataclass_fields__}
+    ).encode()
 
 
 def _decode_record(row: Task, depends_on: tuple[str, ...]) -> TaskBacklogRecord:
     try:
-        metadata = json.loads(row.metadata_text)
-        if not isinstance(metadata, dict):
-            raise TypeError
-        title = metadata["title"]
-        description = metadata["description"]
-        acceptance_criteria = metadata["acceptance_criteria"]
-        definition_of_done = metadata["definition_of_done"]
-        risk_level = metadata["risk_level"]
-        context_paths = metadata["context_paths"]
-        allowed_write_paths = metadata.get("allowed_write_paths", [])
-        raw_phase_assignments = metadata.get("phase_assignments", {})
-        synthetic = metadata.get("synthetic", False)
-        if (
-            not isinstance(title, str)
-            or not isinstance(description, str)
-            or not isinstance(definition_of_done, str)
-            or not isinstance(risk_level, str)
-            or not isinstance(acceptance_criteria, list)
-            or not all(isinstance(item, str) for item in acceptance_criteria)
-            or not isinstance(context_paths, list)
-            or not all(isinstance(item, str) for item in context_paths)
-            or not isinstance(allowed_write_paths, list)
-            or not all(isinstance(item, str) for item in allowed_write_paths)
-            or not isinstance(raw_phase_assignments, dict)
-            or not isinstance(synthetic, bool)
-        ):
-            raise TypeError
-        phase_assignments = validate_phase_assignments(raw_phase_assignments)
+        metadata, _ = decode_stored_task_metadata(row.metadata_text)
         status = WorkflowStatus(row.status)
     except (KeyError, TypeError, ValueError, RecursionError, BusinessRuleError):
         raise CorruptedPersistenceDataError("invalid persisted backlog task") from None
 
     return TaskBacklogRecord(
         task_id=row.task_id,
-        title=title,
-        description=description,
-        acceptance_criteria=tuple(acceptance_criteria),
-        definition_of_done=definition_of_done,
+        title=metadata.title,
+        description=metadata.description,
+        acceptance_criteria=metadata.acceptance_criteria,
+        definition_of_done=metadata.definition_of_done,
         repository=row.repository,
         branch=row.branch,
         base_sha=row.base_sha,
         requested_effort=row.requested_effort,
-        risk_level=risk_level,
+        risk_level=metadata.risk_level,
         require_verified_effort=bool(row.require_verified_effort),
-        context_paths=tuple(context_paths),
-        allowed_write_paths=tuple(allowed_write_paths),
+        context_paths=metadata.context_paths,
+        allowed_write_paths=metadata.allowed_write_paths,
         parent_task_id=row.parent_task_id,
         depends_on=depends_on,
         priority=row.priority,
         status=status,
         created_at=row.created_at,
         updated_at=row.updated_at,
-        synthetic=synthetic,
-        phase_assignments=phase_assignments,
+        synthetic=metadata.synthetic,
+        phase_assignments=metadata.phase_assignments,
         current_head_sha=row.current_head_sha,
     )
 
@@ -334,18 +288,17 @@ class PostgresTaskBacklogRepository:
         if row is None:
             raise BusinessRuleError("unknown task")
         try:
-            metadata = json.loads(row.metadata_text)
-        except (json.JSONDecodeError, TypeError, RecursionError):
+            decode_stored_task_metadata(row.metadata_text)
+        except BusinessRuleError:
             raise CorruptedPersistenceDataError(
                 "invalid persisted backlog task"
             ) from None
-        if not isinstance(metadata, dict):
-            raise CorruptedPersistenceDataError("invalid persisted backlog task")
-        metadata.update(json.loads(_encode_metadata(record)))
-        if resume_mode == "retry_publish":
-            metadata["resume_mode"] = "retry_publish"
-        else:
-            metadata.pop("resume_mode", None)
+        metadata = TaskMetadata(
+            **{
+                name: getattr(record, name)
+                for name in TaskMetadata.__dataclass_fields__
+            }
+        )
         # Release stale blocked dispatch slots in the same transaction as the task update.
         self._session.execute(
             update(AgentDispatch)
@@ -362,8 +315,8 @@ class PostgresTaskBacklogRepository:
         )
         row.status = next_status.value
         row.updated_at = now
-        row.metadata_text = json.dumps(
-            metadata, sort_keys=True, separators=(",", ":"), allow_nan=False
+        row.metadata_text = encode_stored_task_metadata(
+            metadata, "retry_publish" if resume_mode == "retry_publish" else None
         )
         if completed_review_rounds is not None:
             row.completed_review_rounds = completed_review_rounds
