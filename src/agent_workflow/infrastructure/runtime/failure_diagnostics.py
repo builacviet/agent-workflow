@@ -15,7 +15,7 @@ from agent_workflow.observability.redaction import (
     sanitize_log_text,
 )
 
-DEFAULT_STDERR_TAIL_LENGTH = 500
+DEFAULT_STDERR_TAIL_LENGTH = 1500
 DEFAULT_EXCERPT_BYTES = 16 * 1024
 DEFAULT_MAX_FAILURE_LOG_BYTES = 32 * 1024
 DEFAULT_MAX_FAILURE_FILES = 50
@@ -78,7 +78,7 @@ def sanitize_stderr_tail(
     *,
     max_length: int = DEFAULT_STDERR_TAIL_LENGTH,
 ) -> str:
-    """Redact secrets, collapse control chars to single-line, and keep the bounded tail."""
+    """Redact secrets, collapse control chars to single-line, and keep bounded head+tail."""
     if max_length <= 0:
         return ""
     redacted = _redact_bounded_source(raw)
@@ -89,9 +89,13 @@ def sanitize_stderr_tail(
         return ""
     if len(single_line) <= max_length:
         return single_line
-    if max_length <= 3:
+    marker = " ... "
+    if max_length <= len(marker):
         return single_line[-max_length:]
-    return "..." + single_line[-(max_length - 3) :]
+    budget = max_length - len(marker)
+    head_len = budget // 2
+    tail_len = budget - head_len
+    return f"{single_line[:head_len]}{marker}{single_line[-tail_len:]}"
 
 
 def _safe_filename_segment(value: str | None, *, fallback: str) -> str:
