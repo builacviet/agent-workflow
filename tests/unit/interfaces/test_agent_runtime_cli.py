@@ -586,3 +586,62 @@ def test_run_scoped_tests_accepts_safe_node_ids_and_rejects_unsafe_node_ids(
         "invalid scoped test request: reason=unsafe_target rejected_targets=2\n"
     )
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "diagnostic, expected",
+    [
+        ("fetch failed " + "x" * 1000 + " unauthorized " + "x" * 1000, "AUTH_ERROR"),
+        (b"fetch failed", "NETWORK_TRANSIENT"),
+        (None, "UNKNOWN"),
+    ],
+)
+def test_error_classification_uses_complete_stderr_before_diagnostic_truncation(
+    diagnostic, expected
+):
+    import logging
+    from types import SimpleNamespace
+
+    from agent_workflow.workers.agent_runtime.application.executor_helpers import (
+        check_cli_subprocess_result,
+    )
+
+    with pytest.raises(SafeRuntimeExecutionError) as raised:
+        check_cli_subprocess_result(
+            SimpleNamespace(returncode=1, stderr=diagnostic),
+            logger=logging.getLogger(__name__),
+            runtime_label="Codex",
+            runtime_name="codex",
+            dispatch_id="a" * 32,
+            phase="code",
+            duration_ms=1,
+        )
+    assert raised.value.error_code.value == expected
+    assert len(raised.value.safe_message) <= 590
+
+
+def test_cli_timeout_classification_and_permanent_error_precedence():
+    import logging
+    import subprocess
+
+    from agent_workflow.contracts.agent_runtime import WorkerErrorCode
+    from agent_workflow.workers.agent_runtime.application.executor_helpers import (
+        handle_cli_subprocess_timeout,
+    )
+
+    for diagnostic, code in [
+        (None, WorkerErrorCode.TIMEOUT),
+        ("fetch failed", WorkerErrorCode.TIMEOUT),
+        ("unauthorized", WorkerErrorCode.AUTH_ERROR),
+    ]:
+        with pytest.raises(SafeRuntimeExecutionError) as raised:
+            handle_cli_subprocess_timeout(
+                subprocess.TimeoutExpired(["synthetic-cli"], 1, stderr=diagnostic),
+                logger=logging.getLogger(__name__),
+                runtime_label="Gemini",
+                runtime_name="gemini",
+                dispatch_id="a" * 32,
+                phase="code",
+                duration_ms=1,
+            )
+        assert raised.value.error_code is code
