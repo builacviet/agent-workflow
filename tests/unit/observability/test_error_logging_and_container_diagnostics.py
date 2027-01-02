@@ -503,7 +503,8 @@ def test_sanitize_stderr_tail_bounds_length_and_redacts_secrets():
     )
     tail = sanitize_stderr_tail(raw, max_length=250)
     assert len(tail) <= 250
-    assert tail.startswith("...")
+    assert " ... " in tail
+    assert tail.startswith("noise")
     assert "final traceback line" in tail
     assert "\n" not in tail
     _assert_no_secrets(tail)
