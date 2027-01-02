@@ -85,7 +85,13 @@ def build_review_prompt(prompt: str, bundle_data: Mapping[str, object]) -> str:
     )
 
 
-def _sanitize_text(raw: object, *, max_chars: int, keep_tail: bool) -> str:
+def _sanitize_text(
+    raw: object,
+    *,
+    max_chars: int,
+    keep_tail: bool,
+    keep_head_and_tail: bool = False,
+) -> str:
     """Normalize whitespace, redact secret patterns, and bound text length."""
     if isinstance(raw, bytes):
         text = raw.decode("utf-8", errors="replace")
@@ -99,7 +105,13 @@ def _sanitize_text(raw: object, *, max_chars: int, keep_tail: bool) -> str:
     for pattern, replacement in _SECRET_REPLACEMENTS:
         cleaned = pattern.sub(replacement, cleaned)
     if len(cleaned) > max_chars:
-        if keep_tail:
+        if keep_head_and_tail:
+            marker = " ... "
+            budget = max_chars - len(marker)
+            head_len = budget // 2
+            tail_len = budget - head_len
+            cleaned = f"{cleaned[:head_len]}{marker}{cleaned[-tail_len:]}"
+        elif keep_tail:
             cleaned = "..." + cleaned[-(max_chars - 3) :]
         else:
             cleaned = cleaned[: max_chars - 3] + "..."
@@ -107,8 +119,10 @@ def _sanitize_text(raw: object, *, max_chars: int, keep_tail: bool) -> str:
 
 
 def sanitize_stderr(raw: object) -> str:
-    """Normalize whitespace, redact secret patterns, and bound stderr length."""
-    return _sanitize_text(raw, max_chars=_MAX_STDERR_CHARS, keep_tail=True)
+    """Normalize whitespace, redact secret patterns, and keep both head and tail."""
+    return _sanitize_text(
+        raw, max_chars=_MAX_STDERR_CHARS, keep_tail=True, keep_head_and_tail=True
+    )
 
 
 def sanitize_diagnostic(raw: object) -> str:

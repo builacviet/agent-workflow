@@ -228,7 +228,7 @@ def test_missing_auth_logs_reason_to_stderr(execution, capsys):
     assert "missing device login" in str(error.value)
 
 
-def test_oversized_stderr_is_truncated_to_bounded_tail(execution, capsys):
+def test_oversized_stderr_is_truncated_preserving_head_and_tail(execution, capsys):
     request, process, *_ = execution
     process.return_value = SimpleNamespace(
         returncode=1,
@@ -240,9 +240,9 @@ def test_oversized_stderr_is_truncated_to_bounded_tail(execution, capsys):
     assert captured.out == ""
     for text in (captured.err, str(error.value)):
         assert "exit code 1" in text
-        assert "..." in text
+        assert " ... " in text
+        assert "HEAD_MARKER" in text
         assert "TAIL_MARKER" in text
-        assert "HEAD_MARKER" not in text
         assert len(text) < 600
 
 

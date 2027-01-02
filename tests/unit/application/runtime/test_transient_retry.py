@@ -396,3 +396,32 @@ def test_real_git_workspace_collect_stage_commit_is_idempotent_across_retries(
 
     assert sha1 == sha2
     assert len(sha1) == 40
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Gemini execution failed: Error: exception TypeError: fetch failed sending request",
+        "upstream ECONNRESET while streaming response",
+        "Connection reset by peer",
+        "HTTP 503 Server Unavailable",
+        "502 Bad Gateway from upstream",
+        "504 Gateway Timeout",
+    ],
+)
+def test_transient_network_substrings_are_retryable(message: str) -> None:
+    assert is_transient_infra_error(RuntimeError(message))
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "model_not_found: fetch failed fallback must not retry",
+        "invalid_request_error: bad model",
+        "permission denied by policy",
+        "401 unauthorized token",
+        "403 forbidden",
+    ],
+)
+def test_non_transient_auth_and_model_errors_fail_closed(message: str) -> None:
+    assert not is_transient_infra_error(RuntimeError(message))
