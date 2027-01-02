@@ -3,7 +3,6 @@ Responsibility: Persist Dev/Code dispatch claims and runtime evidence in Postgre
 Dependencies: Application ports, Domain rules, execution budget, and database adapters.
 """
 
-import json
 import math
 import re
 import time
@@ -33,6 +32,10 @@ from agent_workflow.contracts.error_codes import (
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.exceptions import BusinessRuleError
 from agent_workflow.domain.states import DispatchStatus, WorkflowStatus
+from agent_workflow.domain.task.backlog import (
+    decode_stored_task_metadata,
+    encode_stored_task_metadata,
+)
 from agent_workflow.domain.workflow_identity import REPOSITORY, validate_sha
 from agent_workflow.infrastructure.database import transaction_options
 from agent_workflow.infrastructure.database.lock_keys import (
@@ -349,25 +352,17 @@ class PostgresDispatchLedger:
                 task.status = WorkflowStatus.IN_PROGRESS
                 task.updated_at = now
                 session.flush()
-                resume_mode = None
                 try:
-                    task_metadata = json.loads(task.metadata_text)
-                except (json.JSONDecodeError, TypeError, RecursionError):
+                    task_metadata, resume_mode = decode_stored_task_metadata(
+                        task.metadata_text, summary=True
+                    )
+                except BusinessRuleError:
                     raise CorruptedPersistenceDataError(
                         "invalid persisted task metadata"
                     ) from None
-                if not isinstance(task_metadata, dict):
-                    raise CorruptedPersistenceDataError(
-                        "invalid persisted task metadata"
-                    )
-                if task_metadata.get("resume_mode") == "retry_publish":
-                    resume_mode = "retry_publish"
-                    task_metadata.pop("resume_mode")
-                    task.metadata_text = json.dumps(
-                        task_metadata,
-                        sort_keys=True,
-                        separators=(",", ":"),
-                        allow_nan=False,
+                if resume_mode is not None:
+                    task.metadata_text = encode_stored_task_metadata(
+                        task_metadata, None
                     )
                 claim = _project_claim(dispatch, resume_mode=resume_mode)
                 unit.commit()

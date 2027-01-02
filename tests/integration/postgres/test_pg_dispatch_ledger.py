@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
-from agent_workflow.application.exceptions import RuntimeAdmissionError
+from agent_workflow.application.exceptions import (
+    CorruptedPersistenceDataError,
+    RuntimeAdmissionError,
+)
 from agent_workflow.domain.dispatch.identity import DispatchIdentity
 from agent_workflow.domain.workflow_identity import REPOSITORY
 from agent_workflow.infrastructure.database.models import (
@@ -167,7 +171,7 @@ def ledger_env(monkeypatch):
         session.add(
             Task(
                 task_id="T-REPLAY",
-                metadata_text="{}",
+                metadata_text='{"title":"Dispatch fixture"}',
                 repository=REPOSITORY,
                 branch="codex/t-replay",
                 base_sha=BASE_SHA,
@@ -329,7 +333,9 @@ def test_claim_consumes_retry_publish_intent_once(ledger_env):
     ledger, engine = ledger_env
     with Session(engine) as session:
         task = session.get(Task, "T-REPLAY")
-        task.metadata_text = '{"resume_mode":"retry_publish"}'
+        task.metadata_text = (
+            '{"title":"Dispatch fixture","resume_mode":"retry_publish"}'
+        )
         session.commit()
 
     claim = ledger.claim({"T-REPLAY"}, 60)
@@ -338,7 +344,8 @@ def test_claim_consumes_retry_publish_intent_once(ledger_env):
     assert claim.resume_mode == "retry_publish"
     with Session(engine) as session:
         task = session.get(Task, "T-REPLAY")
-        assert task.metadata_text == "{}"
+        assert "resume_mode" not in json.loads(task.metadata_text)
+        assert json.loads(task.metadata_text)["title"] == "Dispatch fixture"
 
 
 @pytest.mark.parametrize(
@@ -393,7 +400,7 @@ def test_dependency_gate_requires_merged_task(ledger_env, status, eligible):
         session.add(
             Task(
                 task_id="DEP",
-                metadata_text="{}",
+                metadata_text='{"title":"Dispatch fixture"}',
                 repository=REPOSITORY,
                 branch="codex/dep",
                 base_sha=BASE_SHA,
@@ -413,3 +420,27 @@ def test_dependency_gate_requires_merged_task(ledger_env, status, eligible):
         )
         session.commit()
     assert (ledger.claim({"T-REPLAY"}, 60) is not None) is eligible
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        '{"title":"X","extra":true}',
+        json.dumps(
+            {"title": "X", "phase_assignments": {'"dev.code"': {"agent": "dev"}}}
+        ),
+        '{"title":"X","phase_assignments":{"dev.code":{"agent":42}}}',
+        '{"title":"X","require_verified_effort":1}',
+    ],
+)
+def test_claim_rejects_invalid_task_metadata_without_committing(ledger_env, metadata):
+    ledger, engine = ledger_env
+    with Session(engine) as session:
+        task = session.get(Task, "T-REPLAY")
+        task.metadata_text = metadata
+        session.commit()
+    with pytest.raises(CorruptedPersistenceDataError):
+        ledger.claim({"T-REPLAY"}, 60)
+    with Session(engine) as session:
+        assert session.get(Task, "T-REPLAY").status == "READY"
+        assert session.query(AgentDispatch).count() == 0

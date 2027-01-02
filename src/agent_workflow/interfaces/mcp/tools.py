@@ -70,7 +70,7 @@ from agent_workflow.interfaces.mcp.security import (
     authorize_context,
     authorize_techlead,
 )
-from agent_workflow.interfaces.mcp.task_request import PhaseAssignment
+from agent_workflow.interfaces.mcp.task_request import PhaseAssignments
 from agent_workflow.interfaces.mcp.telemetry import instrument_tool
 from agent_workflow.interfaces.review_assignment_response import (
     coder_assignment_response,
@@ -397,7 +397,7 @@ def register_tools(
         authorize: bool = False,
         allow_protected_paths: bool = False,
         scope_digest: str | None = None,
-        phase_assignments: dict[str, PhaseAssignment] | None = None,
+        phase_assignments: PhaseAssignments | None = None,
     ) -> dict:
         """Authenticated mutation: create a DRAFT or immediately authorized task in PostgreSQL.
 
@@ -474,7 +474,7 @@ def register_tools(
         authorize: bool = False,
         allow_protected_paths: bool = False,
         scope_digest: str | None = None,
-        phase_assignments: dict[str, PhaseAssignment] | None = None,
+        phase_assignments: PhaseAssignments | None = None,
     ) -> dict:
         """Authenticated mutation: update a DRAFT task and optionally authorize it to READY.
 
@@ -670,7 +670,7 @@ def register_tools(
         reason: str,
         ctx: Context,
         add_allowed_write_paths: list[str] | None = None,
-        phase_assignments: dict[str, dict[str, str | None]] | None = None,
+        phase_assignments: PhaseAssignments | None = None,
         owner_confirmed_protected_paths: bool = False,
         owner_confirmed_extra_review: bool = False,
     ) -> dict:
@@ -688,7 +688,11 @@ def register_tools(
             resume_mode=resume_mode,
             reason=reason,
             add_allowed_write_paths=tuple(add_allowed_write_paths or ()),
-            phase_assignments=phase_assignments,
+            phase_assignments=(
+                None
+                if phase_assignments is None
+                else {key: item.to_domain() for key, item in phase_assignments.items()}
+            ),
             owner_confirmed_protected_paths=owner_confirmed_protected_paths,
             owner_confirmed_extra_review=owner_confirmed_extra_review,
         )

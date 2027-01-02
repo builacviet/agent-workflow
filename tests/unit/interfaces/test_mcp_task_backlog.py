@@ -80,6 +80,11 @@ SUBJECT = "auth0|workflow-test"
 DSN = "postgresql+psycopg://user:pass@localhost/test"
 
 
+@pytest.fixture(autouse=True)
+def _isolated_sandbox_state_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("WFC_SANDBOX_STATE_DIR", str(tmp_path / "sandbox-state"))
+
+
 def test_mcp_phase_assignment_unknown_agent_fails_before_use_case_call():
     reader = SimpleNamespace(
         list_agents=lambda: (SimpleNamespace(agent_id="codex-coder"),)
@@ -1403,3 +1408,42 @@ def test_task_snapshot_lifecycle_poll_avoids_unrelated_queries():
     session.scalars.assert_not_called()
     with pytest.raises(BusinessRuleError):
         TaskSnapshotReader(session).read_lifecycle("../bad")
+
+
+@pytest.mark.parametrize("tool_name", ["create_task", "update_task", "resume_task"])
+def test_mcp_phase_assignment_schema_exposes_key_pattern(tool_name):
+    from jsonschema import Draft202012Validator
+    from pydantic import TypeAdapter, ValidationError
+
+    from agent_workflow.interfaces.mcp.task_request import PhaseAssignments
+
+    mcp = build_mcp_server()
+    tools = asyncio.run(mcp.list_tools())
+    tool = next(item for item in tools if item.name == tool_name)
+    schema = tool.inputSchema
+    assignment_schema = next(
+        item
+        for item in schema["properties"]["phase_assignments"]["anyOf"]
+        if item.get("type") == "object"
+    )
+    assert "pattern" in assignment_schema["propertyNames"]
+    validator = Draft202012Validator(
+        {**assignment_schema, "$defs": schema.get("$defs", {})}
+    )
+    adapter = TypeAdapter(PhaseAssignments)
+    valid = {"dev.code": {"agent": "codex-dev"}}
+    assert validator.is_valid(valid)
+    assert adapter.validate_python(valid)["dev.code"].agent == "codex-dev"
+    for key in (
+        '"dev.code"',
+        "'dev.code'",
+        "devcode",
+        "dev.code.more",
+        " dev.code",
+        "Dev.code",
+        "dev.code\n",
+    ):
+        payload = {key: {"agent": "codex-dev"}}
+        assert not validator.is_valid(payload)
+        with pytest.raises(ValidationError):
+            adapter.validate_python(payload)
