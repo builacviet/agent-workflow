@@ -401,3 +401,22 @@ def test_worker_cli_code_and_review_dispatch_and_main_stderr(
     )
     assert rc2 == 1
     assert err_out2.getvalue() == "agent runtime failed\n"
+
+
+def test_sanitize_stderr_preserves_head_and_tail_with_redaction() -> None:
+    from agent_workflow.workers.agent_runtime.application.executor_helpers import (
+        sanitize_stderr,
+    )
+
+    secret = "AIzaSyCanarySecretKey1234567890"
+    long_stack = (
+        f"Error: exception TypeError: fetch failed sending request key={secret}\n"
+        + ("    at async GeminiChat.makeApiCallAndProcessStream (file.js:1:1)\n" * 20)
+        + "TAIL_MARKER_END"
+    )
+    sanitized = sanitize_stderr(long_stack)
+    assert "TypeError: fetch failed sending request" in sanitized
+    assert "TAIL_MARKER_END" in sanitized
+    assert " ... " in sanitized
+    assert secret not in sanitized
+    assert len(sanitized) <= 500
